@@ -484,6 +484,8 @@ Its purpose is to provide an integrated environment for writing, compiling, debu
 
 The UI framework should be selected through a small technical prototype.
 
+Update (ADR 0005): the owner chose egui directly and moved AtomaCode's shell ahead of Phase 5, editing Luau for rustudio first. The visual design is `docs/ATOMACODE_DESIGN.md`.
+
 ## 7.2 Core editor
 
 Initial functionality:
@@ -866,7 +868,7 @@ Deliverables:
 - Build system.
 - Language server.
 - Debugging support.
-- Initial AtomaCode IDE.
+- Initial AtomaCode IDE. Its shell is built early under ADR 0005, so this phase adds Atom support to it.
 - Integrated profiler.
 
 Exit criteria: Developers can create, edit, compile, debug and profile complete Atom projects.

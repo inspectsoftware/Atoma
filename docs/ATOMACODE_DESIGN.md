@@ -1,0 +1,913 @@
+# AtomaCode v1 UI design spec
+
+- Status: **draft for owner review** (2026-11-09).
+- Inspiration: two reference videos supplied by the owner (Video A, a reel of animated dark UI components; Video B, a cinema seat-booking phone app).
+- Method: three independent designs ("Cinematic calm", "Living components", "Workhorse"), each scored by three judges (fidelity to the references, daily usability, egui feasibility), then synthesized into this spec.
+- Scope: the approved AtomaCode v1 plan (ADR 0005). Where this spec conflicted with that plan, the plan won. Those edits are marked **(plan)**.
+
+Base design: "Workhorse: Mint Hairline" (highest total, 20.5). It adds the judges' must-keep items from "Cinematic Calm" and "Live Wire" and removes every must-drop item. Where judges disagreed, usability won first, then feasibility, then fidelity.
+
+All contrast ratios below were computed from the hex values with the WCAG 2.x relative-luminance formula. They have not been measured on a running build.
+
+---
+
+## 1. Concept
+
+AtomaCode is a flat, dense, near-black workbench. The code sits in the darkest layer and never moves. Panels sit flush against each other with 1px hairlines between them, so no space goes to gaps between cards.
+
+The identity comes from the visual language of the two videos, not from their effects: pill shapes, chips, letter-spaced small-caps labels, one warm off-white primary button per surface, mint for "live / selected", and rose and wine for errors. One static arc of warm light marks the top edge of the code view, which plays the role of the "screen".
+
+Motion is used only for real state changes. Every animation ends within 1.6 s, except the loading orb, which runs only while loading and stops after 8 s. An idle window requests zero repaints.
+
+### Taken from Video B (seat booking)
+
+- **Palette.** The panels use B's violet-black canvas `#0F0E11`. The segmented track is `#141316` and the raised ramp is `#16151A` / `#1B1A1F` / `#232227`. Other colours from B:
+  - mint `#7EDCAA` is the only "live / selected" accent;
+  - wine `#482A2D` marks error strokes;
+  - warm off-white `#F3F1ED` is the only primary-button fill;
+  - the disabled fill is `#1E1D22` and the handle is `#3C393D`.
+- **The SCREEN arc.** A static 1px warm arc sits on the boundary between the tab strip and the code. A full arc with a light spill heads the empty-state hero.
+- **The segmented time selector.** It becomes the Files | Instances switch.
+- **The bottom sheet** (tag, title, subtitle, then an outlined pill beside a warm pill):
+  - its layout becomes the changed-on-disk banner;
+  - its motion (rise 16px and fade) becomes the unsaved-changes sheet;
+  - its top-only corner radius becomes the Output panel's.
+- **The seat legend** (category by shape and colour). It becomes the instance class glyphs and the legend row.
+- **The "• View from B4" chip.** It becomes the rustudio link chip and the "new lines" chip.
+- **The small-caps micro labels** ("SCREEN", "UP CLOSE"). They become section labels, banner tags and Output separator rows.
+
+### Taken from Video A (component reel)
+
+- **Sunken inner stage.** It becomes the code layer `#0C0B0E`, the darkest surface in the window.
+- **Border Beam.** One 900 ms lap around the link chip when rustudio connects. It uses A's magenta, violet and cyan hues and ends in mint.
+- **Thinking orb.** The dotted sphere appears in three places:
+  - the Output "waiting" pill, where it turns once and then holds still;
+  - the folder-loading row, where it turns only while loading, for at most 8 s;
+  - a static dotted ring, used as the link chip's "waiting" glyph.
+- **Liquid metal.** A metallic ring surrounds the empty-state "Open folder" pill. It turns 90° once per hover.
+- **Gooey.** The segmented pill's leading edge stretches up to 6px while it slides.
+- **Rim light.** A 1px 4% white line runs along the top edge of the banner card and the modal sheet.
+
+### Review decisions applied
+
+| Topic | Decision | Reason |
+|---|---|---|
+| Panel structure | Flush hairline panels. No floating cards on `#060606`. | Usability (code space) and feasibility outrank fidelity. |
+| Selected segment | Muted `#232227`, not warm white | Usability: a permanent bright patch in the periphery. |
+| Header marquee, stat tiles, Output drag handle, seat-grid empty state | Removed | Fidelity and usability must-drops. |
+| Beam around Output while streaming, beam laps on save, halo per output batch, text shimmer, ribbed orb | Removed | Usability and feasibility must-drops (sustained repaints). |
+| Jump to error | Instant scroll and a static band. No fade. | Usability must-drop (motion in the code area, contrast at the band peak). |
+| Banner entry | Height appears at once; content fades in | Feasibility must-drop (animated height reflows the code). |
+| Instance class glyphs | Shape plus colour plus legend row. No S/L/M letters. | Shape meets the same colour-independence need. Letters at 9.5px render soft without hinting, and fidelity dropped them. |
+| Keyboard routes (Ctrl+Shift+E/U, Esc, F8, Ctrl+B/J), Ln/Col | Kept | Usability must-keeps. They make approved surfaces reachable by keyboard and add no new data or panels. |
+| Liquid-metal folder pill in the side panel | Removed | It repeats the status-bar folder chip, costs tree height, and its looping sweep was a feasibility must-drop. |
+
+---
+
+## 2. Layout
+
+### Regions
+
+Panels are added in this order: status bar, side panel, Output, central panel. Earlier panels take the outer space, so the status bar spans the full width, the side panel keeps its full height, and Output spans only the editor column.
+
+| Region | Placement | Size | Contents |
+|---|---|---|---|
+| Native title bar | OS | about 23px maximised, about 31px windowed (Windows 10, 100% scaling, estimate) | Window title only |
+| Status bar | Bottom panel, added 1st, full width | 24px fixed, 1px top hairline | Left: folder chip, link chip, message slot. Right: `Ln {l}, Col {c}` |
+| Side panel | Left panel, added 2nd, full height above the status bar | 248px default including its 1px right hairline. Resizable 180–420px. Ctrl+B hides it. | Header 36px (segmented switch), label row 24px, tree (22px rows), legend row 24px (Instances tab only; wraps to 44px when narrow) |
+| Output | Bottom panel, added 3rd, editor column only | 180px default. Resizable from 96px to 60% of the client height. Ctrl+J hides it. | Header 28px, rows 18px, "new lines" chip |
+| Tab strip | Top of the central panel | 34px including a 1px bottom hairline | Tab pills 26px tall at y=4, 6px left inset, 2px gaps. The static arc sits on the bottom edge. |
+| Banner slot | Under the tab strip | 0 or 40px (6px margin plus 34px card) | Changed / deleted / save-failed card for the active buffer only |
+| Code view | Rest of the central panel | 1672 x 779px at a 1920x1017 client | Pinned gutter and TextEdit, or the empty-state hero |
+| Overlays | egui Modal and tooltips | Sheet 420px wide | Unsaved-changes sheet, tooltips |
+
+**Window sizing.**
+- Start at an inner size of 1440x900, with a minimum of 800x500.
+- On the first frame, read `ctx.input(|i| i.viewport().monitor_size)`. If the monitor is smaller than 1480x980, send `ViewportCommand::Maximized(true)`. A 1366x768 screen therefore never gets a window larger than itself.
+
+**Window title.** Set it with `ViewportCommand::Title`, and only when the string changes.
+- No folder: `AtomaCode`
+- Folder open: `{folder} — AtomaCode`
+- File active: `{file} — {folder} — AtomaCode`
+- Prefix `● ` while any buffer is dirty.
+
+### Code capacity
+
+These figures are estimates. They assume Consolas 14px with a 7.7px advance, 20px lines, and a gutter of 43px plus an 8px text margin.
+
+| Client area | Code view | Full lines | Columns |
+|---|---|---|---|
+| 1920x1017 (1080p, maximised) | 1672x779 | 38 (36 with banner) | about 209 |
+| 1366x705 (768p, maximised) | 1118x467 | 22 | about 137 |
+| 1366x705, Output hidden (Ctrl+J) | 1118x647 | 31 | about 137 |
+| 1366x705, both panels hidden | 1366x647 | 31 | about 169 |
+
+### Wireframe: main window on a 1920x1080 display, maximised
+
+The client area is 1920x1017 (estimate). The drawing is not to scale horizontally.
+
+Legend: `*` dirty dot, `o` amber ring (disk change) or error glyph, `^` warning glyph, `|` jump marker in the gutter lane, `==` static jump band.
+
+```
+x=0                 x=248                                                                    x=1919
++---------------------------------------------------------------------------------------------------+
+| native title bar: "* Main.server.luau - rbx-castle - AtomaCode"            _  []  X               |  OS, ~23px (estimate)
++--------------------+------------------------------------------------------------------------------+  y=0
+|((Files) Instances )| (Main.server.luau *) (init.luau  Shared) (Util.luau o) (init.luau  Client)   |  tab strip 34
+|                    |________________________________.--''''''''''--.______________________________|  static 1px warm arc
+| RBX-CASTLE         | [CHANGED ON DISK  Util.luau changed on disk.        ( Keep mine ) (Reload)]  |  banner slot 40, only when needed
+| > .vscode          |    1   local Players = game:GetService("Players")                            |  code view, bg #0C0B0E
+| v src              |    2   local Util = require(game.ReplicatedStorage.Util)                     |  38 lines (36 with banner) x ~209 cols
+|   v server         |    3                                                                         |
+|     Main.server.l *|   ..                                                                         |
+|   > shared         ||  12   local hp = character.Humanoid.Health ============= jump band          |  static, until next edit
+| default.project.j  |   13   if hp <= 0 then                                                       |
+| sourcemap.json     |   ..                                                                         |
+|                    |                                                                              |
+|                    |/----------------------------------------------------------------------------\|  y=813, Output 180 (16px top corners)
+|                    |  OUTPUT  LIVE  rbx-castle                           1 warning  .  1 error    |  header 28
+|                    |  12:04:31      Server started                                                |  rows 18
+|                    |  12:04:33  ^   Infinite yield possible on ReplicatedStorage:WaitForChild     |  warn row, amber wash
+|                    |  12:04:35  o   attempt to index nil   ServerScriptService.Main:12            |  error row, wine wash
+|                    |                                                           ( 3 new lines v )  |
++--------------------+------------------------------------------------------------------------------+  y=993
+| (rbx-castle)  (o rustudio . rbx-castle)  Saved Main.server.luau                  Ln 12, Col 5     |  status bar 24
++---------------------------------------------------------------------------------------------------+  y=1016
+```
+
+---
+
+## 3. Design tokens
+
+### 3.1 Colours
+
+| Name | Hex | Use |
+|---|---|---|
+| bg.code | `#0C0B0E` | Code view, gutter, editor empty states. The darkest layer (Video A's sunken stage). Also the eframe clear colour. |
+| bg.panel | `#0F0E11` | Side panel, tab strip, Output, status bar (Video B canvas) |
+| bg.track | `#141316` | Segmented track (Video B time selector) |
+| bg.surface | `#16151A` | Banner card, modal sheet, tooltip, waiting pill |
+| bg.raised | `#1B1A1F` | Hover fill for rows, tabs and ghost/outlined buttons; waiting link chip; folder chip hover |
+| bg.pill | `#232227` | Active tab, selected segment, tree cursor row, "new lines" chip |
+| bg.pill.hover | `#2C2B2E` | Disc behind a hovered close ×, scrollbar handle (Video B available seat) |
+| bg.disabled | `#1E1D22` | Disabled button fill (Video B disabled Continue) |
+| code.current | `#1A191F` | Current-line band while the editor has focus |
+| code.selection | `#213229` | Text selection |
+| code.jump | `#2A1A1D` | Band on the jump-target line |
+| line.hairline | `#232126` | Panel separators, tab strip bottom, track border, Output top edge, separator-row rules |
+| line.strong | `#34323A` | Borders of pills, chips, cards and the modal |
+| line.handle | `#3C393D` | Modal handle, scrollbar hover, splitter hover (Video B sheet handle) |
+| text.primary | `#ECEAE6` | Titles, active labels, current line number |
+| text.code | `#D7D4CF` | Code default, Output info lines, folder labels |
+| text.secondary | `#A6A2AB` | File labels, inactive tabs, subtitles, status text |
+| text.muted | `#8C8892` | Micro labels, timestamps, captions, legend, status messages |
+| text.gutter | `#827E88` | Line numbers on bg.code only. Also chevrons and outline glyphs (non-text). |
+| text.disabled | `#5C5962` | Disabled text; decorative "other file" glyph |
+| mint | `#7EDCAA` | Caret, focus rings, LIVE tag, connected separator, live edge, connected chip border (35%), save check, last-jumped bar, beam head |
+| mint.dot | `#8BD7B6` | Connected dot (Video B chip dot) |
+| mint.wash | `#1C2620` | Connected chip fill |
+| primary.fill | `#F3F1ED` | Primary pill (hover `#FFFFFF`, pressed `#DAD7D1`), arcs (Video B primary pill) |
+| primary.text | `#141316` | Text on primary pills |
+| warn | `#E9B864` | Warning text and glyph, disk-change ring and tag, mismatch dot and text, UNSAVED tag |
+| warn.wash | `#2A2216` | Warning rows, mismatch chip fill |
+| warn.line | `#5A4524` | Mismatch chip border |
+| error | `#F0918A` | Error text and glyph, port-busy dot and text, jump line number and marker, danger button text |
+| error.wash | `#241619` | Error rows, save-failed banner, port-busy chip fill |
+| wine | `#482A2D` | Save-failed banner border, port-busy chip border (Video B recliner) |
+| link | `#7FD3EA` | Location spans in Output; Script glyph |
+| glyph.local | `#9CC2FF` | LocalScript glyph |
+| glyph.module | `#C49BFF` | ModuleScript glyph, .luau/.lua file glyph |
+| beam | `#7EDCAA` → `#5ED6E8` → `#8A6CFF` → `#E255C8` → alpha 0 | Connect lap only (Video A Border Beam hues, ending in mint) |
+| metal | `#FFFFFF`, `#B9B6BE`, `#5A5760`, `#F3F1ED` | Ring on the hero "Open folder" pill only |
+| backdrop | `#000000` at 55% | Modal backdrop (no blur) |
+| shadow | `#000000` at 60% | Modal and tooltip shadow |
+| rim | `#FFFFFF` at 4% | Top rim light on the banner card and the modal sheet |
+
+### 3.2 Contrast: every text/background pair used
+
+AA requires 4.5:1 for text.
+
+| Text | Background | Ratio | Where |
+|---|---|---|---|
+| text.primary `#ECEAE6` | bg.panel `#0F0E11` | 16.02 | Active-file tree label, Output header, status primary |
+| text.code `#D7D4CF` | bg.panel | 13.02 | Folder labels, Output info lines, instance container labels |
+| text.secondary `#A6A2AB` | bg.panel | 7.68 | File labels, inactive tabs, status folder name, Ln/Col, Output subtitle, loading text |
+| text.muted `#8C8892` | bg.panel | 5.55 | Micro labels, timestamps, legend, status messages, "No folder", inert instance labels |
+| mint `#7EDCAA` | bg.panel | 11.64 | LIVE tag, connected separator row |
+| warn `#E9B864` | bg.panel | 10.54 | Warning count |
+| error `#F0918A` | bg.panel | 8.36 | Error count, port-busy subtitle, error status messages |
+| link `#7FD3EA` | bg.panel | 11.37 | Location span on info rows |
+| text.primary | live-edge spill (worst case `#161A1A`) | 14.60 | Output header over the mint spill |
+| text.secondary | live-edge spill | 7.00 | Output subtitle over the spill |
+| text.muted | live-edge spill | 5.06 | "OUTPUT" label over the spill |
+| mint | live-edge spill | 10.62 | LIVE tag over the spill |
+| warn | live-edge spill | 9.61 | Warning count over the spill |
+| text.secondary | bg.track `#141316` | 7.38 | Unselected segment label |
+| text.primary | bg.track | 15.41 | Hovered unselected segment label |
+| text.primary | bg.pill `#232227` | 13.15 | Active tab, selected segment, "new lines" chip, tree cursor row |
+| text.code | bg.pill | 10.69 | Folder label on the cursor row |
+| text.secondary | bg.pill | 6.30 | File label on the cursor row |
+| text.muted | bg.pill | 4.55 | Duplicate-name suffix on the active tab. This is the lightest background muted text may sit on. |
+| text.primary | bg.raised `#1B1A1F` | 14.40 | Hovered labels, ghost-button hover |
+| text.code | bg.raised | 11.70 | Hovered folder label |
+| text.secondary | bg.raised | 6.90 | Waiting link-chip text, hovered folder chip |
+| text.muted | bg.raised | 4.98 | Hovered muted labels |
+| error | bg.raised | 7.51 | Danger button on hover |
+| text.primary | bg.surface `#16151A` | 15.12 | Banner message, modal title, tooltip, waiting pill text |
+| text.code | bg.surface | 12.29 | Modal file list |
+| text.secondary | bg.surface | 7.25 | Banner secondary text, modal body, tooltip second line |
+| text.muted | bg.surface | 5.23 | Tooltip shortcut hints |
+| warn | bg.surface | 9.95 | CHANGED ON DISK, DELETED ON DISK and UNSAVED tags |
+| error | bg.surface | 7.89 | Danger button text, inline save error in the modal |
+| text.primary | mint.wash `#1C2620` | 12.97 | Connected chip text |
+| warn | warn.wash `#2A2216` | 8.59 | Warning row text, mismatch chip text |
+| text.muted | warn.wash | 4.52 | Timestamp on warning rows (passes by a small margin) |
+| link | warn.wash | 9.27 | Location span on warning rows |
+| error | error.wash `#241619` | 7.58 | Error row text, NOT SAVED tag, port-busy chip text |
+| text.primary | error.wash | 14.52 | Save-failed banner message |
+| text.secondary | error.wash | 6.96 | Save-failed banner secondary text |
+| text.muted | error.wash | 5.03 | Timestamp on error rows |
+| link | error.wash | 10.31 | Location span on error rows |
+| primary.text `#141316` | primary.fill `#F3F1ED` | 16.41 | Primary pill (18.51 on hover `#FFFFFF`, 12.89 pressed `#DAD7D1`) |
+| text.gutter `#827E88` | bg.code `#0C0B0E` | 4.94 | Line numbers |
+| text.primary | bg.code | 16.34 | Hero title |
+| text.primary | code.current `#1A191F` | 14.53 | Current line number |
+| error | code.jump `#2A1A1D` | 7.22 | Jump-target line number |
+| text.secondary | bg.code | 7.83 | Hero body |
+| text.muted | bg.code | 5.66 | Hero caption "Ctrl+O", micro label |
+| text.primary / text.secondary / text.muted | hero spill (worst case `#1A191B`) | 14.58 / 6.99 / 5.05 | Hero text over the arc's light spill |
+| text.disabled `#5C5962` | bg.disabled `#1E1D22` | 2.44 | Disabled buttons only (exempt under WCAG 1.4.3) |
+
+**Rules.**
+- text.gutter never sits on a wash: it gives 4.39 on error.wash and 3.95 on warn.wash. Timestamps use text.muted.
+- Muted text never sits on anything lighter than bg.pill.
+
+### 3.3 Radii
+
+- **Panels:** 0 (flush). The Output panel is the one exception: its top-left and top-right corners are 16 (the Video B sheet), and its bottom corners are 0.
+- **Pills are always height / 2:**
+
+  | Element | Height | Radius |
+  |---|---|---|
+  | Tab | 26 | 13 |
+  | Segmented track | 26 | 13 |
+  | Selected segment | 22 | 11 |
+  | Link chip | 18 | 9 |
+  | Folder chip | 20 | 10 |
+  | "New lines" chip | 22 | 11 |
+  | Inline button | 24 | 12 |
+  | Hero button | 32 | 16 |
+  | Waiting pill | 44 | 22 |
+
+- **Other elements:** banner card 10, modal sheet 16, tooltip 6, tree row hover and cursor 6, file and Script glyphs 2, scrollbar handle 3, modal handle 2.
+
+### 3.4 Spacing
+
+- **Scale:** 4px base, with steps of 2, 4, 6, 8, 12, 16, 20 and 24.
+- **Fixed heights:** status bar 24, side header 36, label row 24, legend row 24, tab strip 34, tab 26, banner 34 plus a 6 margin, Output header 28, tree row 22, Output row 18, code line 20, link chip 18, folder chip 20, inline button 24, hero button 32.
+- **Padding:**
+  - Side panel: 8 horizontal.
+  - Tree indent: 8 + 12 per depth level.
+  - Chips: 8 horizontal.
+  - Buttons: 12 horizontal (hero 16).
+  - Banner: 12 left, 6 right.
+  - Modal: 20.
+  - Tooltip: 6 x 8.
+  - Output header: 16 left (clears the corner radius), 12 right.
+- **Gaps:** 2 between tabs; 6 inside button and chip groups; 8 between status-bar groups; 16 before Ln/Col.
+- **Gutter:** 4 marker lane + 8 + digits x char width (minimum 3 digits) + 8. The text starts 8 after the gutter, with an 8 top margin.
+- **egui Style:**
+  - `spacing.item_spacing = (8, 4)`
+  - `spacing.interact_size.y = 22`
+  - `spacing.scroll = ScrollStyle::thin()` with floating bars, `bar_width = 6`
+  - `interaction.tooltip_delay = 0.5`
+
+### 3.5 Typography
+
+**Fonts.** No bundled fonts. Every file is read with `std::fs::read` at startup. A missing file is skipped silently and logged once.
+
+| Family | Load order | egui family |
+|---|---|---|
+| UI | `C:\Windows\Fonts\segoeui.ttf`, then egui's built-in fonts | Pushed first in `FontFamily::Proportional` |
+| UI semibold | `seguisb.ttf`, then `segoeui.ttf`, then egui's built-in fonts | `FontFamily::Name("semibold")` |
+| Mono | `CascadiaMono.ttf`, then `CascadiaCode.ttf`, then `consola.ttf`, then egui's built-in Hack | Pushed first in `FontFamily::Monospace` |
+
+On Windows 10 LTSC 2021, expect Consolas for code: Cascadia is usually not installed there, and Segoe UI Variable does not exist. Arrows, dots, chevrons and glyphs are painted, never taken from font glyphs.
+
+**Sizes** (points at 100% zoom):
+
+| Role | Size | Weight / style | Line or row |
+|---|---|---|---|
+| Hero title | 22 | Semibold | — |
+| Modal title | 15 | Semibold | — |
+| Body: tree, tabs, banner, buttons, waiting pill | 13 | Regular; button labels semibold on primary | — |
+| Small: status bar, tooltips, subtitles, Output header | 12 | Regular | — |
+| Caption, legend, tab suffix | 11.5 | Regular | — |
+| Micro label | 10.5 | Semibold, uppercase, `extra_letter_spacing` 1.2 (hero micro label 2.4) | — |
+| Code | 14 mono | Regular; comments italic (`TextFormat.italics`) | `line_height = Some(20.0)` |
+| Gutter | 14 mono | Regular, same baseline as the code | 20 |
+| Output | 12.5 mono | Regular | 18 |
+
+**Minimum sizes.** Readable text is never smaller than 11.5. The 10.5 size is used only for uppercase micro labels.
+
+**Zoom.** egui's built-in zoom (Ctrl+= / Ctrl+- / Ctrl+0) stays on.
+
+### 3.6 Luau syntax colours
+
+Every ratio is above 4.5:1 on every editor background. The comment colour was raised from `#928E99` to `#9A96A1` so that comments keep AA contrast on the more visible selection colour.
+
+| Token | Hex | on bg.code `#0C0B0E` | on current line `#1A191F` | on selection `#213229` | on jump band `#2A1A1D` |
+|---|---|---|---|---|---|
+| Identifier / default / property | `#D7D4CF` | 13.28 | 11.81 | 9.15 | 11.24 |
+| Keyword (`and break do else elseif end for function if in local not or repeat return then until while continue export type`) | `#C49BFF` | 8.86 | 7.88 | 6.10 | 7.50 |
+| String (`''`, `""`, `[[ ]]`, backtick text) | `#E6C07B` | 11.39 | 10.14 | 7.85 | 9.64 |
+| Number, `true`, `false`, `nil` | `#F29CC8` | 9.69 | 8.62 | 6.67 | 8.20 |
+| Comment (`--`, `--[[ ]]`), italic | `#9A96A1` | 6.78 | 6.03 | 4.67 | 5.74 |
+| Function name (declaration and call) | `#7FD3EA` | 11.60 | 10.32 | 7.99 | 9.82 |
+| Builtin global (`game workspace script self print warn error require task math string table typeof Instance Vector3 CFrame Color3 UDim2 Enum pairs ipairs`) | `#9CC2FF` | 10.82 | 9.62 | 7.45 | 9.16 |
+| Type annotation, type name, `@attribute` | `#94D6C4` | 11.85 | 10.54 | 8.16 | 10.03 |
+| Operator, punctuation, interpolation braces `{ }` | `#A8A4AE` | 8.03 | 7.14 | 5.53 | 6.79 |
+
+Non-text contrast against bg.code: selection 1.45, current line 1.12, jump band 1.18. The current line is also marked by its line number in text.primary, so it does not rely on the band alone.
+
+---
+
+## 4. Components
+
+### Shared painters
+
+Five shared painters (about 6 custom painters in total) cover all decoration:
+
+1. `pill(ui, label, Kind, Size) -> Response`: one helper for every button.
+2. `perimeter_strip(points, colours, width, feather)`: a mesh along a sampled rounded-rect path. It draws the connect beam and the metal ring.
+3. `arc(painter, centre_x, base_y, width, sag, stroke, peak_alpha, spill_h, spill_alpha)`: the tab-strip arc and both hero arcs.
+4. `orb(painter, centre, diameter, n_dots, angle, colour, alpha_range)`: a Fibonacci-sphere orb.
+5. `micro_label(text, colour) -> LayoutJob`.
+
+Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extra 1px alpha-0 feather vertex ring.
+
+### 4.1 App shell, panels and Visuals
+
+**Visual.** Flush panels separated by 1px `#232126` hairlines. There are no gaps, shadows or cards at panel level.
+
+**egui 0.36 notes.**
+- **Visuals:**
+  - `dark_mode = true`, `panel_fill = #0F0E11`, `window_fill = #16151A`, `extreme_bg_color = #0C0B0E`, `code_bg_color = #0C0B0E`, `faint_bg_color = #1B1A1F`
+  - `selection.bg_fill = #213229`
+  - `text_cursor = TextCursorStyle { stroke: Stroke::new(2.0, #7EDCAA), blink: false, .. }`
+  - `widgets.noninteractive.bg_stroke = Stroke::new(1.0, #232126)` (panel separators)
+  - `hyperlink_color = #7FD3EA`, `window_stroke = #34323A`, `window_corner_radius = 16`
+  - shadows: offset [0, 12], blur 32, `#00000099`
+- **Clear colour:** `App::clear_color` returns `#0C0B0E`.
+- **App and panel types (verified in egui/eframe 0.36.2):**
+  - The app implements `eframe::App::ui(&mut self, ui: &mut egui::Ui, frame)`.
+  - Side and bottom panels are `egui::Panel::left(id)` / `egui::Panel::bottom(id)` with `.resizable(true).default_size(..)`, shown with `.show(ui, ..)`.
+  - The centre is `egui::CentralPanel::default().show(ui, ..)`.
+- **Shortcuts:** global shortcuts are consumed at the top of `update()` with `ctx.input_mut(|i| i.consume_shortcut(..))`, before any panel is drawn, so the TextEdit cannot swallow them.
+- **Close handling:** handled through `i.viewport().close_requested()` (see 4.19).
+
+### 4.2 Status bar
+
+**Visual.**
+- 24px, bg.panel, 1px top hairline, 8px horizontal padding.
+- Left to right: folder chip, 8px, link chip, 16px, message slot.
+- Right: `Ln {l}, Col {c}` in 12px text.secondary, shown only while a file is active.
+
+**Message slot.**
+- 12px. Text.muted for information, error colour for errors.
+- One message at a time; a new message replaces the old one.
+- It clears after 3 s (information) or 4 s (errors), with no fade.
+
+**egui notes.**
+- Message expiry is one `ctx.request_repaint_after(Duration)` call, with no animation loop.
+- Ln/Col comes from the TextEdit `cursor_range`, converted to line and column once per frame from the galley.
+
+### 4.3 Folder chip (status bar)
+
+**Visual.**
+- 20px tall, radius 10, 6px padding.
+- A painted 10x8 folder outline (1.2px, text.gutter), a 6px gap, then the folder name in 12px text.secondary.
+- With no folder open it shows `No folder` in text.muted.
+- Hover: fill bg.raised.
+- Tooltip:
+  - folder open: `{full path}`, then `Open another folder (Ctrl+O)`;
+  - no folder: `Open folder (Ctrl+O)`.
+
+**Action.** Click opens the folder picker.
+
+**egui notes.**
+- `allocate_exact_size(Sense::click())`, painter calls, `on_hover_text`.
+- The native folder dialog uses `rfd` 0.15, which the approved plan already includes **(plan)**.
+
+### 4.4 rustudio link chip
+
+**Visual.**
+- 18px tall, radius 9, 8px horizontal padding.
+- An 8px glyph slot, 6px gap, then 12px text.
+
+| State | Fill / border | Glyph | Text (colour) |
+|---|---|---|---|
+| Waiting | `#1B1A1F` / `#34323A` | Static dotted ring: 8 dots of r 0.8px on a 3.5px circle, `#827E88`. Reads as hollow. | `Waiting for rustudio` (text.secondary, 6.90) |
+| Connected | `#1C2620` / mint at 35% | Solid 6px dot `#8BD7B6` | `rustudio · {project}` (text.primary, 12.97) |
+| Project mismatch | `#2A2216` / `#5A4524` | Solid 6px dot `#E9B864` | `Project mismatch · {other}` (warn, 8.59) |
+| Port busy | `#241619` / `#482A2D` | Solid 6px dot `#F0918A` | `Port {port} busy · Retry` (error, 7.58) |
+
+**Connect beam.** On the transition into Connected, one lap runs around the chip border:
+- a 1.5px core plus a 4px glow at 25% alpha;
+- the tail covers 35% of the perimeter, coloured mint → `#5ED6E8` → `#8A6CFF` → `#E255C8` → alpha 0;
+- the head position is `cubic_out(t) * P`, with `t = (now - connected_at) / 0.9 s`.
+
+**Port-busy state.** Only in this state is the chip interactive. It is focusable and shows `CursorIcon::PointingHand`. Click, Enter or Space retries the socket bind.
+
+**egui notes.**
+- Painted with `rect_filled`, `rect_stroke(StrokeKind::Inside)`, `circle_filled` and `text`.
+- The perimeter is sampled every 2px, about 160 points for a 150x18 chip. It is cached per chip size and drawn as one feathered Mesh strip (about 640 vertices), never as separate line segments.
+- Call `ctx.request_repaint()` only while `t < 1`. After that nothing extra is painted.
+- If the window is unfocused when the link connects, the lap is skipped.
+- The same widget is reused in the Output header in the mismatch state.
+
+### 4.5 Segmented switch: Files | Instances
+
+**Visual.**
+- Track: panel width minus 16, 26px tall, radius 13, fill `#141316`, 1px `#232126` inside. Two equal segments.
+- Selected pill: inset 2px, 22px tall, radius 11, fill `#232227`, 1px `#34323A`. Its label is 13px semibold text.primary.
+- Unselected label: 13px regular text.secondary; text.primary on hover.
+- Focus: 1.5px mint ring at 70% alpha around the track, offset 2px.
+
+**egui notes.**
+- `p = ctx.animate_bool_with_time_and_easing(id, instances_selected, 0.16, emath::easing::cubic_out)`.
+- The leading edge is at `lerp(from, to, p)`. The trailing edge lags by `6 * sin(π p)` px, which gives a stretch of up to 6px.
+- One `ui.interact` per half. Left and Right switch when the track has focus.
+
+### 4.6 Micro label
+
+**Visual.**
+- 10.5px Segoe UI Semibold, uppercase (converted in Rust before layout), `extra_letter_spacing` 1.2.
+- Default colour text.muted. Tags use their state colour: mint, warn or error.
+
+**egui notes.** A single-section `LayoutJob` with `TextFormat { font_id: FontId::new(10.5, FontFamily::Name("semibold".into())), extra_letter_spacing: 1.2, .. }`, painted with `painter.galley`.
+
+### 4.7 Tree rows (Files tab)
+
+**Row layout.**
+- 22px tall, 13px text, left padding 8 + 12 per depth level.
+- Chevron box 12px: a 6x3.5 chevron of 1.5px text.gutter lines, pointing right, rotated 90° when expanded, with no animation.
+- Glyph slot 14px, 6px gap, then the label.
+- Indent guides: 1px `#1E1D21` per depth level.
+
+**Labels.**
+- Folders: text.code.
+- Files: text.secondary.
+- The file shown in the active tab: text.primary.
+- Long names are cut at the end with `…`. The tooltip shows the relative path.
+
+**Row states.**
+- Hover: bg.raised, inset 4px left and right, radius 6.
+- Keyboard cursor: bg.pill, radius 6.
+- Tree focused: the cursor row also gets a 1.5px mint 70% ring.
+- Dirty file: a 5px text.primary dot 10px from the right edge.
+
+**File glyphs** (painted 7x7, radius 2):
+- `.luau` / `.lua`: filled `#C49BFF`.
+- `.json`: 1.2px outline in text.secondary.
+- Other files: filled `#5C5962`. This is decorative; the label carries the meaning.
+- Folders have no glyph.
+
+**egui notes.**
+- Flatten the visible nodes into `Vec<RowRef>` when expansion or the tree changes.
+- Draw with `ScrollArea::vertical().show_rows(ui, 22.0, len, ..)`. Each row is `allocate_exact_size(vec2(w, 22), Sense::click())`, and the painter draws the fill, chevron, glyph and text.
+- Do not use `CollapsingHeader`.
+
+### 4.8 Instance rows, class glyphs and legend (Instances tab)
+
+**Rows.** Same metrics as 4.7. The label row shows the sourcemap root `name` as a micro label.
+
+**Class glyphs** (painted in a 10px box). Shape carries the meaning; colour is secondary.
+
+| Class | Glyph | Colour | Label | Clickable |
+|---|---|---|---|---|
+| Script | Filled rounded square 9x9, radius 2 | `#7FD3EA` | text.secondary | Yes: opens or activates the .luau tab |
+| LocalScript | Filled circle, diameter 9 | `#9CC2FF` | text.secondary | Yes |
+| ModuleScript | Filled diamond 10x10 | `#C49BFF` | text.secondary | Yes |
+| Service, Folder, Model (containers) | Outlined square 8x8, 1.2px | `#827E88` | text.code | Expands only |
+| Any other class | Dot, 4px | `#5C5962` | text.muted | No |
+
+**Tooltips.**
+- Script rows: `{Instance.Path} · {ClassName}`, then `{relative file path}`. PointingHand cursor.
+- Inert rows: `{ClassName}`.
+
+**Legend row.**
+- Pinned to the bottom of the Instances tab, with a 1px top hairline.
+- Painted glyphs at 8px followed by 11.5px text.muted labels: `Script`, `Local`, `Module`, `Folder`, 10px apart.
+- `ui.horizontal_wrapped`, so it wraps to a second line (44px) when the panel is narrower than about 232px of content.
+
+**egui notes.** Same as 4.7. Map `className` with a small `match`. No icon font.
+
+### 4.9 Tab strip, tab pills and screen arc
+
+**Strip.**
+- 34px, bg.panel, 1px bottom hairline.
+- Horizontal `ScrollArea` with `scroll_bar_visibility(AlwaysHidden)` and mouse-wheel scrolling.
+- The active tab is scrolled into view when it becomes active.
+
+**Tab pill.**
+- 26px tall, radius 13, padding 10 left / 6 right, 13px label.
+- Width is the text width + 32, clamped to 88–220. Long names are cut in the middle with `…`.
+
+| State | Fill / border | Label |
+|---|---|---|
+| Inactive | No fill; hover fill bg.raised | text.secondary |
+| Active | bg.pill, 1px `#34323A` | text.primary |
+| Active, editor has keyboard focus | Border becomes mint at 45% | text.primary |
+
+- **Duplicate names:** a parent-folder suffix in 11.5px text.muted, for example `init.luau  Shared`.
+- **Tooltip:** full relative path.
+- **Middle-click:** closes the tab.
+
+**Right slot** (16x16). The first matching rule wins:
+
+1. Pointer over the tab: × (two 1.2px text.secondary lines, 8px long). When the pointer is over the slot itself, a 16px `#2C2B2E` disc appears behind it and the × turns text.primary.
+2. Pending disk event: amber ring, 7px, 1.4px `#E9B864`. It replaces the dirty dot.
+3. Dirty: 6px text.primary dot.
+4. Just saved: 9px mint check (1.5px), held 400 ms, then a 300 ms fade.
+5. Active and clean: ×.
+6. Inactive and clean: empty.
+
+**Screen arc.**
+- A static 1px `#F3F1ED` arc on the strip's bottom edge. It runs from strip.left + 24 to strip.right − 24.
+- Its endpoints sit on the hairline; its centre is 3px higher (sag 3), in the 4px space under the pills.
+- Alpha is `0.45 * sin(πt)^1.5`. No glow, and nothing is drawn over the code.
+- It is visible whenever the tab strip is (a folder is open).
+
+**egui notes.**
+- Each tab is `allocate_exact_size(Sense::click())`, with `ui.interact` on the slot rect for close.
+- The arc uses `arc()`: 64 segments, ±0.5px core vertices plus alpha-0 feather vertices at ±1.5px.
+- It is painted with the frame and never requests a repaint.
+
+### 4.10 Banner: changed on disk, deleted on disk, save failed
+
+**Visual.**
+- The card sits in the 40px slot: 6px margin at the top, left and right; card 34px tall.
+- Radius 10, fill bg.surface, 1px `#34323A` inside, top rim light.
+- Content, centred vertically, left to right:
+  - a micro tag, then 10px;
+  - the message in 13px text.primary, then 8px;
+  - optional secondary text in 13px text.secondary;
+  - flexible space;
+  - two 24px pills, 6px apart.
+- The right-hand button is always the safe default.
+
+| Variant | Tag | Message | Left button | Right button |
+|---|---|---|---|---|
+| Changed, buffer dirty | `CHANGED ON DISK` (warn) | `{name} changed on disk.` + `You have unsaved edits.` | `Reload and discard` (danger outlined) | `Keep mine` (primary) |
+| Deleted on disk | `DELETED ON DISK` (warn) | `{name} was deleted on disk.` | `Close tab` (outlined) | `Keep mine` (primary) |
+| Save failed | `NOT SAVED` (error) | `Couldn't save {name}: {os error}` + `Your edits are still here.` | — | `Retry` (primary), then a 20px ghost × to dismiss |
+
+The save-failed variant uses fill `#241619` and border `#482A2D`.
+
+**No banner for a clean buffer (plan).** When a clean buffer's file changes on disk, the buffer reloads silently, and the status bar shows `Reloaded {name} from disk`. rustudio writes a script's file every time it is edited in rustudio, so a banner on clean buffers would appear constantly.
+
+**Behaviour.**
+- The banner shows only for the active buffer. Background tabs show only the amber ring.
+- When the banner appears, the slot height appears at once and the content fades in. Dismissal is instant.
+- Alt+R and Alt+K work while the banner is visible. Enter and Space act only on a focused banner button, never globally, because Enter in the editor must insert a newline.
+
+**egui notes.**
+- `Frame` painted manually: `rect_filled`, `rect_stroke(StrokeKind::Inside)`, and a `line_segment` for the rim light.
+- `opacity = ctx.animate_bool_with_time_and_easing(id, visible, 0.15, cubic_out)`, applied with `ui.multiply_opacity`.
+- Pills use `pill()`.
+
+### 4.11 Pill buttons
+
+| Kind | Fill | Border | Text | Hover | Pressed |
+|---|---|---|---|---|---|
+| Primary | `#F3F1ED` | — | `#141316` semibold 13 | fill `#FFFFFF` | fill `#DAD7D1` |
+| Outlined | none | 1px `#34323A` | text.primary 13 | fill bg.raised | fill bg.pill |
+| Danger outlined | none | 1px `#34323A` | error 13 | fill bg.raised | fill bg.pill |
+| Ghost | none | — | text.secondary 13 | fill bg.raised, text text.primary | fill bg.pill |
+| Disabled | `#1E1D22` | — | `#5C5962` | none | none |
+
+**Sizes.** Inline: 24px tall, radius 12, padding 12. Hero: 32px tall, radius 16, padding 16.
+
+**Focus.** 1.5px mint ring at 70% alpha, offset 2px.
+
+**Rule.** At most one primary pill per surface.
+
+**egui notes.**
+- Hover and pressed colours change instantly; there is no fade.
+- `pill()` uses `allocate_exact_size(Sense::click())`. It picks colours from `hovered()` / `is_pointer_button_down_on()` and draws the ring when `has_focus()`.
+- No `egui::Button` styling.
+
+### 4.12 Code view: gutter and Luau TextEdit
+
+**Visual.**
+- Background bg.code.
+- Code is 14px mono with a 20px line height. No wrap, minimap, indent guides or breadcrumbs, and no motion of any kind.
+- Caret: 2px mint, no blink.
+- Selection: `#213229`.
+- Current line: a `#1A191F` band across the full viewport width, gutter included, while the editor has focus. With the editor unfocused there is no band, and the current line number stays text.primary.
+- Line numbers: 14px mono, right-aligned, text.gutter (4.94). The current line number is text.primary.
+- Jump target:
+  - band `#2A1A1D` across the full width;
+  - line number in error colour (7.22);
+  - 3px error bar in the 4px marker lane at the gutter's left edge.
+- Scrollbars: floating, 6px, handle `#2C2B2E`, hover `#3C393D`, radius 3.
+
+**egui notes.**
+
+1. **Scroll area and TextEdit.** Use one `ScrollArea::both().id_salt("code").auto_shrink([false; 2])` around `TextEdit::multiline(&mut buf)` with:
+   - `.font(code_font)`, `.code_editor()`, `.lock_focus(true)`
+   - `.desired_width(f32::INFINITY)`
+   - `.margin(Margin { left: gutter_w + 8, top: 8, right: 8, bottom: 8 })`
+   - `.layouter(&mut layouter)`
+   - frame off: `.frame(egui::Frame::NONE)`. Verified in 0.36: rustudio's script editor uses it.
+2. **Pinned gutter.** Paint the gutter after `.show()`, pinned to the viewport's left edge: an opaque `#0C0B0E` rect over `[clip.left, clip.left + gutter_w]`, then the numbers for the visible galley rows. Text scrolled sideways slides under the gutter. Do not place the gutter beside the TextEdit inside the scroll area, or it scrolls away horizontally.
+3. **Bands.** Reserve the band shapes with `painter.add(Shape::Noop)` before the TextEdit. After `.show()`, fill them with `painter.set(idx, ..)` using `output.galley`, `galley_pos` and `cursor_range`.
+4. **One row per line.** Wrap must stay off, so there is exactly one galley row per line. The gutter and the bands depend on this.
+5. **Layouter.** The signature is `FnMut(&Ui, &dyn TextBuffer, f32) -> Arc<Galley>`, verified in 0.36 by rustudio's script editor.
+   - It builds a `LayoutJob` from a hand-written Luau tokenizer, with `line_height = Some(20.0)` and `italics` for comments.
+   - It returns a cached `Arc<Galley>` keyed by (buffer revision, `pixels_per_point`, font size). Never hash the text on every frame.
+6. **Jump.**
+   - Set the caret with `TextEditState::cursor.set_char_range(..)` plus `state.store(ctx, id)`, and request focus with `ctx.memory_mut(|m| m.request_focus(id))`.
+   - Scroll instantly with `vertical_scroll_offset((line - 1) * 20 + 8 - (view_h - 20) / 2)` on the next frame. There is no scroll animation.
+
+### 4.13 Output panel, header and live edge
+
+**Container.**
+- Bottom panel `output`, resizable, 180px default, height range 96 to 0.6 x client height, frame `Frame::NONE`.
+- Paint the panel rect in bg.code. Then paint a rounded rect in bg.panel with `CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }`.
+- The top edge is a 1px `#232126` path: corner arc, straight line, corner arc. It does not double the side or bottom hairlines.
+
+**Header** (28px).
+- At x = 16: the micro label `OUTPUT` in text.muted, then 8px, then the state tag, then 8px, then a 12px subtitle.
+- Right side: counts in 12px, 12px from the right edge.
+
+| Link state | Tag | Subtitle |
+|---|---|---|
+| Connected | `LIVE` (mint) | `{project}` (text.secondary) |
+| Waiting | `OFFLINE` (text.muted) | `rustudio not connected` (text.muted) |
+| Port busy | `OFFLINE` (text.muted) | `port {port} busy` (error) |
+| Mismatch | The amber link chip from 4.4, in place of the tag and subtitle | — |
+
+**Counts.**
+- Format: `{w} warning(s) · {e} error(s)`, for example `0 warnings · 0 errors` or `1 warning · 3 errors`.
+- Each part is text.muted at zero, warn or error colour above zero.
+- The counts are integers, updated when lines arrive and when lines are dropped by the cap. There is no per-frame scan.
+
+**Live edge** (Connected only).
+- A 1px mint line along the straight top segment, alpha 0 at the ends and 0.5 at the centre (a 6-vertex mesh).
+- Below it, a 10px mint spill quad from 6% alpha to 0.
+- Static. It is painted only while connected and never animates.
+
+### 4.14 Output rows and separator rows
+
+**Rows.** 18px tall, 12.5px mono. Columns:
+- 8px padding;
+- a 64px time column (`12:04:31`, text.muted);
+- a 14px level-glyph slot;
+- the message.
+
+| Level | Glyph (painted, 7px) | Row fill | Message colour |
+|---|---|---|---|
+| Info | None | None | text.code (13.02) |
+| Warning | Filled triangle `#E9B864` | `#2A2216` | warn (8.59) |
+| Error | Filled circle `#F0918A` | `#241619` | error (7.58) |
+
+**Locations.**
+- The location span (for example `ServerScriptService.Main:12` or `src/server/Main.server.luau:12`) is drawn in link colour.
+- A resolvable location makes the row clickable. On hover: PointingHand cursor, the span is underlined, and the tooltip reads `Open {path}:{line}`. Row fills do not change on hover.
+- Rows with no resolvable location get no link styling.
+
+**Last-jumped row.** Keeps its fill and gains a 2px mint bar at x = 0, until another jump.
+
+**Separator rows.** A centred micro label between 1px `#232126` rules:
+- `RUSTUDIO CONNECTED · {PROJECT} · {hh:mm:ss}` in mint;
+- `RUSTUDIO DISCONNECTED · {hh:mm:ss}` in text.muted.
+
+**Cap row.** When the 10,000-line cap first drops lines, row 1 becomes `OLDER LINES REMOVED · KEEPS THE LAST 10,000` in text.muted.
+
+**egui notes.**
+- `ScrollArea::both().stick_to_bottom(true).show_rows(ui, 18.0, n, ..)` over a `VecDeque<Line>` capped at 10,000. This is a shortcut: revisit the cap after measuring memory.
+- Each line's `LayoutJob` is built once when it arrives, with time, message and location as separate sections. Its location is parsed at the same time into `Option<(PathBuf, line, col)>`, resolving instance paths through the sourcemap map. Prefer structured file and line fields from the link protocol over regex.
+- The socket reader thread pushes lines to a channel and calls `ctx.request_repaint_after(50 ms)`, so line updates repaint at most about 20 times a second. The UI thread drains the channel once per frame.
+
+### 4.15 "New lines" chip
+
+**Visual.**
+- 22px tall, radius 11, fill bg.pill, 1px `#34323A`.
+- 12px text.primary `{n} new lines`, then a painted 8px down chevron (1.5px text.secondary).
+- Placed 8px from the bottom-right of the Output body.
+- Shown only when the view is scrolled up and `n > 0`.
+
+**Action.** Click or End scrolls to the bottom and resumes following new lines.
+
+**egui notes.**
+- Painted on the Output painter after the rows.
+- "At bottom" is detected from the ScrollArea output offset compared with the content size.
+- Opacity uses `animate_bool_with_time(id, show, 0.12)`.
+
+### 4.16 Dotted orb: waiting pill and loading row
+
+**Waiting pill** (Output empty state while waiting).
+- 44px tall, radius 22, fill bg.surface, 1px `#232126`, padding 8 left / 18 right.
+- A 28px orb: 90 dots, radius 0.7–1.2px and alpha 0.25–0.85 by depth, `#D7D4CF`.
+- 10px gap, then `Waiting for rustudio` in 13px semibold text.primary.
+- No text shimmer.
+
+**Loading row** (top of the tree area).
+- A 14px orb: 24 dots, 0.6–1.0px, alpha 0.35–1.0, text.secondary.
+- 8px gap, then the text in 12px text.secondary.
+- Shown only after a load has taken 150 ms.
+
+**egui notes.**
+- Precompute a unit Fibonacci sphere. Rotate it about Y by θ with a fixed 20° tilt about X, project it orthographically, and draw `circle_filled` per dot.
+- θ advances only as described in section 6.
+- One renderer serves both sizes; there is no ribbed variant.
+
+### 4.17 Empty-state hero and metal ring
+
+**No-folder hero.** A column centred in the code view:
+
+1. Arc: width `min(60% of view, 520px)`, sag 22, 1.5px `#F3F1ED`, peak alpha 0.8, a 6px glow pass at 10%, and a 40px spill below at 6% fading to 0 with `sin(πt)` horizontal falloff.
+2. 18px below: micro label `ATOMACODE`, spacing 2.4.
+3. 12px below: title, 22px semibold.
+4. 6px below: body, 13px text.secondary, max width 360.
+5. 20px below: hero primary pill `Open folder`.
+6. 8px below: caption `Ctrl+O`, 11.5px text.muted.
+
+**Metal ring.**
+- 1.5px, offset 2px outside the pill outline.
+- An annulus mesh sampled every 3px, with per-vertex colour from an angular ramp (`#FFFFFF` → `#B9B6BE` → `#5A5760` → `#F3F1ED`, two cycles) at `angle + φ`.
+- φ is static. Each hover-enter adds 90° over 500 ms.
+
+**Folder-open, no-file hero.**
+- Arc width `min(40%, 360px)`, sag 12, 1px stroke, peak alpha 0.5, a 24px spill at 4%, no glow pass.
+- Micro label: the folder name in uppercase. Title and body per section 5. No button.
+- The tab strip stays visible and empty.
+
+**egui notes.** Both heroes and the tab-strip arc use one `arc()` helper. Text is `painter.text` / `painter.galley` in a fixed-width rect. Nothing animates except the hover rotation.
+
+### 4.18 Tooltip
+
+- Fill bg.surface, 1px `#34323A`, radius 6, padding 6x8, shadow.
+- 12px: the first line in text.primary, extra lines in text.secondary, shortcut hints in text.muted.
+- Max width 320. Delay 500 ms.
+
+### 4.19 Unsaved-changes sheet (modal)
+
+**Visual.**
+- Backdrop `#000000` at 55%.
+- Sheet 420px wide, radius 16, fill bg.surface, 1px `#34323A`, top rim light, shadow [0, 12] blur 32 at 60%, padding 20.
+- A 36x4 handle in `#3C393D`, centred 8px from the top. It is decorative only.
+- Content, top to bottom:
+  - tag `UNSAVED` (warn);
+  - 8px, then the title in 15px semibold text.primary;
+  - 8px, then the body in 13px text.secondary;
+  - for a quit, a file list in 13px text.code: at most 6 names, then `and {k} more`;
+  - 20px, then right-aligned buttons 6px apart: `Cancel` (ghost), `Don't save` (outlined), `Save` or `Save all` (primary).
+- A failed save inside the sheet adds `Couldn't save: {os error}` in 12px error colour after that file's name, and the sheet stays open.
+
+**egui notes.**
+- `egui::Modal::new(id).frame(..).area(Area::new(id).anchor(Align2::CENTER_BOTTOM, [0.0, -96.0]))`.
+- `Modal::area` exists in 0.37. If it is missing in 0.36, centre the sheet.
+- Window close: when `close_requested()` fires with dirty buffers, send `ViewportCommand::CancelClose` and open the sheet. After `Save all` succeeds, or after `Don't save`, send `ViewportCommand::Close`.
+
+---
+
+## 5. States
+
+| State | Exact UI text | Treatment |
+|---|---|---|
+| Window title | `AtomaCode` · `{folder} — AtomaCode` · `{file} — {folder} — AtomaCode` | Prefix `● ` while any buffer is dirty. |
+| No folder open: editor | Micro `ATOMACODE`; title `Open a folder to start`; body `Edit the Luau files in a project folder and watch rustudio's Output live.`; pill `Open folder`; caption `Ctrl+O` | No-folder hero with the metal ring. The tab strip is hidden. |
+| No folder open: Files tab | Micro `NO FOLDER`; `Open a folder to browse its files.`; outlined pill `Open folder` | Centred in the tree area. |
+| No folder open: Instances tab | Micro `NO FOLDER`; `Open a folder to see its instance tree.` | Centred. |
+| No folder open: status bar | `No folder` | Folder chip in text.muted. The link chip shows its real state. |
+| Reading folder (over 150 ms) | `Reading folder…` | 14px loading orb row. Shows nothing under 150 ms. |
+| Folder is empty | `This folder is empty.` | 13px text.secondary under the label row. |
+| Subfolder unreadable | `Can't read this folder ({os error})` | One 12px text.muted child row. |
+| Folder open, no file open | Micro `{FOLDER NAME}`; title `Nothing open`; body `Open a file from Files or a script from Instances.` | Small hero. The tab strip is visible and empty. |
+| Non-text file clicked | Status: `{name} is not UTF-8 text. AtomaCode opens text files only.` | No tab opens. Shown for 3 s. |
+| File unreadable | Status: `Couldn't open {name}: {os error}` | No tab opens. Error colour, 4 s. |
+| Instances: reading sourcemap (over 150 ms) | `Reading sourcemap.json…` | Loading orb row. |
+| Instances: no sourcemap.json | Micro `NO SOURCEMAP`; `sourcemap.json was not found in this folder.`; `rustudio writes it for the open project. The tree loads when the file appears.` | No legend row. The file is watched. |
+| Instances: sourcemap unreadable | Micro `SOURCEMAP ERROR`; `sourcemap.json could not be read.`; `{parser message}` (12px mono text.muted); `Fix or regenerate the file. The tree reloads when it changes.` | No stale tree is kept. |
+| Instances: loaded or changed | Root `name` as a micro label | The tree rebuilds in place and keeps expansion and selection by instance path. Legend row shown. |
+| Instance script with no file | Tooltip `No file for this script in sourcemap.json` | Label text.muted, glyph at 40%, not clickable. |
+| Instance script whose file is missing | Tooltip `File not found: {path}` | Same as above. |
+| Script clicked | — | Opens the .luau file or activates its tab. |
+| File open, clean | — | Active tab pill. × on hover. Tree label text.primary. |
+| File dirty | — | 6px dot in the tab slot (× on hover). 5px dot on the tree row. Title gets `● `. Applied instantly while typing, with no animation. |
+| Ctrl+S on a clean buffer | — | Nothing happens. |
+| Saved | Status: `Saved {name}` | Mint check in the tab for 700 ms. The status message shows for 3 s. **(plan)** Protocol v1 is one-way, so AtomaCode never claims that rustudio picked the file up. |
+| Own write seen by the file watcher | — | Ignored: the bytes on disk are compared with the hash of the last-saved bytes, so no banner appears. |
+| Save failed | `NOT SAVED` · `Couldn't save {name}: {os error}` · `Your edits are still here.` · `Retry` | Wine banner. The tab stays dirty. Ctrl+S also retries. The banner clears on the next successful save. |
+| Changed on disk, buffer clean | Status: `Reloaded {name} from disk` | **(plan)** Silent reload. The caret line is kept, clamped to the new length. No banner, no ring. |
+| Changed on disk, buffer dirty | `CHANGED ON DISK` · `{name} changed on disk.` · `You have unsaved edits.` · `Reload and discard` · `Keep mine` | `Keep mine` is the primary button. Amber ring on the tab. Background tabs get only the ring. |
+| Reload chosen | — | Buffer replaced from disk. The caret line is kept, clamped to the new length. The banner hides. |
+| Keep mine chosen | — | The banner hides and the buffer becomes dirty, so the next Ctrl+S overwrites the disk file. The banner returns only on a newer disk change. |
+| Deleted on disk | `DELETED ON DISK` · `{name} was deleted on disk.` · `Close tab` · `Keep mine` | `Keep mine` marks the buffer dirty; Ctrl+S recreates the file. |
+| Close a dirty tab | `UNSAVED` · `Save changes to {name}?` · `Your edits will be lost if you don't save.` · `Cancel` · `Don't save` · `Save` | Sheet. Enter = Save, Esc = Cancel, Alt+N = Don't save. |
+| Quit with dirty files | `UNSAVED` · `Save changes to {n} files?` · file list · `Cancel` · `Don't save` · `Save all` | The window close is held with `CancelClose`. |
+| Save failure during quit | `Couldn't save: {os error}` after the file's name | The sheet stays open. |
+| Link: waiting | Chip `Waiting for rustudio`. Tooltip `Listening on 127.0.0.1:{port}. Start rustudio and open this project.` | Static dotted-ring glyph. Header `OFFLINE` + `rustudio not connected`. |
+| Link: connected | Chip `rustudio · {project}`. Tooltip `Connected to rustudio. Project: {project}.` | One beam lap. Header `LIVE` + `{project}`. Live edge on. Separator row `RUSTUDIO CONNECTED · {PROJECT} · {hh:mm:ss}`. |
+| Link: project mismatch | Chip `Project mismatch · {other}`. Tooltip `rustudio has "{other}" open, but this folder is "{folder}". Open the matching folder (Ctrl+O) or switch projects in rustudio.` | No beam. The same chip appears in the Output header. Lines still show; links resolve only to files in this folder. |
+| Link: port busy | Chip `Port {port} busy · Retry`. Tooltip `Another program is using port {port}, so rustudio can't connect. Close that program, then click to retry.` | Click, Enter or Space retries. If still busy, the status bar shows `Port {port} is still busy.` for 4 s. |
+| Link: connection lost | Separator row `RUSTUDIO DISCONNECTED · {hh:mm:ss}` | The chip crossfades to Waiting. The live edge turns off. Existing lines stay. |
+| Output: waiting, no lines | Pill `Waiting for rustudio`; caption `Output streams here once rustudio connects.` | The orb turns once, then holds still. |
+| Output: connected, no lines | `Connected to {project}` · `Output appears here when scripts run.` | 6px mint dot instead of the orb. |
+| Output: port busy, no lines | `rustudio can't connect` · `Port {port} is already in use by another program.` | 6px error dot. |
+| Output: mismatch, no lines | `rustudio has {other} open` · `Lines from it still show here. Links open only files in this folder.` | 6px amber dot. |
+| Output: streaming | — | Rows stick to the bottom. Counts update as lines arrive. |
+| Output: scrolled up while lines arrive | Chip `{n} new lines` | Following stops. A click on the chip or End resumes it. |
+| Output: cap reached | `OLDER LINES REMOVED · KEEPS THE LAST 10,000` | Pinned first row. |
+| Error row hover (resolvable) | Tooltip `Open {path}:{line}` | Span underlined, PointingHand cursor. |
+| Error row clicked, or F8 (resolvable) | — | The file opens or its tab activates, and focus moves to the editor. The caret goes to line:col (column 1 if none). The line is centred with an instant scroll. It gets a static jump band, an error-coloured line number and a gutter marker until the next edit in that buffer or the next jump. The row gets a mint bar. |
+| Jump to a line past the end of the file | Status: `Line {n} is past the end of {name} ({m} lines). Jumped to the last line.` | Jumps to the last line with the same band. |
+| Error row not resolvable | Tooltip `Not in this folder: {location}`. On click, status: `Not in this folder: {location}` | No underline, no pointer cursor. The status message is in error colour for 4 s. Nothing opens. |
+| Side panel or Output hidden (Ctrl+B / Ctrl+J) | — | The panel is removed and the code view takes the space. F8 still works. |
+| Window unfocused or minimised | — | One-shot animations jump to their end state. The loading orb freezes. Lines still update the data. |
+| Fonts missing | — | Silent fallback down the chain. Logged once. |
+
+---
+
+## 6. Motion
+
+**Policy.**
+- Any repaint redraws the whole egui window, so budgets below are counted in full frames.
+- An idle window requests zero repaints: rustudio waiting, rustudio connected and quiet, or a large file open with no input.
+- Verify this in debug builds with a frame counter that logs the frames painted per 10 s.
+
+| Trigger | Animation | Duration | Easing | Repaint policy |
+|---|---|---|---|---|
+| Files ⇄ Instances switched | Selected pill slides; leading edge leads by up to 6px, trailing edge catches up | 160 ms | cubic-out | About 10 frames, then none |
+| rustudio connects | One beam lap around the link chip; dot fades from grey to mint | 900 ms (dot 160 ms) | cubic-out (head), linear (dot) | About 54 frames, once per connection. `request_repaint` only while t < 1. Skipped when the window is unfocused. |
+| Link state changes (lost, mismatch, port busy) | Chip fill, border and dot colour crossfade | 160 ms | linear | About 10 frames |
+| Save succeeds | Mint check replaces the dirty dot, holds, fades | 400 ms hold + 300 ms fade | linear | One `request_repaint_after(400 ms)` plus about 18 frames |
+| Banner appears | Content opacity 0 → 1; slot height appears at once | 150 ms | cubic-out | About 9 frames. Dismissal: 1 frame. |
+| New lines arrive while scrolled up | "New lines" chip fades in, and out on resume | 120 ms | linear | About 7 frames each way. Count updates use the repaints already caused by line arrivals. |
+| Waiting entered with Output empty | Orb turns one revolution, then holds still | 1600 ms | cubic-out | About 96 frames once. Zero while waiting. |
+| Folder or sourcemap load over 150 ms | 14px orb turns at 0.5 rev/s | While loading; stops at 8 s | linear | `request_repaint_after(33 ms)` (about 30 fps) only while the loading flag is set. Frozen after 8 s. Stops when loading ends. |
+| Hover enters the hero "Open folder" pill | Metal ring gradient rotates 90° | 500 ms | cubic-in-out | About 30 frames per hover-enter |
+| Unsaved-changes sheet opens | Sheet rises 16px and fades in; backdrop goes to 55% | 180 ms | cubic-out | About 11 frames. Closing is instant. |
+| Output lines arrive | None | — | — | The reader thread calls `request_repaint_after(50 ms)`: at most about 20 frames per second, only while lines arrive |
+| Error row clicked or F8 | None: instant scroll and a static band | 0 | — | 1 frame |
+| Status message expires | None: the text disappears | 0 | — | One `request_repaint_after(3 s or 4 s)` |
+| Hover on rows, tabs, chips, buttons | None: fill changes instantly | 0 | — | Pointer-driven frames only |
+| Typing, caret, tree expand or collapse, tab open or close, scrolling, panel resize | None (caret blink off) | 0 | — | Input-driven frames only |
+
+---
+
+## 7. Keyboard shortcuts
+
+Global shortcuts are consumed before the panels are drawn.
+
+| Keys | Action |
+|---|---|
+| Ctrl+O | Open folder |
+| Ctrl+S | Save the active file. Does nothing when clean. Retries after a failed save. |
+| Ctrl+W | Close the active tab. Opens the unsaved-changes sheet if dirty. |
+| Middle-click a tab | Close that tab (same rules as Ctrl+W) |
+| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PageDown / Ctrl+PageUp | Next / previous tab |
+| Ctrl+B | Show or hide the side panel |
+| Ctrl+J | Show or hide Output |
+| Ctrl+Shift+E | Focus the side-panel tree, showing the panel if hidden. Pressed again: switch between Files and Instances. |
+| Ctrl+Shift+U | Focus Output, showing it if hidden |
+| Esc | From the tree, Output or a banner button: return focus to the editor. With nothing focused: focus the editor. egui's TextEdit drops focus on Esc, so a second Esc returns to it. |
+| F8 / Shift+F8 | Jump to the next / previous Output row with a resolvable location. Works with Output hidden. |
+| Ctrl+= / Ctrl+- / Ctrl+0 | egui's built-in UI zoom |
+| Tree, focused | Up / Down move. Left collapses or goes to the parent. Right expands or goes to the first child. Enter opens the file or script. Space toggles a folder. Home / End jump to the first / last row. |
+| Segmented switch, focused | Left / Right switch tabs |
+| Output, focused | Up / Down / PageUp / PageDown / Home scroll. End scrolls to the bottom and resumes following. |
+| Banner visible on the active buffer | Alt+R: `Reload and discard`. Alt+K: `Keep mine`. Tab moves into the buttons; Enter or Space activates only the focused button. |
+| Port-busy link chip, focused | Enter or Space retries the bind |
+| Unsaved-changes sheet | Enter: Save / Save all. Alt+N: Don't save. Esc: Cancel. Tab cycles the buttons. |
+| Editor | egui TextEdit keys: Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Shift to select. Tab indents (`lock_focus(true)`). |
+
+**Focus ring.** Every focusable custom widget shows a 1.5px mint ring at 70% alpha, offset 2px, when focused from the keyboard. No shortcut starts motion inside the code area.
+
+---
+
+## 8. Out of scope / later ideas
+
+1. Output level filter and a Clear button.
+2. Selecting and copying text from Output rows.
+3. A custom title bar merged into the app chrome. It needs `with_decorations(false)` plus custom drag and resize handling.
+4. An Atom syntax theme built from these tokens.
+5. A "synced to rustudio" confirmation, once the link protocol gains an acknowledgement message.
+
+---
+
+### Verification notes
+
+- **Contrast.** Ratios were computed with the WCAG formula. They have not been checked on a real display at 100% or 125% scaling.
+- **egui API names.**
+  - Verified against egui 0.36.2 (vendored in rustudio) and eframe 0.36.2: `App::ui`, `Panel::left/bottom(..).show(ui, ..)`, `CentralPanel::show(ui, ..)`, `TextEdit::frame(Frame::NONE)`, the layouter signature, `TextEditState::load/store`, `CCursorRange::one(CCursor::new(..))`, `consume_shortcut`, `ScrollArea::vertical_scroll_offset`.
+  - Still to check while coding: `Modal::area`, the `TextEditOutput` fields, and whether `consume_key` for Alt+R / Alt+K also stops a text event.
+- **Estimates and hypotheses.**
+  - Estimates, not measured: the Consolas advance width and the title-bar heights. The line and column counts depend on them.
+  - Hypothesis to benchmark: relaying out the whole galley on every keystroke may lag above about 20k lines.
+- **Dependencies on other decisions.**
+  - The folder picker uses `rfd`, approved in the plan.
+  - Location parsing and the mismatch rule follow the rustudio link protocol v1 (`docs/RUSTUDIO_LINK.md`): one-way, `hello` and `log` messages, with locations parsed from `Full.Name:line:` text.
