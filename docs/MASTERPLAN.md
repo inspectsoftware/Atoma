@@ -9,7 +9,7 @@
 **Project Classification:** Compiler Infrastructure / Programming Language / Virtual Machine / Developer Tooling  
 **Development Philosophy:** Performance-first, correctness-first, modular, benchmark-driven.
 
-**Project Status:** Pre-development
+**Project Status:** Phase 0 (research and architecture). See `docs/STATUS.md`.
 
 ---
 
@@ -41,10 +41,10 @@ The project should prioritize measurable engineering improvements over marketing
 
 ## 1.3 Core objectives
 
-1. Develop Atom as a modern, general-purpose programming language.
+1. Develop Atom as a modern systems programming language (ADR 0001).
 2. Develop a high-performance compiler written primarily in Rust.
-3. Design a custom virtual machine and bytecode specification.
-4. Implement JIT and AOT compilation.
+3. Design a custom virtual machine and bytecode specification, used for compile-time evaluation, reference execution and development runs.
+4. Implement native AOT compilation, plus a JIT for development runs where it pays off.
 5. Develop an efficient runtime and memory management system.
 6. Build an incremental and parallel compilation architecture.
 7. Develop AtomaCode as a native IDE.
@@ -146,7 +146,7 @@ Its language design must be established before advanced compiler development beg
 
 ## 3.1 Language philosophy
 
-The initial direction should be a modern, general-purpose statically typed language.
+Atom is a statically typed systems programming language with ownership-based memory management, no garbage collector and a novel syntax (ADR 0001, `docs/VISION.md`).
 
 Potential priorities:
 
@@ -198,16 +198,15 @@ Investigate:
 
 ### Memory model
 
-Evaluate:
+Direction (ADR 0001): ownership with no garbage collector. Reference counting is allowed only as an opt-in library type.
 
-- Ownership and borrowing.
-- Garbage collection.
-- Reference counting.
+Within that direction, evaluate:
+
+- Ownership and borrowing variants: first-class references with lifetimes, second-class borrows, mutable value semantics.
 - Region-based allocation.
-- Explicit memory management.
-- Hybrid memory management.
+- Explicit memory management behind `unsafe`.
 
-The final memory model must be selected through architectural analysis and experimentation.
+The final memory model must be selected through architectural analysis and experimentation. Research 0001, section 3, defines the first experiment.
 
 Do not blindly reproduce Rust's ownership model simply because the compiler is implemented in Rust.
 
@@ -344,7 +343,13 @@ A fully custom native backend may become worthwhile in the future, but should no
 
 The Atom VM is responsible for executing Atom bytecode.
 
-Its architecture should prioritize execution efficiency, predictable behavior and extensibility.
+Atom's main output is native code (ADR 0001), so the VM has three jobs:
+
+1. Compile-time evaluation inside the compiler.
+2. Reference execution: the baseline that native output is checked against in differential tests.
+3. Fast development runs and debugging.
+
+Its architecture should prioritize correctness, predictable behavior and simplicity, then execution efficiency.
 
 ## 5.1 VM architecture
 
@@ -390,7 +395,7 @@ Implement:
 
 ### Stage 3: Adaptive compilation
 
-Investigate:
+Low priority (ADR 0001): production code is compiled ahead of time, so adaptive compilation helps only development runs. Investigate only if development-run performance becomes a measured problem:
 
 - Tiered compilation.
 - Hot-path detection.
@@ -409,14 +414,12 @@ The runtime provides the infrastructure required by executing Atom programs.
 
 ## 6.1 Memory management
 
-Evaluate:
+Ownership-based memory management is the default, with no garbage collector (ADR 0001). Evaluate these as standard-library strategies on top of it:
 
 - Arena allocation.
 - Object pools.
-- Reference counting.
-- Tracing garbage collection.
-- Ownership-based memory management.
-- Hybrid allocation strategies.
+- Opt-in reference counting.
+- Pluggable allocators.
 
 Measure:
 
@@ -424,7 +427,6 @@ Measure:
 - Memory fragmentation.
 - Peak memory consumption.
 - Allocation latency.
-- Garbage collection pauses, if applicable.
 
 ## 6.2 Runtime services
 
@@ -594,14 +596,14 @@ Every claimed advantage must be measurable and reproducible.
 
 ## 9.2 Benchmark competitors
 
-Compare equivalent workloads against:
+Compare equivalent workloads against (ADR 0001):
 
-- Java HotSpot JVM.
-- GraalVM.
-- Rust and LLVM.
-- Go.
-- .NET.
-- Other relevant language runtimes.
+- C (Clang and GCC).
+- C++.
+- Rust.
+- Zig.
+- Go, for compile times.
+- Other relevant systems languages.
 
 Ensure comparable compiler settings, hardware, workload definitions and execution conditions.
 
@@ -843,16 +845,16 @@ Exit criteria: Programs execute correctly through both the reference interpreter
 
 **Estimated duration: 6–12 months**
 
-Deliverables:
+Deliverables (re-scoped by ADR 0001):
 
-- JIT.
+- Concurrency runtime: structured tasks and scheduling.
+- Memory optimization: allocators, arenas, ownership-driven optimizations.
 - Runtime profiling.
-- Adaptive compilation experiments.
-- Memory optimization.
-- Concurrency.
+- Fast compile-time evaluation.
+- A JIT for development runs, only if measurements justify it.
 - Execution caching.
 
-Exit criteria: Reproducible benchmarks demonstrate measurable improvements over the initial interpreter.
+Exit criteria: Reproducible benchmarks show measurable improvements over the initial native output, and the results are compared with C, C++, Rust and Zig.
 
 ## Phase 5: AtomaCode and developer tooling
 
