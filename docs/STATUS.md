@@ -10,12 +10,13 @@
 - ADR 0001, language direction: systems language, ownership with no GC, novel syntax, original design in memory, concurrency, effects and tooling.
 - Week 1 technology survey (`docs/research/0001-technology-survey.md`).
 - Masterplan updated for ADR 0001: VM role, memory model, Phase 4 scope, benchmark competitors.
+- Memory model paper experiment (`docs/research/0002-memory-model-experiment.md`). The candidate model survives with six added rules. ADR 0002 is **accepted, conditional** on a formal core of the rules and a prototype checker.
 
 ## Open decisions for Phase 0
 
 Record each decision as an ADR in `docs/decisions/`.
 
-- Memory model specifics. The working hypothesis is mutable value semantics with second-class borrows. It is tested by the paper experiment in research 0001, section 3. Outcome: ADR 0002.
+- Soundness check for ADR 0002: a formal core of the rules plus a prototype checker that accepts the seven programs and rejects known-unsound variants.
 - Effects: the hypothesis is a fixed set (failure, suspension, allocation) as scoped capabilities. Outcome: ADR 0003.
 - Syntax: a first draft, written against the seven test programs.
 - VM: register-based bytecode is recommended; not yet decided.
@@ -24,4 +25,4 @@ Record each decision as an ADR in `docs/decisions/`.
 
 ## Next
 
-The memory model paper experiment (research 0001, section 3).
+ADR 0003 (effects), which must support generators as suspension.
