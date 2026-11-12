@@ -15,8 +15,10 @@ use egui::{
 
 use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
 use crate::code_view::{self, CodeView};
+use crate::files::{fnv1a as hash, write_atomic};
 use crate::find::FindBar;
 use crate::paint::{self, PillKind, PillSize};
+use crate::session::Tab;
 use crate::theme;
 
 /// How a buffer relates to its file on disk.
@@ -39,11 +41,13 @@ pub struct Buffer {
     pub disk: DiskState,
     /// Set when the last save failed; shows the NOT SAVED banner.
     pub save_error: Option<String>,
-    /// Hash of the bytes last known to be on disk (read, saved, or seen changed). A watcher
+    /// FNV-1a of the bytes last known to be on disk (read, saved, or seen changed). A watcher
     /// event whose bytes hash the same is our own save or no change.
     disk_hash: u64,
     /// When the last save succeeded, for the tab's mint check (§6: 400 ms hold, 300 ms fade).
     saved_at: Option<Instant>,
+    /// When the text was last edited, for auto-save after a delay.
+    edited_at: Option<Instant>,
 }
 
 /// A status-bar message (§4.2): `error` selects the error colour and the 4 s duration.
@@ -77,6 +81,8 @@ pub struct Editors {
     shown_active: Option<usize>,
     /// The find bar (§4.21): one query for all tabs, matched in the active buffer.
     find: FindBar,
+    /// The open folder: tab tooltips show paths relative to it.
+    pub root: Option<PathBuf>,
 }
 
 /// The banner variant for the active buffer (§4.10).
@@ -94,6 +100,7 @@ impl Editors {
             close_request: None,
             shown_active: None,
             find: FindBar::default(),
+            root: None,
         }
     }
 
@@ -136,6 +143,7 @@ impl Editors {
         let ev = self.find.ui(ui, b.view.id(), &mut b.text, &mut b.view);
         if ev.edited {
             b.dirty = true;
+            b.edited_at = Some(Instant::now());
         }
         ev.message.map(Status::info)
     }
@@ -172,9 +180,118 @@ impl Editors {
             save_error: None,
             disk_hash,
             saved_at: None,
+            edited_at: None,
         });
         self.active = Some(self.bufs.len() - 1);
         Ok(())
+    }
+
+    /// Reopens a tab from a saved session (hot exit, ADR 0007) and makes it active. Unsaved
+    /// text comes back dirty, unless the file now holds exactly that text. If the file
+    /// changed on disk meanwhile the tab shows CHANGED ON DISK; if it is gone, DELETED ON
+    /// DISK. A tab without unsaved text opens like `open`, with the same errors.
+    pub fn restore(&mut self, tab: &Tab) -> Result<(), String> {
+        match &tab.unsaved {
+            _ if self.find(&tab.path).is_some() => return self.open(&tab.path),
+            None => self.open(&tab.path)?,
+            Some(text) => {
+                let (disk, disk_hash, dirty) = match std::fs::read(&tab.path) {
+                    Ok(bytes) if bytes == text.as_bytes() => {
+                        (DiskState::InSync, hash(&bytes), false)
+                    }
+                    Ok(bytes) => {
+                        let h = hash(&bytes);
+                        let changed = tab.disk_changed || h != tab.disk_hash;
+                        let state = if changed {
+                            DiskState::Changed
+                        } else {
+                            DiskState::InSync
+                        };
+                        (state, h, true)
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => {
+                        (DiskState::Deleted, tab.disk_hash, true)
+                    }
+                    // Unreadable right now: the watcher's next event sorts it out.
+                    Err(_) => (DiskState::InSync, tab.disk_hash, true),
+                };
+                self.bufs.push(Buffer {
+                    path: tab.path.clone(),
+                    text: Document::new(text),
+                    view: CodeView::new(Id::unique(("code", &tab.path))),
+                    dirty,
+                    disk,
+                    save_error: None,
+                    disk_hash,
+                    saved_at: None,
+                    edited_at: None,
+                });
+                self.active = Some(self.bufs.len() - 1);
+            }
+        }
+        if let Some(b) = self.active.and_then(|i| self.bufs.get_mut(i)) {
+            let at = tab.caret.min(b.text.rope().len_chars());
+            b.text
+                .set_selections(Selections::single(Selection::caret(at)));
+            b.view.scroll_to(tab.scroll_y.max(0.0));
+        }
+        Ok(())
+    }
+
+    /// The open tabs as a session saves them (hot exit, ADR 0007).
+    pub fn snapshot(&self) -> Vec<Tab> {
+        self.bufs
+            .iter()
+            .map(|b| Tab {
+                path: b.path.clone(),
+                caret: b.text.selections().primary().head,
+                scroll_y: b.view.scroll_top(),
+                unsaved: b.dirty.then(|| b.text.text()),
+                disk_hash: b.disk_hash,
+                disk_changed: b.disk == DiskState::Changed,
+            })
+            .collect()
+    }
+
+    /// Changes whenever `snapshot` would, without copying any text: the session writer
+    /// compares it to skip unchanged writes.
+    pub fn fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.active.hash(&mut h);
+        for b in &self.bufs {
+            b.path.hash(&mut h);
+            b.text.revision().hash(&mut h);
+            b.text.selections().primary().head.hash(&mut h);
+            b.view.scroll_top().to_bits().hash(&mut h);
+            (b.dirty, b.disk == DiskState::Changed).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Auto-save (ADR 0007, decision 6): saves each dirty buffer whose last edit is at
+    /// least `idle` old (any dirty buffer when `idle` is zero). Buffers that disagree with
+    /// disk or whose last save failed are left for the user. Returns a status for the last
+    /// failure, and how long until the next buffer is due.
+    pub fn auto_save(&mut self, idle: Duration) -> (Option<Status>, Option<Duration>) {
+        let mut failed = None;
+        let mut next: Option<Duration> = None;
+        for i in 0..self.bufs.len() {
+            let b = &self.bufs[i];
+            if !b.dirty || b.disk != DiskState::InSync || b.save_error.is_some() {
+                continue;
+            }
+            let age = b.edited_at.map(|t| t.elapsed());
+            if idle.is_zero() || age.is_some_and(|a| a >= idle) {
+                let s = self.save(i);
+                if s.error {
+                    failed = Some(s);
+                }
+            } else if let Some(a) = age {
+                let wait = idle - a;
+                next = Some(next.map_or(wait, |n| n.min(wait)));
+            }
+        }
+        (failed, next)
     }
 
     pub fn active_path(&self) -> Option<&Path> {
@@ -211,9 +328,7 @@ impl Editors {
         let b = &mut self.bufs[i];
         let name = file_name(&b.path);
         let bytes = b.text.text().into_bytes();
-        // shortcut: writes in place, so a crash mid-write can truncate the file; switch to
-        // write-temp-then-rename once rustudio's file sync is checked against renames.
-        match std::fs::write(&b.path, &bytes) {
+        match write_atomic(&b.path, &bytes) {
             Ok(()) => {
                 b.dirty = false;
                 b.save_error = None;
@@ -393,6 +508,7 @@ impl Editors {
                         match tab(
                             ui,
                             b,
+                            self.root.as_deref(),
                             &names[i],
                             duplicate,
                             active,
@@ -639,6 +755,7 @@ impl Editors {
         b.view.show(ui, &mut b.text);
         if b.text.revision() != before {
             b.dirty = true;
+            b.edited_at = Some(Instant::now());
         }
         Some(code_view::caret(&b.text))
     }
@@ -658,10 +775,12 @@ enum TabAction {
     Close,
 }
 
-/// One tab pill (§4.9): label, optional parent-folder suffix, and the right slot.
+/// One tab pill (§4.9): label, optional parent-folder suffix, and the right slot. The
+/// tooltip is the path relative to the open folder, or the full path outside it.
 fn tab(
     ui: &mut Ui,
     b: &mut Buffer,
+    root: Option<&Path>,
     name: &str,
     duplicate: bool,
     active: bool,
@@ -775,7 +894,10 @@ fn tab(
     if shows_x && slot_resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    resp.clone().on_hover_text(b.path.display().to_string());
+    let shown = root
+        .and_then(|r| b.path.strip_prefix(r).ok())
+        .unwrap_or(&b.path);
+    resp.clone().on_hover_text(shown.display().to_string());
 
     if (shows_x && slot_resp.clicked()) || resp.middle_clicked() {
         TabAction::Close
@@ -838,12 +960,6 @@ fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| p.display().to_string())
-}
-
-fn hash(bytes: &[u8]) -> u64 {
-    let mut h = DefaultHasher::new();
-    bytes.hash(&mut h);
-    h.finish()
 }
 
 #[cfg(test)]
@@ -1038,6 +1154,103 @@ mod tests {
         );
         assert_eq!(code_view::caret(&e.bufs[0].text), (3, 1));
         assert!(e.jump_to(&d.0.join("nope.luau"), 1, 1).is_err());
+    }
+
+    /// Hot exit: unsaved text survives a quit (or a crash after the last session write)
+    /// byte for byte, and the disk state on restore is reported.
+    #[test]
+    fn restore_brings_back_exact_unsaved_text_and_disk_state() {
+        let d = TempDir::new("restore");
+        let same = d.file("same.luau", b"keep\r\n");
+        let changed = d.file("changed.luau", b"v1\n");
+        let gone = d.file("gone.luau", b"bye\n");
+        let clean = d.file("clean.luau", b"a\nb\nc\n");
+        let mut e = Editors::new();
+        for p in [&same, &changed, &gone] {
+            e.open(p).unwrap();
+            type_into(&mut e, "-- ünï\r\n");
+        }
+        e.open(&clean).unwrap();
+        e.bufs[3]
+            .text
+            .set_selections(Selections::single(Selection::caret(4)));
+        let tabs = e.snapshot();
+        let state = d.0.join("state");
+        let s = crate::session::Session {
+            folder: d.0.clone(),
+            tabs,
+            active: Some(3),
+            ..Default::default()
+        };
+        crate::session::save(&state, &s).unwrap();
+        drop(e); // the quit, or a crash
+        fs::write(&changed, b"v2\n").unwrap();
+        fs::remove_file(&gone).unwrap();
+
+        let s = crate::session::load(&state, &d.0).unwrap();
+        let mut r = Editors::new();
+        for t in &s.tabs {
+            r.restore(t).unwrap();
+        }
+        let texts: Vec<String> = r.bufs.iter().map(|b| b.text.text()).collect();
+        assert_eq!(
+            texts,
+            [
+                "-- ünï\r\nkeep\r\n",
+                "-- ünï\r\nv1\n",
+                "-- ünï\r\nbye\n",
+                "a\nb\nc\n"
+            ]
+        );
+        let states: Vec<(bool, DiskState)> =
+            r.bufs.iter().map(|b| (b.dirty, b.disk.clone())).collect();
+        assert_eq!(
+            states,
+            [
+                (true, DiskState::InSync),
+                (true, DiskState::Changed),
+                (true, DiskState::Deleted),
+                (false, DiskState::InSync)
+            ]
+        );
+        assert_eq!(code_view::caret(&r.bufs[3].text), (3, 1));
+        // Saving a restored buffer writes exactly the restored text.
+        r.active = Some(0);
+        assert!(r.save_active().is_some_and(|s| !s.error));
+        assert_eq!(fs::read(&same).unwrap(), "-- ünï\r\nkeep\r\n".as_bytes());
+        // A session tab whose file now holds that exact text comes back clean.
+        let mut again = Editors::new();
+        again.restore(&s.tabs[0]).unwrap();
+        assert!(!again.bufs[0].dirty);
+    }
+
+    #[test]
+    fn auto_save_waits_for_idle_and_skips_conflicts() {
+        let d = TempDir::new("autosave");
+        let a = d.file("a.luau", b"a");
+        let b = d.file("b.luau", b"b");
+        let mut e = Editors::new();
+        e.open(&a).unwrap();
+        e.open(&b).unwrap();
+        for i in 0..2 {
+            e.active = Some(i);
+            type_into(&mut e, "x");
+            e.bufs[i].edited_at = Some(Instant::now());
+        }
+        e.bufs[1].disk = DiskState::Changed;
+        let (failed, next) = e.auto_save(Duration::from_secs(60));
+        assert!(failed.is_none() && next.is_some_and(|n| n <= Duration::from_secs(60)));
+        assert!(e.bufs[0].dirty, "not idle long enough");
+        e.bufs[0].edited_at = Some(Instant::now() - Duration::from_secs(61));
+        e.auto_save(Duration::from_secs(60));
+        assert!(!e.bufs[0].dirty);
+        assert_eq!(fs::read(&a).unwrap(), b"xa");
+        e.auto_save(Duration::ZERO);
+        assert!(
+            e.bufs[1].dirty,
+            "a buffer in conflict with disk is never auto-saved"
+        );
+        assert_eq!(fs::read(&b).unwrap(), b"b");
     }
 
     /// Runs the tab strip, banner and code view headless in every banner state.

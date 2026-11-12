@@ -105,6 +105,16 @@ pub struct FindEvent {
     pub message: Option<String>,
 }
 
+fn field_ids() -> (Id, Id) {
+    (Id::unique("find-query"), Id::unique("find-replace"))
+}
+
+/// Whether the find or replace field has keyboard focus (keymap `when = "find"`).
+pub fn has_focus(ctx: &egui::Context) -> bool {
+    let (q, r) = field_ids();
+    ctx.memory(|m| m.focused().is_some_and(|f| f == q || f == r))
+}
+
 /// The find bar: its query, replacement, and the matches in the active buffer.
 #[derive(Default)]
 pub struct FindBar {
@@ -230,13 +240,8 @@ impl FindBar {
         view: &mut CodeView,
     ) -> FindEvent {
         let mut ev = FindEvent::default();
-        let query_id = Id::unique("find-query");
-        let replace_id = Id::unique("find-replace");
-        let focused = ui.memory(|m| {
-            m.focused()
-                .is_some_and(|f| f == query_id || f == replace_id)
-        });
-        if focused {
+        let (query_id, replace_id) = field_ids();
+        if has_focus(ui.ctx()) {
             let (c, w) = ui.input_mut(|i| {
                 (
                     i.consume_key(Modifiers::ALT, Key::C),

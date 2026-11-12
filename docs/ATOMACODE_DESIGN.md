@@ -521,7 +521,7 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 | Active, editor has keyboard focus | Border becomes mint at 45% | text.primary |
 
 - **Duplicate names:** a parent-folder suffix in 11.5px text.muted, for example `init.luau  Shared`.
-- **Tooltip:** full relative path.
+- **Tooltip:** the path relative to the open folder; a file outside it (such as the user settings) shows its full path.
 - **Middle-click:** closes the tab.
 
 **Right slot** (16x16). The first matching rule wins:
@@ -775,7 +775,7 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 **egui notes.**
 - `egui::Modal::new(id).frame(..).area(Area::new(id).anchor(Align2::CENTER_BOTTOM, [0.0, -96.0]))`.
 - `Modal::area` exists in 0.36 and 0.37; the sheet uses it with `Modal::default_area`.
-- Window close: when `close_requested()` fires with dirty buffers, send `ViewportCommand::CancelClose` and open the sheet. After `Save all` succeeds, or after `Don't save`, send `ViewportCommand::Close`.
+- Window close: with hot exit on (the default, §4.22) quitting never opens the sheet. With `hot_exit = false`, or if the session can't be written, `close_requested()` with dirty buffers sends `ViewportCommand::CancelClose` and opens the sheet. After `Save all` succeeds, or after `Don't save`, send `ViewportCommand::Close`.
 
 ### 4.20 Command palette
 
@@ -822,6 +822,32 @@ Added 2026-11-12.
   - Replacing marks the buffer dirty.
 - **Closing:** Esc, or the × button, closes the bar, clears the outlines and returns focus to the code.
 
+### 4.22 Settings, keymap, workspace trust and sessions
+
+Added 2026-11-12 (roadmap M3, ADR 0007). There is no settings UI: settings are TOML files opened in the editor.
+
+**Files.**
+- `Open settings` (Ctrl+,) and `Open keyboard shortcuts` open `settings.toml` and `keymap.toml` in the config folder. `Open folder settings` opens the folder's `.atomacode/settings.toml`. A missing file is created from a commented template first.
+- Saving any of them applies it at once; so does an edit made outside AtomaCode.
+
+**Problems.** A mistake in one of these files adds an Output row: `{file}:{line}: {message}`.
+- Errors (bad TOML, an unknown key, a wrong type, an unknown command or key name) use the error row. Warnings (a section ignored until the folder is trusted) use the warning row.
+- `{file}` is relative to the open folder or the config folder. The location is a link that opens the file at that line, like a rustudio error, and F8 reaches it.
+- A file with an error is ignored as a whole; a bad `[[bind]]` entry is skipped on its own. A reload with the same problems adds no rows.
+
+**Keymap.**
+- The §7 shortcuts are the defaults. `keymap.toml` entries come first; `command = "-id"` removes a default.
+- A chord's first step shows the status `{keys} pressed. Waiting for the next key.` If the second key matches no chord, it is swallowed and the status reads `{keys} then that key is not a shortcut` in error colour.
+- The palette shows each command's effective shortcut: the user's binding if there is one.
+
+**Trust.** `Trust this folder` adds the folder to the trust list. Status: `Trusted {folder}: its [lsp], [agents] and [terminal] settings apply.`
+
+**Sessions and hot exit.**
+- Opening a folder brings back its tabs, carets, scroll, panels and the side tab. Starting without a folder argument reopens the folder open at the last quit, if it still exists.
+- With hot exit on, quitting never asks. A tab that had unsaved edits comes back dirty with exactly that text. If its file changed meanwhile it shows CHANGED ON DISK; if the file is gone, DELETED ON DISK.
+
+**Auto-save** (`editor.auto_save`): `after_delay` saves a dirty buffer once it has not been edited for `auto_save_delay_ms`. `focus_change` saves dirty buffers when the editor loses keyboard focus, the active tab changes, or the window loses focus. Neither saves a buffer with a disk conflict or a failed save. A failure shows the usual NOT SAVED banner and status.
+
 ---
 
 ## 5. States
@@ -858,7 +884,13 @@ Added 2026-11-12.
 | Keep mine chosen | — | The banner hides and the buffer becomes dirty, so the next Ctrl+S overwrites the disk file. The banner returns only on a newer disk change. |
 | Deleted on disk | `DELETED ON DISK` · `{name} was deleted on disk.` · `Close tab` · `Keep mine` | `Keep mine` marks the buffer dirty; Ctrl+S recreates the file. |
 | Close a dirty tab | `UNSAVED` · `Save changes to {name}?` · `Your edits will be lost if you don't save.` · `Cancel` · `Don't save` · `Save` | Sheet. Enter = Save, Esc = Cancel, Alt+N = Don't save. |
-| Quit with dirty files | `UNSAVED` · `Save changes to {n} files?` · file list · `Cancel` · `Don't save` · `Save all` | The window close is held with `CancelClose`. |
+| Quit with dirty files, hot exit on (default) | — | Quits at once. The session keeps the unsaved text for the next start (§4.22). |
+| Quit with dirty files, hot exit off | `UNSAVED` · `Save changes to {n} files?` · file list · `Cancel` · `Don't save` · `Save all` | The window close is held with `CancelClose`. |
+| Hot exit can't write the session | The quit sheet, with `Couldn't save: unsaved edits can't be kept for next time ({os error})` | The close is held, as with hot exit off. |
+| Settings or keymap problem | Output row `{file}:{line}: {message}` | Error or warning row; the location opens the file at that line (§4.22). |
+| Workspace section that runs programs, folder not trusted | Output warning `{file}:{line}: [{section}] runs programs, so it is ignored until you trust this folder (command palette: Trust this folder)` | The section is ignored. |
+| Chord started | Status: `{keys} pressed. Waiting for the next key.` | 3 s. |
+| Chord not matched | Status: `{keys} then that key is not a shortcut` | Error colour, 4 s. The key is swallowed. |
 | Save failure during quit | `Couldn't save: {os error}` after the file's name | The sheet stays open. |
 | Link: waiting | Chip `Waiting for rustudio`. Tooltip `Listening on 127.0.0.1:{port}. Start rustudio and open this project.` | Static dotted-ring glyph. Header `OFFLINE` + `rustudio not connected`. |
 | Link: connected | Chip `rustudio · {project}`. Tooltip `Connected to rustudio. Project: {project}.` | One beam lap. Header `LIVE` + `{project}`. Live edge on. Separator row `RUSTUDIO CONNECTED · {PROJECT} · {hh:mm:ss}`. |
@@ -911,11 +943,12 @@ Added 2026-11-12.
 
 ## 7. Keyboard shortcuts
 
-Global shortcuts are consumed before the panels are drawn.
+Global shortcuts are consumed before the panels are drawn. The app shortcuts below are the defaults; `keymap.toml` can add, change or remove them (§4.22). Widget keys (tree, Output, banner, sheet, editor) are fixed.
 
 | Keys | Action |
 |---|---|
 | Ctrl+Shift+P | Command palette (§4.20) |
+| Ctrl+, | Open settings (§4.22) |
 | Ctrl+F / Ctrl+H | Find / find and replace (§4.21) |
 | F3 / Shift+F3 | Next / previous find match |
 | Ctrl+O | Open folder |

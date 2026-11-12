@@ -57,6 +57,59 @@ impl Watcher {
     }
 }
 
+// ---------------------------------------------------------------------- saving
+
+/// Writes `bytes` to `path` crash-safely (ADR 0007, decision 5): a crash leaves the old
+/// content or the new, never half of each. The bytes go to `.{name}.atomacode-tmp` next to
+/// the file, are flushed to disk, get the original's permissions, and are renamed over it.
+/// A symlink is followed, so the link stays a link. If staging or the rename fails (on
+/// Windows, another program may hold the file open) it writes in place instead. A read-only
+/// file is always written in place, so it fails as a plain write would.
+/// shortcut: the rename gives the file a new identity, so hard links to it keep the old
+/// content; write in place for files with more than one link if that comes up.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path)?,
+        _ => path.to_path_buf(),
+    };
+    let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
+    let in_place = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&target)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    };
+    if perms.as_ref().is_some_and(|p| p.readonly()) {
+        return in_place();
+    }
+    let Some(name) = target.file_name() else {
+        return in_place();
+    };
+    let tmp = target.with_file_name(format!(".{}.atomacode-tmp", name.to_string_lossy()));
+    let staged = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        if let Some(p) = perms {
+            std::fs::set_permissions(&tmp, p)?;
+        }
+        Ok(())
+    })();
+    if staged.is_ok() && std::fs::rename(&tmp, &target).is_ok() {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&tmp);
+    in_place()
+}
+
+/// 64-bit FNV-1a: a hash that stays the same across builds and platforms, for file contents
+/// and session file names (ADR 0007).
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 // ---------------------------------------------------------------------- shared tree rows
 
 /// The glyph slot of a tree row.
@@ -395,6 +448,11 @@ impl FileTree {
         self.want_focus = true;
     }
 
+    /// The id that has keyboard focus while the tree does.
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
     /// Reads the root and every expanded directory that is visible.
     fn load_visible(&mut self) {
         let mut stack = vec![self.root.clone()];
@@ -623,6 +681,50 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(seen.contains(&f), "{seen:?}");
+    }
+
+    #[test]
+    fn write_atomic_replaces_whole_and_leaves_no_temp() {
+        let d = temp("atomic");
+        let p = d.0.join("m.luau");
+        write_atomic(&p, b"new file").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"new file");
+        write_atomic(&p, b"x\r\ny").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"x\r\ny");
+        let left = || -> Vec<_> {
+            fs::read_dir(&d.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect()
+        };
+        assert_eq!(left(), ["m.luau"], "the temp file is gone");
+        // A crash after staging leaves a half-written temp file and the original intact;
+        // the next save replaces both.
+        fs::write(d.0.join(".m.luau.atomacode-tmp"), b"half").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"x\r\ny");
+        write_atomic(&p, b"after crash").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"after crash");
+        assert_eq!(left(), ["m.luau"]);
+        // A failure while staging (the temp name is taken by a folder) still saves, in place.
+        fs::create_dir(d.0.join(".m.luau.atomacode-tmp")).unwrap();
+        write_atomic(&p, b"fallback").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"fallback");
+        // A read-only file fails like a plain write and keeps its bytes.
+        let mut perms = fs::metadata(&p).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&p, perms.clone()).unwrap();
+        assert!(write_atomic(&p, b"nope").is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"fallback");
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&p, perms).unwrap();
+    }
+
+    #[test]
+    fn fnv1a_matches_the_reference_values() {
+        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(b"foobar"), 0x8594_4171_f739_67e8);
     }
 
     fn row(depth: usize, expandable: bool, expanded: bool, openable: bool) -> TreeRow<'static> {

@@ -2,6 +2,7 @@
 //! shortcuts, window title and close handling (docs/ATOMACODE_DESIGN.md §2, §4.1–§4.4,
 //! §4.17, §4.19, §5–§7).
 
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,13 +13,15 @@ use egui::{
     Sense, Stroke, Ui, ViewportCommand, vec2,
 };
 
-use crate::commands::{self, Command, Palette};
+use crate::commands::{Command, Keymap, Palette, When};
 use crate::editor::{Editors, Status};
 use crate::files::{FileTree, Watcher};
-use crate::link::{Link, LinkEvent};
+use crate::link::{Level, Link, LinkEvent};
 use crate::output::{self, LinkStatus, Output, OutputAction, Target};
 use crate::paint::{self, ChipGlyph, ChipStyle, PillKind, PillSize};
 use crate::rustudio::{self, InstanceTree, STUDIO_NAME};
+use crate::session::{self, Session};
+use crate::settings::{self, AutoSave, Problem, Settings};
 use crate::{Args, theme};
 
 /// The open folder and everything derived from it.
@@ -76,11 +79,30 @@ pub struct App {
     title: String,
     first_frame: bool,
     shot: Option<Shot>,
+    /// Effective settings and keymap (ADR 0007), reloaded when their files change.
+    settings: Settings,
+    keymap: Keymap,
+    /// The per-user config folder (settings, keymap, trust list) and its watcher.
+    config: Option<PathBuf>,
+    config_watcher: Option<Watcher>,
+    /// The open folder is in the trust list.
+    trusted: bool,
+    /// The problems last shown in Output, so a reload with the same ones adds no rows.
+    problems: Vec<Problem>,
+    /// The per-user state folder (sessions) and the session writer thread.
+    state: Option<PathBuf>,
+    session_writer: Option<session::Writer>,
+    /// The fingerprint of the last session sent to the writer, and when.
+    session_sent: (u64, Instant),
+    /// (active tab, editor had focus) last frame, for auto-save on focus change.
+    edit_focus: (Option<usize>, bool),
 }
 
 const INFO_STATUS: Duration = Duration::from_secs(3);
 const ERROR_STATUS: Duration = Duration::from_secs(4);
 const BEAM_LAP: f32 = 0.9;
+/// Sessions are written at most this often while something changes (ADR 0007).
+const SESSION_EVERY: Duration = Duration::from_secs(2);
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
@@ -112,11 +134,225 @@ impl App {
                 requested: false,
                 done: Arc::new(AtomicBool::new(false)),
             }),
+            settings: Settings::default(),
+            keymap: Keymap::default(),
+            config: settings::config_dir(),
+            config_watcher: None,
+            trusted: false,
+            problems: Vec::new(),
+            state: settings::state_dir(),
+            session_writer: None,
+            session_sent: (0, Instant::now()),
+            edit_focus: (None, false),
         };
-        if let Some(dir) = args.folder {
+        if let Some(config) = &app.config {
+            // The folder must exist to be watched; edits to its files apply live.
+            app.config_watcher = std::fs::create_dir_all(config)
+                .ok()
+                .and_then(|()| Watcher::start(config, ctx.clone()).ok());
+        }
+        app.session_writer = app.state.clone().map(session::Writer::start);
+        app.reload_settings();
+        // Without a folder argument, the folder open at the last quit comes back if it still
+        // exists.
+        let folder = args.folder.or_else(|| {
+            let last = app.state.as_deref().and_then(session::last_folder)?;
+            last.is_dir().then_some(last)
+        });
+        if let Some(dir) = folder {
             app.open_folder(dir, &ctx);
         }
         app
+    }
+
+    // ------------------------------------------------------------------ settings
+
+    /// Loads settings and the keymap from their files, and shows new problems in Output.
+    fn reload_settings(&mut self) {
+        let root = self.folder.as_ref().map(|f| f.root.clone());
+        self.trusted = match (&self.config, &root) {
+            (Some(c), Some(r)) => settings::is_trusted(c, r),
+            _ => false,
+        };
+        let user = self
+            .config
+            .as_ref()
+            .map(|c| c.join(settings::SETTINGS_FILE));
+        let ws = root.as_deref().map(settings::workspace_file);
+        let (s, mut problems) = settings::load(user.as_deref(), ws.as_deref(), self.trusted);
+        self.settings = s;
+        if let Some(c) = &self.config {
+            let file = c.join(settings::KEYMAP_FILE);
+            let text = match settings::read_optional(&file) {
+                Ok(t) => t.unwrap_or_default(),
+                Err(p) => {
+                    problems.push(p);
+                    String::new()
+                }
+            };
+            let (keymap, p) = Keymap::from_toml(&text, &file);
+            self.keymap = keymap;
+            problems.extend(p);
+        }
+        // Only problems not already shown: a reload with the same mistakes adds no rows.
+        for p in problems.iter().filter(|p| !self.problems.contains(p)) {
+            let line = self.problem_line(p, root.as_deref());
+            self.output.push(line);
+        }
+        self.problems = problems;
+    }
+
+    /// A settings problem as an Output row that jumps to the file and line. Paths are
+    /// shown relative to the open folder or the config folder.
+    fn problem_line(&self, p: &Problem, root: Option<&Path>) -> output::Line {
+        let shown = [root, self.config.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|base| p.file.strip_prefix(base).ok())
+            .unwrap_or(&p.file);
+        let location = format!("{}:{}", shown.display(), p.line);
+        output::Line {
+            level: if p.error { Level::Error } else { Level::Warn },
+            at: String::new(),
+            span: Some(0..location.len()),
+            text: format!("{location}: {}", p.message),
+            target: Some(Target::File(p.file.clone(), p.line)),
+        }
+    }
+
+    /// Opens a settings file, creating it from `template` first if it is missing.
+    fn open_config_file(&mut self, path: Option<PathBuf>, template: &str) {
+        let Some(path) = path else {
+            self.set_status("There is no settings folder on this system.", true);
+            return;
+        };
+        match settings::ensure_file(&path, template) {
+            Ok(()) => self.open_file(&path),
+            Err(e) => self.set_status(format!("Couldn't create {}: {e}", path.display()), true),
+        }
+    }
+
+    // ------------------------------------------------------------------ session
+
+    /// The session for the open folder as it is now. Unsaved text is kept only with hot exit.
+    fn session(&self) -> Option<Session> {
+        let folder = self.folder.as_ref()?;
+        let mut tabs = self.editors.snapshot();
+        if !self.settings.hot_exit {
+            for t in &mut tabs {
+                t.unsaved = None;
+            }
+        }
+        Some(Session {
+            folder: folder.root.clone(),
+            tabs,
+            active: self.editors.active,
+            side_tab: self.side_tab,
+            show_side: self.show_side,
+            show_output: self.show_output,
+        })
+    }
+
+    fn session_fingerprint(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.editors.fingerprint().hash(&mut h);
+        (
+            self.side_tab,
+            self.show_side,
+            self.show_output,
+            self.settings.hot_exit,
+        )
+            .hash(&mut h);
+        h.finish()
+    }
+
+    /// Hands the session to the writer at most every 2 s while it changes.
+    fn tick_session(&mut self, ctx: &egui::Context) {
+        let Some(writer) = &self.session_writer else {
+            return;
+        };
+        if self.folder.is_none() {
+            return;
+        }
+        let key = self.session_fingerprint();
+        let (sent, at) = self.session_sent;
+        if key == sent {
+            return;
+        }
+        let since = at.elapsed();
+        if since < SESSION_EVERY {
+            ctx.request_repaint_after(SESSION_EVERY - since);
+            return;
+        }
+        if let Some(s) = self.session() {
+            writer.send(s);
+        }
+        self.session_sent = (key, Instant::now());
+    }
+
+    /// Writes the session now and waits for it (quit, or switching folders).
+    fn save_session_now(&mut self) -> std::io::Result<()> {
+        let (Some(state), Some(s)) = (self.state.clone(), self.session()) else {
+            return Ok(());
+        };
+        if let Some(w) = self.session_writer.as_mut() {
+            w.finish();
+        }
+        let result = session::save(&state, &s);
+        self.session_writer = Some(session::Writer::start(state));
+        self.session_sent = (self.session_fingerprint(), Instant::now());
+        result
+    }
+
+    /// Reopens the folder's saved tabs and panels.
+    fn restore_session(&mut self, root: &Path) {
+        let Some(s) = self.state.as_deref().and_then(|st| session::load(st, root)) else {
+            return;
+        };
+        for tab in &s.tabs {
+            let _ = self.editors.restore(tab);
+        }
+        if let Some(a) = s.active {
+            let i = s
+                .tabs
+                .get(a)
+                .and_then(|t| self.editors.bufs.iter().position(|b| b.path == t.path));
+            self.editors.active = i.or(self.editors.active);
+        }
+        self.side_tab = s.side_tab.min(1);
+        self.show_side = s.show_side;
+        self.show_output = s.show_output;
+        self.session_sent = (self.session_fingerprint(), Instant::now());
+    }
+
+    // ------------------------------------------------------------------ auto-save
+
+    fn auto_save(&mut self, ctx: &egui::Context) {
+        let failed = match self.settings.auto_save {
+            AutoSave::Off => None,
+            AutoSave::AfterDelay => {
+                let (failed, next) = self.editors.auto_save(self.settings.auto_save_delay);
+                if let Some(wait) = next {
+                    ctx.request_repaint_after(wait);
+                }
+                failed
+            }
+            AutoSave::FocusChange => {
+                let editor = self.editors.active.map(|i| self.editors.bufs[i].view.id());
+                let window = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+                let now = (
+                    self.editors.active,
+                    window && editor.is_some_and(|id| ctx.memory(|m| m.has_focus(id))),
+                );
+                let before = std::mem::replace(&mut self.edit_focus, now);
+                (before.1 && before != now)
+                    .then(|| self.editors.auto_save(Duration::ZERO).0)
+                    .flatten()
+            }
+        };
+        if let Some(s) = failed {
+            self.post(s);
+        }
     }
 
     fn set_status(&mut self, text: impl Into<String>, error: bool) {
@@ -177,6 +413,9 @@ impl App {
             );
             return;
         }
+        if let Err(e) = self.save_session_now() {
+            eprintln!("atomacode: couldn't save the session: {e}");
+        }
         while !self.editors.bufs.is_empty() {
             self.editors.close(0);
         }
@@ -194,13 +433,16 @@ impl App {
                 None
             }
         };
+        self.editors.root = Some(root.clone());
         self.folder = Some(Folder {
             files: FileTree::new(root.clone()),
             instances: InstanceTree::new(&root),
             watcher,
             name,
-            root,
+            root: root.clone(),
         });
+        self.reload_settings();
+        self.restore_session(&root);
     }
 
     fn open_file(&mut self, path: &Path) {
@@ -214,21 +456,43 @@ impl App {
     // ------------------------------------------------------------------ background events
 
     fn poll_watcher(&mut self) {
-        let Some(folder) = self.folder.as_mut() else {
-            return;
-        };
-        let Some(w) = folder.watcher.as_ref() else {
-            return;
-        };
-        let changed = w.drain();
-        if changed.is_empty() {
-            return;
+        // The config folder: settings, keymap and trust list apply as soon as they change.
+        let config_changed = self
+            .config_watcher
+            .as_ref()
+            .map(Watcher::drain)
+            .unwrap_or_default();
+        let mut reload = config_changed.iter().any(|p| {
+            p.file_name().is_some_and(|n| {
+                [
+                    settings::SETTINGS_FILE,
+                    settings::KEYMAP_FILE,
+                    "trusted-folders.toml",
+                ]
+                .iter()
+                .any(|f| n == *f)
+            })
+        });
+        let mut changed = config_changed;
+        if let Some(folder) = self.folder.as_mut()
+            && let Some(w) = folder.watcher.as_ref()
+        {
+            let in_folder = w.drain();
+            if !in_folder.is_empty() {
+                folder.files.on_changed(&in_folder);
+                folder.instances.on_changed(&in_folder);
+                reload |= in_folder.contains(&settings::workspace_file(&folder.root));
+                changed.extend(in_folder);
+            }
         }
-        folder.files.on_changed(&changed);
-        folder.instances.on_changed(&changed);
-        let msgs = self.editors.on_disk_changed(&changed);
-        if let Some(last) = msgs.into_iter().last() {
-            self.post(last);
+        if !changed.is_empty() {
+            let msgs = self.editors.on_disk_changed(&changed);
+            if let Some(last) = msgs.into_iter().last() {
+                self.post(last);
+            }
+        }
+        if reload {
+            self.reload_settings();
         }
     }
 
@@ -315,11 +579,17 @@ impl App {
         if self.sheet.is_some() || self.palette.open {
             return;
         }
-        // The registry's shortcuts, most specific first (commands::shortcuts).
-        for (shortcut, command) in commands::shortcuts() {
-            if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
-                self.run(command, ctx);
+        // The keymap: user bindings, then the registry defaults (ADR 0007).
+        let was_pending = self.keymap.pending().is_some();
+        match self.keymap.dispatch(ctx, self.focus_context(ctx)) {
+            Ok(Some(command)) => self.run(command, ctx),
+            Ok(None) => {
+                if let Some(first) = self.keymap.pending().filter(|_| !was_pending) {
+                    let k = ctx.format_shortcut(&first);
+                    self.set_status(format!("{k} pressed. Waiting for the next key."), false);
+                }
             }
+            Err(e) => self.set_status(e, true),
         }
         // Esc with nothing focused returns to the editor (TextEdit itself drops focus on Esc).
         let esc =
@@ -331,6 +601,29 @@ impl App {
         // A click anywhere ends "the tree has focus" for the Ctrl+Shift+E toggle.
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.tree_focus = false;
+        }
+    }
+
+    /// Which part of the window has keyboard focus, for keymap `when` (ADR 0007).
+    fn focus_context(&self, ctx: &egui::Context) -> When {
+        let Some(f) = ctx.memory(|m| m.focused()) else {
+            return When::Always;
+        };
+        let editor = self.editors.active.map(|i| self.editors.bufs[i].view.id());
+        let tree = self
+            .folder
+            .as_ref()
+            .is_some_and(|d| f == d.files.id() || f == d.instances.id());
+        if crate::find::has_focus(ctx) {
+            When::Find
+        } else if editor == Some(f) {
+            When::Editor
+        } else if f == self.output.id() {
+            When::Output
+        } else if tree {
+            When::Tree
+        } else {
+            When::Always
         }
     }
 
@@ -401,17 +694,71 @@ impl App {
                     self.act(a);
                 }
             }
+            Command::TrustFolder => {
+                let Some(f) = &self.folder else {
+                    self.set_status("Open a folder first.", true);
+                    return;
+                };
+                let (name, root) = (f.name.clone(), f.root.clone());
+                match self.config.as_deref().map(|c| settings::trust(c, &root)) {
+                    Some(Ok(())) => {
+                        self.reload_settings();
+                        self.set_status(
+                            format!(
+                                "Trusted {name}: its [lsp], [agents] and [terminal] settings apply."
+                            ),
+                            false,
+                        );
+                    }
+                    Some(Err(e)) => self.set_status(format!("Couldn't trust {name}: {e}"), true),
+                    None => self.set_status("There is no settings folder on this system.", true),
+                }
+            }
+            Command::OpenSettings => {
+                let p = self
+                    .config
+                    .as_ref()
+                    .map(|c| c.join(settings::SETTINGS_FILE));
+                self.open_config_file(p, settings::SETTINGS_TEMPLATE);
+            }
+            Command::OpenWorkspaceSettings => {
+                let Some(root) = self.folder.as_ref().map(|f| f.root.clone()) else {
+                    self.set_status("Open a folder first.", true);
+                    return;
+                };
+                self.open_config_file(
+                    Some(settings::workspace_file(&root)),
+                    settings::SETTINGS_TEMPLATE,
+                );
+            }
+            Command::OpenKeymap => {
+                let p = self.config.as_ref().map(|c| c.join(settings::KEYMAP_FILE));
+                self.open_config_file(p, settings::KEYMAP_TEMPLATE);
+            }
         }
     }
 
+    /// Quitting. With hot exit (the default, ADR 0007) it never asks: the session keeps the
+    /// unsaved text for the next start. If that write fails, it asks as without hot exit.
     fn handle_close_request(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        if !self.quit_confirmed && self.editors.any_dirty() {
+        let hot = self.settings.hot_exit && self.folder.is_some() && self.state.is_some();
+        if !self.quit_confirmed && !hot && self.editors.any_dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.sheet = Some(Sheet::Quit);
             self.sheet_error = None;
+            return;
+        }
+        if let Err(e) = self.save_session_now() {
+            if hot && !self.quit_confirmed && self.editors.any_dirty() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                self.sheet = Some(Sheet::Quit);
+                self.sheet_error = Some(format!("unsaved edits can't be kept for next time ({e})"));
+            } else {
+                eprintln!("atomacode: couldn't save the session: {e}");
+            }
         }
     }
 
@@ -936,6 +1283,7 @@ impl eframe::App for App {
         self.poll_watcher();
         self.poll_link(&ctx);
         self.shortcuts(&ctx);
+        self.auto_save(&ctx);
 
         egui::Panel::bottom("status")
             .exact_size(24.0)
@@ -979,10 +1327,11 @@ impl eframe::App for App {
             .show(ui, |ui| self.central(ui, &ctx));
 
         self.sheet_ui(&ctx);
-        if let Some(command) = self.palette.ui(&ctx) {
+        if let Some(command) = self.palette.ui(&ctx, &self.keymap) {
             self.run(command, &ctx);
         }
         self.update_title(&ctx);
+        self.tick_session(&ctx);
         self.screenshot(&ctx);
     }
 }

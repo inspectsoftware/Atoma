@@ -20,6 +20,8 @@ mod luau;
 mod output;
 mod paint;
 mod rustudio;
+mod session;
+mod settings;
 mod theme;
 
 use std::path::PathBuf;

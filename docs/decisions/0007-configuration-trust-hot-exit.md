@@ -1,0 +1,54 @@
+# ADR 0007: Configuration, workspace trust, hot exit and safe saves
+
+- Status: **accepted**. The owner decided on 2026-11-12: TOML for settings, hot exit on by default (restore, don't ask), and approval of roadmap M3.
+- Date: 2026-11-12
+- Decided by: project owner
+- Context: roadmap M3 (`docs/ROADMAP.md`). LSP (M6), agents (M5) and the terminal (M8) all need configuration. Agents writing files (M5) raise the cost of lost work.
+
+## Decision
+
+1. **Settings are TOML, in layers: defaults < user < workspace.**
+   - The user file is `settings.toml` in the config folder:
+     - Windows: `%APPDATA%\AtomaCode`;
+     - macOS: `~/Library/Application Support/AtomaCode`;
+     - Linux: `$XDG_CONFIG_HOME/atomacode`, falling back to `~/.config/atomacode`.
+   - The workspace file is `.atomacode/settings.toml` in the open folder.
+   - Both files reload when they change on disk.
+   - Unknown keys and wrong types are reported as problems in Output, with the file and line, and each row jumps to the spot. A file that fails to parse is ignored as a whole until it is fixed.
+   - The crate is `toml`.
+2. **Sections that run programs need workspace trust.**
+   - These are `[lsp]`, `[agents]` and `[terminal]`: reserved now, used from M5, M6 and M8.
+   - In workspace settings they apply only after the user runs **Trust this folder** for that folder. Until then they are ignored, and Output says so.
+   - Trusted folders are listed in `trusted-folders.toml` in the config folder, by canonical path.
+   - User settings are always trusted.
+3. **Keymap.**
+   - `keymap.toml` in the config folder holds `[[bind]]` entries: `key`, `command` and an optional `when`.
+     - `key` is a shortcut such as `ctrl+shift+p`, or a two-step chord such as `ctrl+k ctrl+c`.
+     - `command` is a registry id such as `close_tab`; `-close_tab` removes a default binding.
+     - `when` is one of `editor`, `tree`, `output` or `find`.
+   - User bindings take precedence over the defaults in `commands.rs`, which stay the source of default keys and titles. The command palette shows the effective keys.
+4. **Hot exit and session restore**, per folder.
+   - **Where:** the session goes to `sessions/<hash of the folder path>.json` in the state folder (`%LOCALAPPDATA%\AtomaCode`; on macOS the same Application Support folder; on Linux `$XDG_STATE_HOME/atomacode`, falling back to `~/.local/state/atomacode`). A pointer remembers the last folder.
+   - **What it holds:** the folder, the tabs, carets, scroll, panel visibility, and the full text of every unsaved buffer.
+   - **When it is written:** atomically, at most every 2 seconds while anything changed, and on quit.
+   - **Quit:** with `hot_exit = true` (the default), quitting never asks. Unsaved edits come back on the next start. The unsaved-changes sheet stays for closing a single tab.
+   - **Restore:** a restored unsaved buffer whose file changed on disk meanwhile shows the CHANGED ON DISK banner; one whose file is gone shows DELETED ON DISK.
+   - `ATOMACODE_CONFIG_DIR` and `ATOMACODE_STATE_DIR` override the two folders, for tests and screenshot runs.
+5. **Saves are crash-safe.**
+   - A save writes `.<name>.atomacode-tmp` next to the file, flushes it to disk, copies the original's permissions, then renames it over the file.
+   - If the rename fails (on Windows, for example, another program has the file open), the save falls back to writing in place.
+   - rustudio is unaffected: its project sync compares file bytes after a debounce (`Phosphor/src/project_sync.rs`, `poll_disk`), so it sees a normal change [V, code read 2026-11-12]. The temp file is not a `.luau` script, so it cannot become one.
+6. **Auto-save:** `editor.auto_save` is `off` (default), `after_delay` (`editor.auto_save_delay_ms`, default 1000) or `focus_change`.
+
+## Consequences
+
+- The command registry gains stable ids (`commands.rs`). They are now a user-facing contract: renaming one breaks keymaps.
+- Shortcut dispatch becomes data: one keymap with `when` contexts and chords replaces the fixed list.
+- Session files hold unsaved text in plain JSON in the user's own state folder, like VS Code's backups.
+- Buffer hashes switch to FNV-1a, so a hash saved by one AtomaCode build matches the next.
+
+## Alternatives considered
+
+- **JSON settings:** no new crate, but no comments; the owner chose TOML.
+- **Asking on quit:** safer-looking, but it loses work on crashes and forced shutdowns; the owner chose hot exit.
+- **Write-ahead copy, then overwrite in place:** this keeps file identity without a rename, but a crash still leaves a truncated file that has to be recovered from the copy. Rename gives the file its old content or its new content, never half of each.

@@ -62,6 +62,8 @@ pub struct CodeView {
     highlights: Vec<Range<usize>>,
     /// Scroll the primary caret into view on the next frame (find, reload).
     reveal: bool,
+    /// The vertical scroll offset last shown, for session restore.
+    top: f32,
 }
 
 /// The 1-based (line, column in chars) of the primary caret, for the status bar (§4.2).
@@ -87,6 +89,7 @@ impl CodeView {
             scratch: Vec::new(),
             highlights: Vec::new(),
             reveal: false,
+            top: 0.0,
         }
     }
 
@@ -130,9 +133,14 @@ impl CodeView {
     }
 
     /// Scrolls to content offset `y` on the next frame.
-    #[cfg(test)]
     pub fn scroll_to(&mut self, y: f32) {
         self.scroll.1 = Some(y);
+        self.top = y;
+    }
+
+    /// The vertical scroll offset: the last one shown, or the one requested.
+    pub fn scroll_top(&self) -> f32 {
+        self.top
     }
 
     /// Shows the code view in the remaining space of `ui`.
@@ -150,6 +158,7 @@ impl CodeView {
             area = area.vertical_scroll_offset(y);
         }
         area.show_viewport(ui, |ui, viewport| {
+            self.top = viewport.min.y;
             let m = Metrics {
                 font,
                 advance,

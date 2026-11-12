@@ -91,6 +91,17 @@ Record each decision as an ADR in `docs/decisions/`.
   - The benchmark stays within 10% (research 0006), and screenshots match.
   - CI now runs `cargo fmt --check` and `clippy -D warnings`, plus an experimental window smoke test under xvfb on Linux, which can't fail the build.
   - Unused code removed: `ChangeSet::len_before`, `FileTree::root`, `Output::is_empty` and `rustudio::find_project_file`, with its test.
+  - CI run for M2a: green on Windows, macOS and Ubuntu, and the xvfb window smoke test passed (`window smoke: ok`).
+- **M3 done (2026-11-12), ADR 0007, design spec §4.22:**
+  - **Settings** (`settings.rs`): TOML layered defaults < user < workspace (`.atomacode/settings.toml`), reloaded live when either file changes. `[editor]` holds `auto_save`, `auto_save_delay_ms` and `hot_exit`. `[lsp]`, `[agents]` and `[terminal]` are reserved for M6, M5 and M8. Problems become Output rows with file:line links.
+  - **Workspace trust:** program-running sections in a folder's settings apply only after `Trust this folder`; the list is `trusted-folders.toml`.
+  - **Keymap** (`commands.rs`): every command has a stable id; `keymap.toml` `[[bind]]` entries with chords, `when` (editor, tree, output, find) and `-id` removal. The palette shows effective keys. New commands: Trust this folder, Open settings (Ctrl+,), Open folder settings, Open keyboard shortcuts.
+  - **Hot exit and session restore** (`session.rs`): tabs, carets, scroll, panels and unsaved text per folder, written on a background thread at most every 2 s and on quit. Quitting with hot exit never asks. Starting without a folder reopens the last one.
+  - **Crash-safe save** (`files::write_atomic`): temp file, flush, permissions, rename, in-place fallback. Buffer hashes are FNV-1a.
+  - **Auto-save** (`after_delay`, `focus_change`) and tab tooltips relative to the folder.
+  - **Tests:** 87 pass, 13 of them new (3 benchmarks stay ignored); `cargo fmt` and clippy `-D warnings` clean. They cover layering, trust, keymap parsing and dispatch, crash-then-restore byte for byte, a crashed save's leftover temp file, and auto-save.
+  - **Visual check** of the release build with a hand-made session and broken config files: the last folder reopened, both unsaved tabs came back dirty with CHANGED ON DISK and DELETED ON DISK, and Output showed 2 errors and 1 warning with short links. Quitting rewrote the session with the unsaved text and showed no sheet. One bug found and fixed: problems were shown twice at startup.
+  - Not checked by hand yet: chords, `when` and auto-save timing in the running app (headless tests only), and the trust command.
 2. Owner decisions still open from research 0005, section 4: the egui 0.37 upgrade (before or right after M1), the async runtime, the agent model, and Claude subscription use.
 
 Paused: `ARCHITECTURE.md` for the Week 4 prototype (subset S0).

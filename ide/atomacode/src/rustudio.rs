@@ -314,6 +314,11 @@ impl InstanceTree {
         self.want_focus = true;
     }
 
+    /// The id that has keyboard focus while the tree does.
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
     fn flatten(&self) -> Vec<Flat<'_>> {
         fn walk<'a>(
             t: &InstanceTree,

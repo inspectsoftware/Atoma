@@ -25,10 +25,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Drag-selecting does not scroll at the edges.**
   - Dragging past the edge of the view does not auto-scroll.
   - Triple-click does not select a line.
-- **Saving is not atomic.**
-  - `editor.rs` (`save`) writes the file in place, so a crash mid-write can truncate it.
-  - Fix: switch to write-temp-then-rename after checking how rustudio's file sync reacts to renames.
-- **The tab tooltip shows the absolute path.** §4.9 asks for the path relative to the folder, but `Editors` does not know the folder root.
 - **The tab strip scrolls only with a horizontal wheel or Shift+wheel.** A plain vertical wheel does not scroll it (§4.9).
 - **The Output separator rows have no time.**
   - `app.rs` passes an empty `at`, because std has no local time and no date crate is in the build.
@@ -47,3 +43,21 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Undo is limited:**
   - The history has no size limit.
   - Every Backspace or Delete press is its own undo step. Only typed word characters group, per ADR 0006.
+
+## AtomaCode settings, keymap, sessions and saving (ADR 0007)
+
+- **A save replaces the file, so hard links to it keep the old content.**
+  - On Unix the new file also gets the saving user as owner, and loses extended attributes. Only the permissions are copied.
+  - Read-only files and files that can't be renamed over are written in place instead (`files.rs`, `write_atomic`).
+  - Fix: write in place when a file has more than one link, if this comes up.
+- **Keymap limits:**
+  - On macOS, `ctrl` in `keymap.toml` means ⌘, as in the defaults. The Control key itself can't be bound.
+  - Key names are egui's names in any case (`Escape`, `PageDown`, `F3`) or egui's own aliases in their exact case (`Esc`, `Down`). `esc` in lower case is not recognised.
+  - Widget keys (tree, Output, banner, sheet, editor editing keys) can't be rebound.
+- **Opening another folder still needs dirty files saved or closed first,** even with hot exit on (`app.rs`, `open_folder`).
+- **`after_delay` auto-save leaves a restored unsaved buffer alone until it is edited again** (`editor.rs`, `auto_save`).
+- **Settings problem rows stay in Output after the file is fixed,** since Output is a log. They have no time, like the separator rows.
+- **Each session write copies the full text of every unsaved buffer on the UI thread.**
+  - The file write itself runs on a background thread. A write happens at most every 2 s while something changes.
+  - Not measured. A very large unsaved file could cost a few milliseconds per write.
+  - Fix: copy only buffers whose revision changed since the last write.

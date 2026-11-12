@@ -181,6 +181,11 @@ impl Output {
         self.want_focus = true;
     }
 
+    /// The id that has keyboard focus while the panel does.
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
     /// F8 (`dir` = 1) / Shift+F8 (`dir` = -1): the next/previous row with a resolvable
     /// location (§5, §7), wrapping, as an action; marks that row as the last-jumped row
     /// (mint bar) and scrolls it into view.
