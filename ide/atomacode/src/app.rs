@@ -10,6 +10,7 @@ use egui::{
     Sense, Stroke, Ui, ViewportCommand, vec2,
 };
 
+use crate::commands::{self, Command, Palette};
 use crate::editor::{Editors, Status};
 use crate::files::{FileTree, Watcher};
 use crate::link::{Link, LinkEvent};
@@ -65,6 +66,8 @@ pub struct App {
     tree_focus: bool,
     sheet: Option<Sheet>,
     sheet_error: Option<String>,
+    /// The command palette (Ctrl+Shift+P, §4.20).
+    palette: Palette,
     quit_confirmed: bool,
     title: String,
     first_frame: bool,
@@ -95,6 +98,7 @@ impl App {
             tree_focus: false,
             sheet: None,
             sheet_error: None,
+            palette: Palette::default(),
             quit_confirmed: false,
             title: String::new(),
             first_frame: true,
@@ -303,89 +307,14 @@ impl App {
     // ------------------------------------------------------------------ input
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.palette.open {
             return;
         }
-        let cmd = Modifiers::COMMAND;
-        let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
-        // Most specific first: consume_shortcut ignores extra Shift/Alt.
-        let (focus_tree, focus_output, prev_tab, next_tab, prev_loc, next_loc) =
-            ctx.input_mut(|i| {
-                (
-                    i.consume_shortcut(&sc(cmd_shift, Key::E)),
-                    i.consume_shortcut(&sc(cmd_shift, Key::U)),
-                    i.consume_shortcut(&sc(cmd_shift, Key::Tab))
-                        || i.consume_shortcut(&sc(cmd, Key::PageUp)),
-                    i.consume_shortcut(&sc(cmd, Key::Tab))
-                        || i.consume_shortcut(&sc(cmd, Key::PageDown)),
-                    i.consume_shortcut(&sc(Modifiers::SHIFT, Key::F8)),
-                    i.consume_shortcut(&sc(Modifiers::NONE, Key::F8)),
-                )
-            });
-        let (open, save, close, side, out) = ctx.input_mut(|i| {
-            (
-                i.consume_shortcut(&sc(cmd, Key::O)),
-                i.consume_shortcut(&sc(cmd, Key::S)),
-                i.consume_shortcut(&sc(cmd, Key::W)),
-                i.consume_shortcut(&sc(cmd, Key::B)),
-                i.consume_shortcut(&sc(cmd, Key::J)),
-            )
-        });
-        if open {
-            self.pick_folder(ctx);
-        }
-        if save && let Some(s) = self.editors.save_active() {
-            self.post(s);
-        }
-        if close
-            && let Some(idx) = self.editors.active
-            && let Some(dirty) = self.editors.request_close(idx)
-        {
-            self.sheet = Some(Sheet::CloseTab(dirty));
-        }
-        if next_tab {
-            self.editors.cycle(1);
-        }
-        if prev_tab {
-            self.editors.cycle(-1);
-        }
-        if side {
-            self.show_side = !self.show_side;
-        }
-        if out {
-            self.show_output = !self.show_output;
-        }
-        if focus_tree {
-            // Pressed again while the tree still has focus: switch Files <-> Instances (§7).
-            if self.show_side && self.tree_focus {
-                self.side_tab = 1 - self.side_tab;
+        // The registry's shortcuts, most specific first (commands::shortcuts).
+        for (shortcut, command) in commands::shortcuts() {
+            if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
+                self.run(command, ctx);
             }
-            self.tree_focus = true;
-            self.show_side = true;
-            if let Some(f) = self.folder.as_mut() {
-                if self.side_tab == 0 {
-                    f.files.request_focus();
-                } else {
-                    f.instances.request_focus();
-                }
-            }
-        }
-        if focus_output {
-            self.show_output = true;
-            self.output.request_focus();
-        }
-        let step = if next_loc {
-            1
-        } else if prev_loc {
-            -1
-        } else {
-            0
-        };
-        if step != 0
-            && let Some(a) = self.output.step(step)
-        {
-            self.act(a);
         }
         // Esc with nothing focused returns to the editor (TextEdit itself drops focus on Esc).
         let esc =
@@ -397,6 +326,76 @@ impl App {
         // A click anywhere ends "the tree has focus" for the Ctrl+Shift+E toggle.
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.tree_focus = false;
+        }
+    }
+
+    /// Runs a registry command (§7, §4.20), from its shortcut or the command palette.
+    fn run(&mut self, command: Command, ctx: &egui::Context) {
+        match command {
+            Command::Palette => self.palette.show(),
+            Command::OpenFolder => self.pick_folder(ctx),
+            Command::Save => {
+                if let Some(s) = self.editors.save_active() {
+                    self.post(s);
+                }
+            }
+            Command::SaveAll => {
+                let dirty = self.editors.dirty_names().len();
+                match self.editors.save_all().first() {
+                    Some((name, e)) => self.set_status(format!("Couldn't save {name}: {e}"), true),
+                    None if dirty == 1 => self.set_status("Saved 1 file", false),
+                    None if dirty > 1 => self.set_status(format!("Saved {dirty} files"), false),
+                    None => {}
+                }
+            }
+            Command::CloseTab => {
+                if let Some(idx) = self.editors.active
+                    && let Some(dirty) = self.editors.request_close(idx)
+                {
+                    self.sheet = Some(Sheet::CloseTab(dirty));
+                }
+            }
+            Command::NextTab => self.editors.cycle(1),
+            Command::PrevTab => self.editors.cycle(-1),
+            Command::Find => self.editors.open_find(false),
+            Command::Replace => self.editors.open_find(true),
+            Command::FindNext => self.editors.find_step(true),
+            Command::FindPrev => self.editors.find_step(false),
+            Command::ToggleSide => self.show_side = !self.show_side,
+            Command::ToggleOutput => self.show_output = !self.show_output,
+            Command::FocusTree => {
+                // Pressed again while the tree still has focus: switch Files <-> Instances (§7).
+                if self.show_side && self.tree_focus {
+                    self.side_tab = 1 - self.side_tab;
+                }
+                self.tree_focus = true;
+                self.show_side = true;
+                if let Some(f) = self.folder.as_mut() {
+                    if self.side_tab == 0 {
+                        f.files.request_focus();
+                    } else {
+                        f.instances.request_focus();
+                    }
+                }
+            }
+            Command::ShowFiles | Command::ShowInstances => {
+                self.show_side = true;
+                self.side_tab = usize::from(command == Command::ShowInstances);
+            }
+            Command::FocusOutput => {
+                self.show_output = true;
+                self.output.request_focus();
+            }
+            Command::NextLocation | Command::PrevLocation => {
+                let dir = if command == Command::NextLocation {
+                    1
+                } else {
+                    -1
+                };
+                if let Some(a) = self.output.step(dir) {
+                    self.act(a);
+                }
+            }
         }
     }
 
@@ -595,6 +594,9 @@ impl App {
             self.sheet_error = None;
         }
         if let Some(s) = self.editors.banner_ui(ui) {
+            self.post(s);
+        }
+        if let Some(s) = self.editors.find_ui(ui) {
             self.post(s);
         }
         if self.editors.active.is_some() {
@@ -969,6 +971,9 @@ impl eframe::App for App {
             .show(ui, |ui| self.central(ui, &ctx));
 
         self.sheet_ui(&ctx);
+        if let Some(command) = self.palette.ui(&ctx) {
+            self.run(command, &ctx);
+        }
         self.update_title(&ctx);
         self.screenshot(&ctx);
     }

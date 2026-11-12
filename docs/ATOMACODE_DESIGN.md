@@ -777,6 +777,51 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 - `Modal::area` exists in 0.37. If it is missing in 0.36, centre the sheet.
 - Window close: when `close_requested()` fires with dirty buffers, send `ViewportCommand::CancelClose` and open the sheet. After `Save all` succeeds, or after `Don't save`, send `ViewportCommand::Close`.
 
+### 4.20 Command palette
+
+Added 2026-11-12. One command registry (`commands.rs`) holds every command's title and shortcuts. The §7 shortcuts and the palette both run from it.
+
+**Visual.**
+- A modal 560px wide (plus 8px padding), anchored 64px below the top centre. Fill bg.surface, 1px `#34323A`, radius 12, the modal shadow. The backdrop is black at 24%.
+- A single-line field with the hint `Type a command`, then up to 12 rows of 28px with 4px gaps.
+- Each row has the command title at 13px and its first shortcut right-aligned at 12px in text.muted.
+  - Characters that match the query are semibold text.primary; the rest are text.secondary.
+  - The selected row has a bg.pill fill, radius 6.
+- With no match: `No matching commands` in text.muted.
+
+**Behaviour.**
+- Ctrl+Shift+P opens the palette with an empty query, which lists every command in registry order.
+- Typing filters by a fuzzy subsequence match, case-insensitive. Consecutive characters and word starts rank higher, and ties keep registry order.
+- Up and Down move the selection, wrapping. Moving the mouse over a row selects it.
+- Enter or a click runs the command. Esc or a click outside closes the palette.
+- While it is open, global shortcuts are off.
+
+### 4.21 Find and replace bar
+
+Added 2026-11-12.
+
+**Visual.**
+- A 36px bar between the banner slot and the code view: bg.panel with a 1px bottom hairline. It is 72px with the replace row.
+- First row, at 8px padding and 4px gaps:
+  - a 22px chevron button that toggles the replace row;
+  - a 240px single-line field with the hint `Find`;
+  - the option toggles `Aa` (match case) and `W` (whole word), 26x22 and radius 6. When on, they have a bg.pill fill with a mint border at 45%.
+  - the count in 12px: `3 of 12`, `12 matches`, `1 match`, or `No results` in error colour. More than 10,000 matches read `10000+`.
+  - right-aligned: previous, next and close buttons, 22px ghost buttons with painted glyphs.
+- Replace row: a 240px field with the hint `Replace`, aligned under the find field, then outlined pills `Replace` and `Replace all`.
+- In the code view, every match has a 1px amber outline (warn at 60%, radius 2). The current match is the selection.
+
+**Behaviour.**
+- **Opening:** Ctrl+F opens the bar and Ctrl+H opens it with the replace row. A single-line selection becomes the query.
+- **Searching:** the query is literal text; regex is not supported yet. There is one query for all tabs, matched in the active buffer. Typing goes to the first match at or after the selection.
+- **Moving between matches:** Enter goes to the next match and Shift+Enter to the previous, wrapping. F3 and Shift+F3 do the same from anywhere; with no query, F3 opens the bar.
+- **Options:** Alt+C toggles match case and Alt+W toggles whole word, while the bar has focus.
+- **Replacing:**
+  - Enter in the replacement, or `Replace`, replaces the selected match and goes to the next one.
+  - Ctrl+Alt+Enter, or `Replace all`, replaces every match as one undo step and shows `Replaced {n} matches`.
+  - Replacing marks the buffer dirty.
+- **Closing:** Esc, or the × button, closes the bar, clears the outlines and returns focus to the code.
+
 ---
 
 ## 5. States
@@ -870,6 +915,9 @@ Global shortcuts are consumed before the panels are drawn.
 
 | Keys | Action |
 |---|---|
+| Ctrl+Shift+P | Command palette (§4.20) |
+| Ctrl+F / Ctrl+H | Find / find and replace (§4.21) |
+| F3 / Shift+F3 | Next / previous find match |
 | Ctrl+O | Open folder |
 | Ctrl+S | Save the active file. Does nothing when clean. Retries after a failed save. |
 | Ctrl+W | Close the active tab. Opens the unsaved-changes sheet if dirty. |

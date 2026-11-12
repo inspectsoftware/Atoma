@@ -58,6 +58,10 @@ pub struct CodeView {
     /// The last viewport size, for PageUp/PageDown and centring jumps.
     view_size: Vec2,
     scratch: Vec<(Range<usize>, Tok)>,
+    /// Find matches to outline (§4.21), sorted char ranges.
+    highlights: Vec<Range<usize>>,
+    /// Scroll the primary caret into view on the next frame (find, reload).
+    reveal: bool,
 }
 
 /// The 1-based (line, column in chars) of the primary caret, for the status bar (§4.2).
@@ -81,12 +85,26 @@ impl CodeView {
             preferred_x: None,
             view_size: vec2(800.0, 600.0),
             scratch: Vec::new(),
+            highlights: Vec::new(),
+            reveal: false,
         }
     }
 
     /// The widget id: it has keyboard focus while the editor does.
     pub fn id(&self) -> Id {
         self.id
+    }
+
+    /// The find matches to outline: sorted, non-overlapping char ranges.
+    pub fn set_highlights(&mut self, ranges: Vec<Range<usize>>) {
+        if !(ranges.is_empty() && self.highlights.is_empty()) {
+            self.highlights = ranges;
+        }
+    }
+
+    /// Scrolls the primary caret into view on the next frame.
+    pub fn reveal_caret(&mut self) {
+        self.reveal = true;
     }
 
     /// Focus the code view on the next frame.
@@ -245,6 +263,7 @@ impl CodeView {
         }
 
         let mut follow = self.mouse(ui, doc, &response, origin, &m.font);
+        follow |= std::mem::take(&mut self.reveal);
         let focused = response.has_focus();
         if focused {
             let filter = EventFilter {
@@ -567,6 +586,21 @@ impl CodeView {
                     x_at(r.end)
                 };
                 painter.rect_filled(band(y, tx + x0..tx + x1), 0.0, theme::CODE_SELECTION);
+            }
+            // Find matches on this line: a 1px amber outline (§4.21).
+            let first_hit = self.highlights.partition_point(|h| h.end <= lr.start);
+            for h in self.highlights[first_hit..]
+                .iter()
+                .take_while(|h| h.start <= lr.end)
+            {
+                let x0 = x_at(h.start.clamp(lr.start, lr.end));
+                let x1 = x_at(h.end.clamp(lr.start, lr.end)).max(x0 + 2.0);
+                painter.rect_stroke(
+                    Rect::from_x_y_ranges(tx + x0..=tx + x1, y + 1.0..=y + LINE_H - 1.0),
+                    2.0,
+                    egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.6)),
+                    egui::StrokeKind::Inside,
+                );
             }
             painter.galley(pos2(tx, y), g.clone(), theme::SYN_DEFAULT);
             if focused {

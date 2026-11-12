@@ -15,6 +15,7 @@ use egui::{
 
 use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
 use crate::code_view::{self, CodeView};
+use crate::find::FindBar;
 use crate::paint::{self, PillKind, PillSize};
 use crate::theme;
 
@@ -74,6 +75,8 @@ pub struct Editors {
     close_request: Option<usize>,
     /// The active tab the strip last scrolled into view.
     shown_active: Option<usize>,
+    /// The find bar (§4.21): one query for all tabs, matched in the active buffer.
+    find: FindBar,
 }
 
 /// The banner variant for the active buffer (§4.10).
@@ -90,7 +93,51 @@ impl Editors {
             active: None,
             close_request: None,
             shown_active: None,
+            find: FindBar::default(),
         }
+    }
+
+    /// Ctrl+F (`replace` false) / Ctrl+H (true): opens the find bar for the active buffer,
+    /// with a single-line selection as the query.
+    pub fn open_find(&mut self, replace: bool) {
+        let Some(b) = self.active.and_then(|i| self.bufs.get(i)) else {
+            return;
+        };
+        let sel = b.text.selections().primary().range();
+        let selected = (!sel.is_empty()).then(|| b.text.rope().slice(sel).to_string());
+        self.find.show_bar(replace, selected);
+    }
+
+    /// F3 / Shift+F3: the next or previous match of the current query; opens the bar when
+    /// there is no query yet.
+    pub fn find_step(&mut self, forward: bool) {
+        if self.find.query.text.is_empty() {
+            return self.open_find(false);
+        }
+        if let Some(b) = self.active.and_then(|i| self.bufs.get_mut(i)) {
+            let id = b.view.id();
+            self.find.step(id, &mut b.text, &mut b.view, forward);
+        }
+    }
+
+    /// The find bar (§4.21) under the banner slot, while open. Returns a status message
+    /// when a replace produced one. Clears match outlines in the other tabs.
+    pub fn find_ui(&mut self, ui: &mut Ui) -> Option<Status> {
+        let active = self.active?;
+        for (i, b) in self.bufs.iter_mut().enumerate() {
+            if i != active || !self.find.open {
+                b.view.set_highlights(Vec::new());
+            }
+        }
+        if !self.find.open {
+            return None;
+        }
+        let b = &mut self.bufs[active];
+        let ev = self.find.ui(ui, b.view.id(), &mut b.text, &mut b.view);
+        if ev.edited {
+            b.dirty = true;
+        }
+        ev.message.map(Status::info)
     }
 
     /// The tab index of `path`: an exact match, or the same file under another spelling.

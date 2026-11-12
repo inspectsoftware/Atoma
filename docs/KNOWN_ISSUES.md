@@ -40,6 +40,10 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Sourcemap nesting is limited by serde_json's recursion limit, about 63 instance levels, not the 256 the skeleton's doc comment named.
   - Deeper sourcemaps show the SOURCEMAP ERROR state.
 - **Clicking a file in the Files tree keeps keyboard focus in the tree.** Press Esc or click the code to type (§7 does not say which should happen).
+- **Find (§4.21) is limited:**
+  - It searches literal text only; regex would need the `regex` crate.
+  - Each query or text change rescans the whole file, so there is no incremental search yet.
+  - Replace all replaces at most the first 10,000 matches (`find.rs`, `MAX_MATCHES`).
 - **Undo is limited:**
   - The history has no size limit.
   - Every Backspace or Delete press is its own undo step. Only typed word characters group, per ADR 0006.

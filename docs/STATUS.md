@@ -73,6 +73,11 @@ Record each decision as an ADR in `docs/decisions/`.
 
      Two layout bugs were found and fixed: the side switch inset, and link styling on unresolvable Output rows.
    - Not checked yet: interactive use by hand (typing, clicking, dragging, resizing), the unsaved-changes sheet, and DPI scaling other than 100%.
+- Milestone M2, commands and navigation, has started (2026-11-12):
+  - **Find and replace** (Ctrl+F / Ctrl+H, F3, §4.21, `find.rs`): a literal query with case and whole-word options, match outlines in the code view, Replace, and Replace all as one undo step.
+  - **Command registry and palette** (Ctrl+Shift+P, §4.20, `commands.rs`): every §7 app shortcut now runs through one registry, which the palette also lists, with fuzzy matching.
+  - It has 8 tests and was checked from screenshots.
+  - Next in M2: Ctrl+P file finder (reusing the palette and its matcher) and project search. Project search needs the `ignore` and `grep-searcher` crates, which need your approval.
 - AtomaCode installers (2026-11-12):
   - **Windows:** `installer/AtomaCode.iss` (Inno Setup, per user by default) and `scripts/build-installer.ps1`. The build uses the static C runtime, so no VC++ DLLs ship, and it is a GUI-subsystem release build.
   - **macOS and Linux:** `scripts/build-installer.sh` builds an unsigned `AtomaCode.app` inside a `.dmg` on macOS, and a `.deb` with a desktop entry on Linux.
