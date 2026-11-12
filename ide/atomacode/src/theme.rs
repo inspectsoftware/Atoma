@@ -124,28 +124,43 @@ fn first_readable(paths: &[&str]) -> Option<Vec<u8>> {
 
 fn fonts() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
-    let builtin_prop = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let builtin_mono = defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    let builtin_prop = defs
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let builtin_mono = defs
+        .families
+        .get(&FontFamily::Monospace)
+        .cloned()
+        .unwrap_or_default();
     let mut semibold_chain = Vec::new();
 
     if let Some(bytes) = first_readable(UI_FONTS) {
-        defs.font_data.insert("ui".into(), Arc::new(FontData::from_owned(bytes)));
-        defs.families.entry(FontFamily::Proportional).or_default().insert(0, "ui".into());
+        defs.font_data
+            .insert("ui".into(), Arc::new(FontData::from_owned(bytes)));
+        defs.families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "ui".into());
     } else {
         eprintln!("atomacode: no system UI font found, using egui's built-in font");
     }
     if let Some(bytes) = first_readable(UI_SEMIBOLD_FONTS) {
-        defs.font_data.insert("ui-semibold".into(), Arc::new(FontData::from_owned(bytes)));
+        defs.font_data
+            .insert("ui-semibold".into(), Arc::new(FontData::from_owned(bytes)));
         semibold_chain.push("ui-semibold".to_string());
     }
     if defs.font_data.contains_key("ui") {
         semibold_chain.push("ui".to_string());
     }
     semibold_chain.extend(builtin_prop);
-    defs.families.insert(FontFamily::Name(SEMIBOLD.into()), semibold_chain);
+    defs.families
+        .insert(FontFamily::Name(SEMIBOLD.into()), semibold_chain);
 
     if let Some(bytes) = first_readable(MONO_FONTS) {
-        defs.font_data.insert("mono".into(), Arc::new(FontData::from_owned(bytes)));
+        defs.font_data
+            .insert("mono".into(), Arc::new(FontData::from_owned(bytes)));
         let mut chain = vec!["mono".to_string()];
         chain.extend(builtin_mono);
         defs.families.insert(FontFamily::Monospace, chain);
@@ -160,10 +175,18 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
-        style.text_styles.insert(egui::TextStyle::Body, ui_font(BODY));
-        style.text_styles.insert(egui::TextStyle::Button, ui_font(BODY));
-        style.text_styles.insert(egui::TextStyle::Small, ui_font(SMALL));
-        style.text_styles.insert(egui::TextStyle::Monospace, mono(CODE_SIZE));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, ui_font(BODY));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, ui_font(BODY));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, ui_font(SMALL));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Monospace, mono(CODE_SIZE));
 
         let s = &mut style.spacing;
         s.item_spacing = egui::vec2(8.0, 4.0);

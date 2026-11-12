@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Builds the AtomaCode installer for this OS into dist/:
+#   macOS: AtomaCode-<version>.dmg, holding AtomaCode.app (unsigned) and an Applications link.
+#   Linux: atomacode_<version>_<arch>.deb, installing /usr/bin/atomacode and a desktop entry.
+# Prints the installer's path, size and SHA-256. Windows: scripts\build-installer.ps1.
+#
+#   bash scripts/build-installer.sh
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+fail() { echo "build-installer: $1" >&2; echo "fix: $2" >&2; exit 1; }
+
+version=$(awk '/^\[workspace\.package\]/ { inside = 1; next }
+               /^\[/ { inside = 0 }
+               inside && /^version *=/ { gsub(/.*= *"|".*/, ""); print; exit }' "$root/Cargo.toml")
+[ -n "$version" ] || fail 'Cargo.toml has no [workspace.package] version' 'add version = "x.y.z" under [workspace.package]'
+
+cargo build --release -p atomacode --manifest-path "$root/Cargo.toml"
+bin="${CARGO_TARGET_DIR:-$root/target}/release/atomacode"
+[ -x "$bin" ] || fail "no executable at $bin" 'run the cargo build yourself to see why'
+
+dist="$root/dist"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$dist"
+
+case "$(uname -s)" in
+Darwin)
+    app="$stage/AtomaCode.app/Contents"
+    mkdir -p "$app/MacOS"
+    cp "$bin" "$app/MacOS/atomacode"
+    cat > "$app/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key><string>AtomaCode</string>
+    <key>CFBundleDisplayName</key><string>AtomaCode</string>
+    <key>CFBundleIdentifier</key><string>com.inspectsoftware.atomacode</string>
+    <key>CFBundleExecutable</key><string>atomacode</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$version</string>
+    <key>LSMinimumSystemVersion</key><string>11.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+    plutil -lint "$app/Info.plist"
+    ln -s /Applications "$stage/Applications"
+    out="$dist/AtomaCode-$version.dmg"
+    rm -f "$out"
+    hdiutil create -volname AtomaCode -srcfolder "$stage" -ov -format UDZO "$out"
+    sum=$(shasum -a 256 "$out" | cut -d' ' -f1)
+    ;;
+Linux)
+    command -v dpkg-deb >/dev/null || fail 'dpkg-deb was not found' 'build the .deb on Debian or Ubuntu'
+    arch=$(dpkg --print-architecture)
+    pkg="$stage/pkg"
+    install -Dm755 "$bin" "$pkg/usr/bin/atomacode"
+    strip "$pkg/usr/bin/atomacode"
+    install -d "$pkg/usr/share/applications"
+    cat > "$pkg/usr/share/applications/atomacode.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=AtomaCode
+Comment=Edit the Luau files of a rustudio project and watch its Output live
+Exec=atomacode
+Terminal=false
+Categories=Development;IDE;
+EOF
+    # The newest glibc symbol version the binary uses is the oldest libc6 it runs on.
+    glibc=$(objdump -T "$pkg/usr/bin/atomacode" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -Vu | tail -n1)
+    size=$(du -sk "$pkg/usr" | cut -f1)
+    install -d "$pkg/DEBIAN"
+    # Window and GPU libraries are loaded at run time (winit, wgpu, glow), so they are listed
+    # here rather than found by the linker. The portal serves the folder picker (rfd).
+    cat > "$pkg/DEBIAN/control" <<EOF
+Package: atomacode
+Version: $version
+Section: devel
+Priority: optional
+Architecture: $arch
+Maintainer: inspectsoftware
+Installed-Size: $size
+Depends: libc6 (>= $glibc), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libegl1
+Recommends: libvulkan1, libgl1, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal
+Description: AtomaCode, the Atoma IDE
+ Edits the Luau files of a rustudio project and shows rustudio's Output live.
+EOF
+    out="$dist/atomacode_${version}_${arch}.deb"
+    dpkg-deb --build --root-owner-group "$pkg" "$out"
+    sum=$(sha256sum "$out" | cut -d' ' -f1)
+    ;;
+*)
+    fail "unsupported OS $(uname -s)" 'build on macOS or Linux, or use scripts\build-installer.ps1 on Windows'
+    ;;
+esac
+
+echo "built $out"
+echo "size  $(du -h "$out" | cut -f1)"
+echo "sha256 $sum"

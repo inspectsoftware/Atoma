@@ -1,0 +1,346 @@
+//! ADR 0006 benchmark gate: CPU time per frame of the code view, measured headless.
+//!
+//! One frame = `Context::run_ui` (input, edit, layout) + `Context::tessellate`. No window
+//! and no GPU: rendering cost is not included. Sizes: generated Luau files of 1k, 20k and
+//! 100k lines in a 1672x779 code view (the §2 1080p layout) at 1.0 pixels per point.
+//!
+//! The baseline is the `TextEdit` code view as design spec §4.12 planned it before ADR 0006.
+//! It excludes the gutter and the bands (both are O(visible lines)).
+//!
+//! Run with:
+//! `cargo test --release -p atomacode bench -- --ignored --nocapture --test-threads=1`
+
+use std::hint::black_box;
+use std::sync::Arc;
+use std::time::Instant;
+
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
+use egui::{
+    Context, Event, Frame, Galley, Id, Margin, Pos2, RawInput, Rect, ScrollArea, TextBuffer,
+    TextEdit, Ui, vec2,
+};
+
+use crate::buffer::{Document, Selection, Selections};
+use crate::code_view::CodeView;
+use crate::{luau, theme};
+
+const SIZES: [usize; 3] = [1_000, 20_000, 100_000];
+const KEYSTROKES: usize = 30;
+const IDLE: usize = 10;
+const SCROLLS: usize = 30;
+
+/// A deterministic Luau file of exactly `lines` lines, built from one realistic block.
+pub fn luau_file(lines: usize) -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    'outer: loop {
+        let block = format!(
+            "local Players = game:GetService(\"Players\")\n\
+             -- Item {n}: keeps the score in sync\n\
+             local function update{n}(player: Player, delta: number): number\n\
+             \tlocal stats = player:FindFirstChild(\"leaderstats\")\n\
+             \tif stats == nil then\n\
+             \t\twarn(`no stats for {{player.Name}}`)\n\
+             \t\treturn 0\n\
+             \tend\n\
+             \tlocal score = stats.Score.Value + delta * 1.5\n\
+             \tstats.Score.Value = math.clamp(score, 0, 1e6)\n\
+             \treturn score\n\
+             end\n\
+             \n"
+        );
+        for line in block.lines() {
+            if n == lines {
+                break 'outer;
+            }
+            out.push_str(line);
+            out.push('\n');
+            n += 1;
+        }
+    }
+    out
+}
+
+/// Median, 95th percentile and maximum, in milliseconds.
+pub struct Stats {
+    pub median: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+
+impl Stats {
+    fn of(mut ms: Vec<f64>) -> Self {
+        ms.sort_by(f64::total_cmp);
+        let n = ms.len();
+        Stats {
+            median: ms[n / 2],
+            p95: ms[(n * 95 / 100).min(n - 1)],
+            max: ms[n - 1],
+        }
+    }
+}
+
+impl std::fmt::Display for Stats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:8.2} {:8.2} {:8.2}", self.median, self.p95, self.max)
+    }
+}
+
+/// The `TextEdit` code view of the pre-ADR-0006 §4.12 plan.
+struct TextEditView {
+    text: String,
+    /// Galley cache for the layouter: the last laid-out text and its galley. Comparing the
+    /// text is O(N) memcmp; `TextEdit` gives the layouter no revision to key on.
+    cache: Option<(String, Arc<Galley>)>,
+    scroll: Option<f32>,
+    /// Set the caret to this char index and focus the editor this frame.
+    place_caret: Option<usize>,
+}
+
+impl TextEditView {
+    fn ui(&mut self, ui: &mut Ui) {
+        let id = Id::new("code");
+        let Self {
+            text,
+            cache,
+            scroll,
+            place_caret,
+        } = self;
+        if let Some(at) = place_caret.take() {
+            let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new(at))));
+            state.store(ui.ctx(), id);
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+        }
+        let font = theme::mono(theme::CODE_SIZE);
+        let digits = (text.lines().count().max(1).ilog10() + 1).max(3) as f32;
+        let gutter_w = 4.0 + 8.0 + digits * 7.7 + 8.0;
+        let mut layouter = |ui: &Ui, buf: &dyn TextBuffer, _wrap: f32| -> Arc<Galley> {
+            if let Some((t, g)) = cache.as_ref()
+                && t == buf.as_str()
+            {
+                return g.clone();
+            }
+            let g = ui.fonts_mut(|f| f.layout_job(luau::highlight(buf.as_str(), font.clone())));
+            *cache = Some((buf.as_str().to_owned(), g.clone()));
+            g
+        };
+        let mut area = ScrollArea::both().id_salt("code").auto_shrink([false; 2]);
+        if let Some(y) = scroll.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        area.show(ui, |ui| {
+            TextEdit::multiline(text)
+                .id(id)
+                .code_editor()
+                .font(font.clone())
+                .desired_width(f32::INFINITY)
+                .margin(Margin {
+                    left: gutter_w as i8 + 8,
+                    top: 8,
+                    right: 8,
+                    bottom: 8,
+                })
+                .layouter(&mut layouter)
+                .frame(Frame::NONE)
+                .show(ui);
+        });
+    }
+}
+
+/// Keystroke, idle and scroll statistics for one file size.
+pub struct Report {
+    pub lines: usize,
+    pub bytes: usize,
+    pub keystroke: Stats,
+    pub idle: Stats,
+    pub scroll: Stats,
+}
+
+fn frame(ctx: &Context, t: &mut f64, events: Vec<Event>, ui_fn: &mut dyn FnMut(&mut Ui)) -> f64 {
+    *t += 1.0 / 60.0;
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1672.0, 779.0))),
+        time: Some(*t),
+        events,
+        focused: true,
+        ..Default::default()
+    };
+    let start = Instant::now();
+    let mut out = ctx.run_ui(input, ui_fn);
+    black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+    out.textures_delta.clear(); // no renderer here
+    start.elapsed().as_secs_f64() * 1e3
+}
+
+fn textedit_report(lines: usize) -> Report {
+    let ctx = Context::default();
+    theme::install(&ctx);
+    let text = luau_file(lines);
+    let bytes = text.len();
+    let mid = text.chars().count() / 2;
+    let mut view = TextEditView {
+        text,
+        cache: None,
+        scroll: None,
+        place_caret: Some(mid),
+    };
+    let mut t = 0.0;
+    // Warm up: fonts, the first full layout, focus taking effect.
+    for _ in 0..5 {
+        frame(&ctx, &mut t, vec![], &mut |ui| view.ui(ui));
+    }
+    assert!(
+        ctx.memory(|m| m.has_focus(Id::new("code"))),
+        "editor never got focus"
+    );
+
+    let keystroke = (0..KEYSTROKES)
+        .map(|_| {
+            frame(&ctx, &mut t, vec![Event::Text("x".into())], &mut |ui| {
+                view.ui(ui)
+            })
+        })
+        .collect();
+    assert_eq!(
+        view.text.len(),
+        bytes + KEYSTROKES,
+        "keystrokes were not applied"
+    );
+    let idle = (0..IDLE)
+        .map(|_| frame(&ctx, &mut t, vec![], &mut |ui| view.ui(ui)))
+        .collect();
+    let scroll = (0..SCROLLS)
+        .map(|k| {
+            view.scroll = Some(k as f32 * 400.0);
+            frame(&ctx, &mut t, vec![], &mut |ui| view.ui(ui))
+        })
+        .collect();
+    Report {
+        lines,
+        bytes,
+        keystroke: Stats::of(keystroke),
+        idle: Stats::of(idle),
+        scroll: Stats::of(scroll),
+    }
+}
+
+/// The ADR 0006 code view, with the same sequence as the baseline. Unlike the baseline it
+/// also paints the gutter and the bands.
+fn code_view_report(lines: usize) -> Report {
+    let ctx = Context::default();
+    theme::install(&ctx);
+    let text = luau_file(lines);
+    let bytes = text.len();
+    let mut doc = Document::new(&text);
+    let mid = doc.rope().len_chars() / 2;
+    doc.set_selections(Selections::single(Selection::caret(mid)));
+    let mut view = CodeView::new(Id::new("code"));
+    view.request_focus();
+    let mut t = 0.0;
+    for _ in 0..5 {
+        frame(&ctx, &mut t, vec![], &mut |ui| {
+            view.show(ui, &mut doc);
+        });
+    }
+    assert!(
+        ctx.memory(|m| m.has_focus(Id::new("code"))),
+        "code view never got focus"
+    );
+
+    let keystroke = (0..KEYSTROKES)
+        .map(|_| {
+            frame(&ctx, &mut t, vec![Event::Text("x".into())], &mut |ui| {
+                view.show(ui, &mut doc);
+            })
+        })
+        .collect();
+    assert_eq!(
+        doc.rope().len_bytes(),
+        bytes + KEYSTROKES,
+        "keystrokes were not applied"
+    );
+    let idle = (0..IDLE)
+        .map(|_| {
+            frame(&ctx, &mut t, vec![], &mut |ui| {
+                view.show(ui, &mut doc);
+            })
+        })
+        .collect();
+    let scroll = (0..SCROLLS)
+        .map(|k| {
+            view.scroll_to(k as f32 * 400.0);
+            frame(&ctx, &mut t, vec![], &mut |ui| {
+                view.show(ui, &mut doc);
+            })
+        })
+        .collect();
+    Report {
+        lines,
+        bytes,
+        keystroke: Stats::of(keystroke),
+        idle: Stats::of(idle),
+        scroll: Stats::of(scroll),
+    }
+}
+
+pub fn print(name: &str, reports: &[Report]) {
+    println!("\n{name}: CPU ms per frame (median p95 max)");
+    println!(
+        "{:>7} {:>9} | {:^26} | {:^26} | {:^26}",
+        "lines", "bytes", "keystroke", "idle (focused)", "scroll"
+    );
+    for r in reports {
+        println!(
+            "{:>7} {:>9} | {} | {} | {}",
+            r.lines, r.bytes, r.keystroke, r.idle, r.scroll
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_file_has_exact_line_count() {
+        for n in [0, 1, 13, 14, 1_000] {
+            assert_eq!(luau_file(n).lines().count(), n);
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_tokenize() {
+        println!("\nluau::tokenize over the whole text, ms (median of 9)");
+        for n in SIZES {
+            let text = luau_file(n);
+            let mut ms: Vec<f64> = (0..9)
+                .map(|_| {
+                    let t = Instant::now();
+                    black_box(luau::tokenize(black_box(&text)));
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!("{n:>7} lines: {:8.2}", ms[4]);
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_code_view() {
+        let reports: Vec<Report> = SIZES.iter().map(|&n| code_view_report(n)).collect();
+        print("Code view (ADR 0006)", &reports);
+    }
+
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_textedit_baseline() {
+        let reports: Vec<Report> = SIZES.iter().map(|&n| textedit_report(n)).collect();
+        print("TextEdit baseline (pre-ADR-0006 §4.12)", &reports);
+    }
+}

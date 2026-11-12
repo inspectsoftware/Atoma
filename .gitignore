@@ -2,3 +2,5 @@
 /AtomaAISuite/
 
 /target/
+# Installers from scripts/build-installer.*
+/dist/

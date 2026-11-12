@@ -78,7 +78,7 @@ Panels are added in this order: status bar, side panel, Output, central panel. E
 | Output | Bottom panel, added 3rd, editor column only | 180px default. Resizable from 96px to 60% of the client height. Ctrl+J hides it. | Header 28px, rows 18px, "new lines" chip |
 | Tab strip | Top of the central panel | 34px including a 1px bottom hairline | Tab pills 26px tall at y=4, 6px left inset, 2px gaps. The static arc sits on the bottom edge. |
 | Banner slot | Under the tab strip | 0 or 40px (6px margin plus 34px card) | Changed / deleted / save-failed card for the active buffer only |
-| Code view | Rest of the central panel | 1672 x 779px at a 1920x1017 client | Pinned gutter and TextEdit, or the empty-state hero |
+| Code view | Rest of the central panel | 1672 x 779px at a 1920x1017 client | Pinned gutter and code widget (ADR 0006), or the empty-state hero |
 | Overlays | egui Modal and tooltips | Sheet 420px wide | Unsaved-changes sheet, tooltips |
 
 **Window sizing.**
@@ -363,7 +363,7 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
   - The app implements `eframe::App::ui(&mut self, ui: &mut egui::Ui, frame)`.
   - Side and bottom panels are `egui::Panel::left(id)` / `egui::Panel::bottom(id)` with `.resizable(true).default_size(..)`, shown with `.show(ui, ..)`.
   - The centre is `egui::CentralPanel::default().show(ui, ..)`.
-- **Shortcuts:** global shortcuts are consumed at the top of `update()` with `ctx.input_mut(|i| i.consume_shortcut(..))`, before any panel is drawn, so the TextEdit cannot swallow them.
+- **Shortcuts:** global shortcuts are consumed at the top of `update()` with `ctx.input_mut(|i| i.consume_shortcut(..))`, before any panel is drawn, so the code view cannot swallow them.
 - **Close handling:** handled through `i.viewport().close_requested()` (see 4.19).
 
 ### 4.2 Status bar
@@ -380,7 +380,7 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 
 **egui notes.**
 - Message expiry is one `ctx.request_repaint_after(Duration)` call, with no animation loop.
-- Ln/Col comes from the TextEdit `cursor_range`, converted to line and column once per frame from the galley.
+- Ln/Col comes from the head of the primary selection in the buffer model. It is converted from a rope char index to a 1-based line and column (in chars) once per frame.
 
 ### 4.3 Folder chip (status bar)
 
@@ -598,7 +598,9 @@ The save-failed variant uses fill `#241619` and border `#482A2D`.
 - `pill()` uses `allocate_exact_size(Sense::click())`. It picks colours from `hovered()` / `is_pointer_button_down_on()` and draws the ring when `has_focus()`.
 - No `egui::Button` styling.
 
-### 4.12 Code view: gutter and Luau TextEdit
+### 4.12 Code view: gutter and Luau code widget
+
+The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffer model (rope, `ChangeSet` edits, selections, undo) lives in `buffer.rs` and has no egui dependency. The widget lives in `code_view.rs`.
 
 **Visual.**
 - Background bg.code.
@@ -615,21 +617,24 @@ The save-failed variant uses fill `#241619` and border `#482A2D`.
 
 **egui notes.**
 
-1. **Scroll area and TextEdit.** Use one `ScrollArea::both().id_salt("code").auto_shrink([false; 2])` around `TextEdit::multiline(&mut buf)` with:
-   - `.font(code_font)`, `.code_editor()`, `.lock_focus(true)`
-   - `.desired_width(f32::INFINITY)`
-   - `.margin(Margin { left: gutter_w + 8, top: 8, right: 8, bottom: 8 })`
-   - `.layouter(&mut layouter)`
-   - frame off: `.frame(egui::Frame::NONE)`. Verified in 0.36: rustudio's script editor uses it.
-2. **Pinned gutter.** Paint the gutter after `.show()`, pinned to the viewport's left edge: an opaque `#0C0B0E` rect over `[clip.left, clip.left + gutter_w]`, then the numbers for the visible galley rows. Text scrolled sideways slides under the gutter. Do not place the gutter beside the TextEdit inside the scroll area, or it scrolls away horizontally.
-3. **Bands.** Reserve the band shapes with `painter.add(Shape::Noop)` before the TextEdit. After `.show()`, fill them with `painter.set(idx, ..)` using `output.galley`, `galley_pos` and `cursor_range`.
-4. **One row per line.** Wrap must stay off, so there is exactly one galley row per line. The gutter and the bands depend on this.
-5. **Layouter.** The signature is `FnMut(&Ui, &dyn TextBuffer, f32) -> Arc<Galley>`, verified in 0.36 by rustudio's script editor.
-   - It builds a `LayoutJob` from a hand-written Luau tokenizer, with `line_height = Some(20.0)` and `italics` for comments.
-   - It returns a cached `Arc<Galley>` keyed by (buffer revision, `pixels_per_point`, font size). Never hash the text on every frame.
+1. **Scroll area and widget.**
+   - Use one `ScrollArea::both().id_salt("code").auto_shrink([false; 2]).show_viewport(..)` with no frame.
+   - The text origin sits at `(gutter_w + 8, 8)` inside the content: the same margins as before.
+   - Content height is `line_count * 20 + 16`.
+   - Content width is the longest line's char count times the mono advance, plus the gutter and margins. Cache it per buffer revision. This is an estimate for monospace text; tabs and wide characters can exceed it.
+   - Only lines that intersect the viewport rect are laid out and painted.
+   - Focus: the widget allocates its rect with `Sense::click_and_drag()`. While focused it keeps Tab, the arrow keys and Esc handling, as `TextEdit::lock_focus(true)` did. Check the egui 0.36 focus-lock API while coding.
+2. **Pinned gutter.** Paint the gutter after the lines, pinned to the viewport's left edge: an opaque `#0C0B0E` rect over `[clip.left, clip.left + gutter_w]`, then the numbers for the visible lines. Text scrolled sideways slides under the gutter. Do not lay the gutter out beside the text inside the scroll area, or it scrolls away horizontally.
+3. **Bands.** Paint the current-line, selection and jump bands before each visible line's text. They come from the model's selections and jump line. The widget paints in order, so no `Shape::Noop` reservation is needed.
+4. **One row per line.** Wrap must stay off, so there is exactly one row per line. The gutter, the bands and hit-testing depend on this.
+5. **Highlighting and layout.**
+   - `luau::lex_line` lexes one line at a time, carrying a `LexState` to the next line. The view caches lexed lines and drops the cache from the first changed line (`Document::take_changed_from`). It re-lexes lazily, only up to the last visible line (ADR 0006, amended decision 7).
+   - Each visible line gets a `LayoutJob` built from its rope slice and its cached spans, with `line_height = Some(20.0)` and `italics` for comments.
+   - egui's galley cache keeps the galleys, keyed by the job, which includes the text, formats and font. Never tokenize, lay out or hash the whole text on every frame.
 6. **Jump.**
-   - Set the caret with `TextEditState::cursor.set_char_range(..)` plus `state.store(ctx, id)`, and request focus with `ctx.memory_mut(|m| m.request_focus(id))`.
+   - Set the primary selection to the target position in the buffer model, and request focus with `ctx.memory_mut(|m| m.request_focus(id))`.
    - Scroll instantly with `vertical_scroll_offset((line - 1) * 20 + 8 - (view_h - 20) / 2)` on the next frame. There is no scroll animation.
+7. **Input.** The widget reads egui `Event`s itself: `Text`, `Key`, `Copy`, `Cut`, `Paste` and `Ime`. It sets `PlatformOutput.ime` while it has focus. Every change becomes a `ChangeSet` applied through the buffer model.
 
 ### 4.13 Output panel, header and live edge
 
@@ -874,7 +879,7 @@ Global shortcuts are consumed before the panels are drawn.
 | Ctrl+J | Show or hide Output |
 | Ctrl+Shift+E | Focus the side-panel tree, showing the panel if hidden. Pressed again: switch between Files and Instances. |
 | Ctrl+Shift+U | Focus Output, showing it if hidden |
-| Esc | From the tree, Output or a banner button: return focus to the editor. With nothing focused: focus the editor. egui's TextEdit drops focus on Esc, so a second Esc returns to it. |
+| Esc | From the tree, Output or a banner button: return focus to the editor. With nothing focused: focus the editor. The code view drops focus on Esc, as `TextEdit` did, so a second Esc returns to it. |
 | F8 / Shift+F8 | Jump to the next / previous Output row with a resolvable location. Works with Output hidden. |
 | Ctrl+= / Ctrl+- / Ctrl+0 | egui's built-in UI zoom |
 | Tree, focused | Up / Down move. Left collapses or goes to the parent. Right expands or goes to the first child. Enter opens the file or script. Space toggles a folder. Home / End jump to the first / last row. |
@@ -883,7 +888,7 @@ Global shortcuts are consumed before the panels are drawn.
 | Banner visible on the active buffer | Alt+R: `Reload and discard`. Alt+K: `Keep mine`. Tab moves into the buttons; Enter or Space activates only the focused button. |
 | Port-busy link chip, focused | Enter or Space retries the bind |
 | Unsaved-changes sheet | Enter: Save / Save all. Alt+N: Don't save. Esc: Cancel. Tab cycles the buttons. |
-| Editor | egui TextEdit keys: Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Shift to select. Tab indents (`lock_focus(true)`). |
+| Editor | Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Up / Down, PageUp / PageDown, Shift to select. Mouse: click, drag, double-click selects a word. Tab indents, Shift+Tab outdents (ADR 0006). |
 
 **Focus ring.** Every focusable custom widget shows a 1.5px mint ring at 70% alpha, offset 2px, when focused from the keyboard. No shortcut starts motion inside the code area.
 
@@ -904,10 +909,11 @@ Global shortcuts are consumed before the panels are drawn.
 - **Contrast.** Ratios were computed with the WCAG formula. They have not been checked on a real display at 100% or 125% scaling.
 - **egui API names.**
   - Verified against egui 0.36.2 (vendored in rustudio) and eframe 0.36.2: `App::ui`, `Panel::left/bottom(..).show(ui, ..)`, `CentralPanel::show(ui, ..)`, `TextEdit::frame(Frame::NONE)`, the layouter signature, `TextEditState::load/store`, `CCursorRange::one(CCursor::new(..))`, `consume_shortcut`, `ScrollArea::vertical_scroll_offset`.
-  - Still to check while coding: `Modal::area`, the `TextEditOutput` fields, and whether `consume_key` for Alt+R / Alt+K also stops a text event.
+  - Since ADR 0006, the `TextEdit` names above matter only for single-line fields. The code view uses `ScrollArea::show_viewport`, `Painter`, `Event` and `PlatformOutput.ime`.
+  - Still to check while coding: `Modal::area`, the focus-lock API for the code view, and whether `consume_key` for Alt+R / Alt+K also stops a text event.
 - **Estimates and hypotheses.**
   - Estimates, not measured: the Consolas advance width and the title-bar heights. The line and column counts depend on them.
-  - Hypothesis to benchmark: relaying out the whole galley on every keystroke may lag above about 20k lines.
+  - Hypothesis behind ADR 0006, to be measured by its benchmark gate: relaying out the whole galley on every keystroke may lag above about 20k lines.
 - **Dependencies on other decisions.**
   - The folder picker uses `rfd`, approved in the plan.
   - Location parsing and the mismatch rule follow the rustudio link protocol v1 (`docs/RUSTUDIO_LINK.md`): one-way, `hello` and `log` messages, with locations parsed from `Full.Name:line:` text.

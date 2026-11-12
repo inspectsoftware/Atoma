@@ -1,9 +1,22 @@
 //! Open buffers, the tab strip, the banner slot and the code view
 //! (docs/ATOMACODE_DESIGN.md §4.9, §4.10, §4.12, and the file states of §5).
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use egui::Ui;
+use egui::scroll_area::ScrollBarVisibility;
+use egui::{
+    Align, Color32, CursorIcon, Id, Key, Label, Layout, Modifiers, Rect, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
+};
+
+use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
+use crate::code_view::{self, CodeView};
+use crate::paint::{self, PillKind, PillSize};
+use crate::theme;
 
 /// How a buffer relates to its file on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,11 +30,19 @@ pub enum DiskState {
 /// One open file.
 pub struct Buffer {
     pub path: PathBuf,
-    pub text: String,
+    /// The text, selections and undo history (ADR 0006).
+    pub text: Document,
+    /// The code view's state for this buffer: lexing cache, scroll, jump band.
+    pub view: CodeView,
     pub dirty: bool,
     pub disk: DiskState,
     /// Set when the last save failed; shows the NOT SAVED banner.
     pub save_error: Option<String>,
+    /// Hash of the bytes last known to be on disk (read, saved, or seen changed). A watcher
+    /// event whose bytes hash the same is our own save or no change.
+    disk_hash: u64,
+    /// When the last save succeeded, for the tab's mint check (§6: 400 ms hold, 300 ms fade).
+    saved_at: Option<Instant>,
 }
 
 /// A status-bar message (§4.2): `error` selects the error colour and the 4 s duration.
@@ -31,6 +52,16 @@ pub struct Status {
     pub error: bool,
 }
 
+impl Status {
+    fn info(text: String) -> Self {
+        Status { text, error: false }
+    }
+
+    fn error(text: String) -> Self {
+        Status { text, error: true }
+    }
+}
+
 /// All open buffers and the active one. Files are UTF-8 text only. Line endings and the
 /// final newline are preserved exactly: saving an unedited buffer writes the bytes it read.
 /// Our own saves are recognised when the watcher reports them (the bytes on disk equal the
@@ -38,37 +69,86 @@ pub struct Status {
 pub struct Editors {
     pub bufs: Vec<Buffer>,
     pub active: Option<usize>,
+    /// A dirty tab the banner's `Close tab` asked to close; the next `tab_strip_ui` returns it
+    /// so the app shows the unsaved-changes sheet.
+    close_request: Option<usize>,
+    /// The active tab the strip last scrolled into view.
+    shown_active: Option<usize>,
+}
+
+/// The banner variant for the active buffer (§4.10).
+enum Banner {
+    SaveFailed(String),
+    Deleted,
+    Changed,
 }
 
 impl Editors {
     pub fn new() -> Self {
-        todo!()
+        Editors {
+            bufs: Vec::new(),
+            active: None,
+            close_request: None,
+            shown_active: None,
+        }
+    }
+
+    /// The tab index of `path`: an exact match, or the same file under another spelling.
+    fn find(&self, path: &Path) -> Option<usize> {
+        self.bufs.iter().position(|b| b.path == path).or_else(|| {
+            let want = std::fs::canonicalize(path).ok()?;
+            self.bufs
+                .iter()
+                .position(|b| std::fs::canonicalize(&b.path).ok().as_ref() == Some(&want))
+        })
     }
 
     /// Opens `path` (or activates its tab) and makes it active. Errors are the exact §5
     /// texts: `{name} is not UTF-8 text. AtomaCode opens text files only.` and
     /// `Couldn't open {name}: {os error}`.
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
-        let _ = path;
-        todo!()
+        if let Some(i) = self.find(path) {
+            self.active = Some(i);
+            return Ok(());
+        }
+        let name = file_name(path);
+        let bytes = std::fs::read(path).map_err(|e| format!("Couldn't open {name}: {e}"))?;
+        let disk_hash = hash(&bytes);
+        let text = String::from_utf8(bytes)
+            .map_err(|_| format!("{name} is not UTF-8 text. AtomaCode opens text files only."))?;
+        self.bufs.push(Buffer {
+            path: path.to_path_buf(),
+            text: Document::new(&text),
+            view: CodeView::new(Id::new(("code", path))),
+            dirty: false,
+            disk: DiskState::InSync,
+            save_error: None,
+            disk_hash,
+            saved_at: None,
+        });
+        self.active = Some(self.bufs.len() - 1);
+        Ok(())
     }
 
     pub fn active_path(&self) -> Option<&Path> {
-        todo!()
+        self.active.map(|i| self.bufs[i].path.as_path())
     }
 
     pub fn is_dirty(&self, path: &Path) -> bool {
-        let _ = path;
-        todo!()
+        self.bufs.iter().any(|b| b.dirty && b.path == path)
     }
 
     pub fn any_dirty(&self) -> bool {
-        todo!()
+        self.bufs.iter().any(|b| b.dirty)
     }
 
     /// File names of dirty buffers, in tab order.
     pub fn dirty_names(&self) -> Vec<String> {
-        todo!()
+        self.bufs
+            .iter()
+            .filter(|b| b.dirty)
+            .map(|b| file_name(&b.path))
+            .collect()
     }
 
     /// Ctrl+S. `None` when there is no active buffer or it is clean. On success the tab
@@ -76,39 +156,115 @@ impl Editors {
     /// `Saved {name}`. On failure the buffer stays dirty, `save_error` is set and the
     /// status is `Couldn't save {name}: {os error}`.
     pub fn save_active(&mut self) -> Option<Status> {
-        todo!()
+        let i = self.active?;
+        self.bufs[i].dirty.then(|| self.save(i))
+    }
+
+    fn save(&mut self, i: usize) -> Status {
+        let b = &mut self.bufs[i];
+        let name = file_name(&b.path);
+        let bytes = b.text.text().into_bytes();
+        // shortcut: writes in place, so a crash mid-write can truncate the file; switch to
+        // write-temp-then-rename once rustudio's file sync is checked against renames.
+        match std::fs::write(&b.path, &bytes) {
+            Ok(()) => {
+                b.dirty = false;
+                b.save_error = None;
+                b.disk = DiskState::InSync;
+                b.disk_hash = hash(&bytes);
+                b.saved_at = Some(Instant::now());
+                Status::info(format!("Saved {name}"))
+            }
+            Err(e) => {
+                b.save_error = Some(e.to_string());
+                Status::error(format!("Couldn't save {name}: {e}"))
+            }
+        }
     }
 
     /// Saves every dirty buffer. Returns `(name, os error)` for each failure.
     pub fn save_all(&mut self) -> Vec<(String, String)> {
-        todo!()
+        let mut failures = Vec::new();
+        for i in 0..self.bufs.len() {
+            if self.bufs[i].dirty && self.save(i).error {
+                let b = &self.bufs[i];
+                failures.push((file_name(&b.path), b.save_error.clone().unwrap_or_default()));
+            }
+        }
+        failures
     }
 
     /// Closes tab `idx` without asking.
     pub fn close(&mut self, idx: usize) {
-        let _ = idx;
-        todo!()
+        if idx >= self.bufs.len() {
+            return;
+        }
+        self.bufs.remove(idx);
+        self.close_request = None;
+        self.active = match self.active {
+            _ if self.bufs.is_empty() => None,
+            Some(a) if a > idx => Some(a - 1),
+            Some(a) if a == idx => Some(idx.min(self.bufs.len() - 1)),
+            other => other,
+        };
     }
 
     /// Ctrl+W / middle-click / ×: closes a clean tab and returns `None`; for a dirty tab
     /// returns `Some(idx)` so the app can show the unsaved-changes sheet.
     pub fn request_close(&mut self, idx: usize) -> Option<usize> {
-        let _ = idx;
-        todo!()
+        if self.bufs.get(idx)?.dirty {
+            return Some(idx);
+        }
+        self.close(idx);
+        None
     }
 
     /// Ctrl+Tab (+1) / Ctrl+Shift+Tab (-1), wrapping.
     pub fn cycle(&mut self, dir: i32) {
-        let _ = dir;
-        todo!()
+        let (Some(a), n) = (self.active, self.bufs.len() as i32) else {
+            return;
+        };
+        self.active = Some((a as i32 + dir).rem_euclid(n) as usize);
     }
 
     /// The watcher saw these paths change. Clean buffers reload silently (caret line kept,
     /// clamped) with status `Reloaded {name} from disk`; dirty ones get `DiskState::Changed`;
     /// missing files get `DiskState::Deleted`. Our own saves are ignored.
     pub fn on_disk_changed(&mut self, paths: &[PathBuf]) -> Vec<Status> {
-        let _ = paths;
-        todo!()
+        let mut out = Vec::new();
+        for b in &mut self.bufs {
+            if !paths.contains(&b.path) {
+                continue;
+            }
+            let bytes = match std::fs::read(&b.path) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    b.disk = DiskState::Deleted;
+                    continue;
+                }
+                // Briefly unreadable (another program is writing it): the next event retries.
+                Err(_) => continue,
+            };
+            let h = hash(&bytes);
+            if h == b.disk_hash {
+                if b.disk == DiskState::Deleted {
+                    b.disk = DiskState::InSync;
+                }
+                continue;
+            }
+            b.disk_hash = h;
+            match String::from_utf8(bytes) {
+                Ok(text) if !b.dirty => {
+                    replace_text(b, &text);
+                    out.push(Status::info(format!(
+                        "Reloaded {} from disk",
+                        file_name(&b.path)
+                    )));
+                }
+                _ => b.disk = DiskState::Changed,
+            }
+        }
+        out
     }
 
     /// Opens `path` if needed, activates it, moves the caret to `line:col` (1-based; col 1
@@ -116,36 +272,770 @@ impl Editors {
     /// next frame. The line gets the static jump band until the next edit in that buffer or
     /// the next jump. A line past the end jumps to the last line and returns the status
     /// `Line {n} is past the end of {name} ({m} lines). Jumped to the last line.`
-    pub fn jump_to(&mut self, path: &Path, line: usize, col: usize) -> Result<Option<Status>, String> {
-        let _ = (path, line, col);
-        todo!()
+    pub fn jump_to(
+        &mut self,
+        path: &Path,
+        line: usize,
+        col: usize,
+    ) -> Result<Option<Status>, String> {
+        self.open(path)?;
+        let Some(b) = self.active.and_then(|i| self.bufs.get_mut(i)) else {
+            return Ok(None);
+        };
+        let m = line_count(b.text.rope());
+        b.view.jump(&mut b.text, line.clamp(1, m), col.max(1));
+        Ok((line > m).then(|| {
+            Status::info(format!(
+                "Line {line} is past the end of {} ({m} lines). Jumped to the last line.",
+                file_name(&b.path)
+            ))
+        }))
     }
 
     /// Requests keyboard focus for the code view on the next frame (Esc from panels).
     pub fn focus_code(&mut self) {
-        todo!()
+        if let Some(b) = self.active.and_then(|i| self.bufs.get_mut(i)) {
+            b.view.request_focus();
+        }
     }
 
     /// The tab strip (§4.9), 34px, including the static warm arc on its bottom edge.
     /// Returns the index of a dirty tab the user asked to close (the app shows the sheet).
     pub fn tab_strip_ui(&mut self, ui: &mut Ui) -> Option<usize> {
-        let _ = ui;
-        todo!()
+        let mut close = self.close_request.take();
+        let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let painter = ui.painter_at(strip);
+        painter.rect_filled(strip, 0.0, theme::BG_PANEL);
+        let y = strip.bottom() - 0.5;
+        painter.line_segment(
+            [pos2(strip.left(), y), pos2(strip.right(), y)],
+            Stroke::new(1.0, theme::LINE_HAIRLINE),
+        );
+        paint::arc(
+            &painter,
+            strip.center().x,
+            y,
+            strip.width() - 48.0,
+            3.0,
+            1.0,
+            0.45,
+            false,
+            0.0,
+            0.0,
+        );
+
+        let names: Vec<String> = self.bufs.iter().map(|b| file_name(&b.path)).collect();
+        let editor_focused = self
+            .active
+            .is_some_and(|i| ui.memory(|m| m.has_focus(self.bufs[i].view.id())));
+        let row = Rect::from_min_max(
+            pos2(strip.left() + 6.0, strip.top() + 4.0),
+            pos2(strip.right() - 6.0, strip.top() + 30.0),
+        );
+        let mut activate = None;
+        let mut child = ui.new_child(UiBuilder::new().max_rect(row));
+        ScrollArea::horizontal()
+            .id_salt("tab_strip")
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+            .show(&mut child, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (i, b) in self.bufs.iter_mut().enumerate() {
+                        let duplicate = names.iter().filter(|n| **n == names[i]).count() > 1;
+                        let active = self.active == Some(i);
+                        match tab(
+                            ui,
+                            b,
+                            &names[i],
+                            duplicate,
+                            active,
+                            active && editor_focused,
+                        ) {
+                            TabAction::None => {}
+                            TabAction::Activate => activate = Some(i),
+                            TabAction::Close => close = Some(i),
+                        }
+                        if active && self.shown_active != Some(i) {
+                            ui.scroll_to_rect(ui.min_rect(), None);
+                        }
+                    }
+                });
+            });
+        self.shown_active = self.active;
+        if let Some(i) = activate {
+            self.active = Some(i);
+        }
+        close.and_then(|i| self.request_close(i))
     }
 
     /// The banner slot (§4.10) for the active buffer: 0px or 40px. Handles Reload and
     /// discard / Keep mine / Close tab / Retry and Alt+R / Alt+K. Returns a status message
     /// when an action produced one.
     pub fn banner_ui(&mut self, ui: &mut Ui) -> Option<Status> {
-        let _ = ui;
-        todo!()
+        let i = self.active?;
+        let fade_id = Id::new(("banner", &self.bufs[i].path));
+        let b = &self.bufs[i];
+        let banner = match (&b.save_error, &b.disk) {
+            (Some(e), _) => Banner::SaveFailed(e.clone()),
+            (None, DiskState::Deleted) => Banner::Deleted,
+            (None, DiskState::Changed) => Banner::Changed,
+            (None, DiskState::InSync) => {
+                // Dismissal is instant; the next banner fades in from zero.
+                ui.ctx().animate_bool_with_time(fade_id, false, 0.0);
+                return None;
+            }
+        };
+
+        // Keyboard: Alt+R / Alt+K (§7). Enter and Space act only on a focused button.
+        let (alt_r, alt_k) = ui.input_mut(|inp| {
+            (
+                inp.consume_key(Modifiers::ALT, Key::R),
+                inp.consume_key(Modifiers::ALT, Key::K),
+            )
+        });
+        match banner {
+            Banner::Changed if alt_r => return Some(self.reload(i)),
+            Banner::Changed | Banner::Deleted if alt_k => {
+                self.keep_mine(i);
+                return None;
+            }
+            _ => {}
+        }
+
+        let name = file_name(&b.path);
+        let (tag, tag_colour, message, secondary, failed) = match &banner {
+            Banner::SaveFailed(e) => (
+                "NOT SAVED",
+                theme::ERROR,
+                format!("Couldn't save {name}: {e}"),
+                Some("Your edits are still here."),
+                true,
+            ),
+            Banner::Deleted => (
+                "DELETED ON DISK",
+                theme::WARN,
+                format!("{name} was deleted on disk."),
+                None,
+                false,
+            ),
+            Banner::Changed => (
+                "CHANGED ON DISK",
+                theme::WARN,
+                format!("{name} changed on disk."),
+                Some("You have unsaved edits."),
+                false,
+            ),
+        };
+
+        let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+        let card = Rect::from_min_max(
+            pos2(slot.left() + 6.0, slot.top() + 6.0),
+            pos2(slot.right() - 6.0, slot.bottom()),
+        );
+        let painter = ui.painter_at(slot);
+        let (fill, border) = if failed {
+            (theme::ERROR_WASH, theme::WINE)
+        } else {
+            (theme::BG_SURFACE, theme::LINE_STRONG)
+        };
+        painter.rect_filled(card, 10.0, fill);
+        painter.rect_stroke(card, 10.0, Stroke::new(1.0, border), StrokeKind::Inside);
+        painter.line_segment(
+            [
+                pos2(card.left() + 10.0, card.top() + 0.5),
+                pos2(card.right() - 10.0, card.top() + 0.5),
+            ],
+            Stroke::new(1.0, Color32::from_white_alpha(10)), // rim light, 4%
+        );
+
+        let opacity = ui.ctx().animate_bool_with_time_and_easing(
+            fade_id,
+            true,
+            0.15,
+            egui::emath::easing::cubic_out,
+        );
+        let content = Rect::from_min_max(
+            pos2(card.left() + 12.0, card.top()),
+            pos2(card.right() - 6.0, card.bottom()),
+        );
+        let mut action = None;
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(content)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        child.multiply_opacity(opacity);
+        child.spacing_mut().item_spacing.x = 6.0;
+        match banner {
+            Banner::SaveFailed(_) => {
+                if dismiss_button(&mut child).clicked() {
+                    action = Some(BannerAction::Dismiss);
+                }
+                if paint::pill(&mut child, "Retry", PillKind::Primary, PillSize::Inline).clicked() {
+                    action = Some(BannerAction::Retry);
+                }
+            }
+            Banner::Deleted => {
+                if paint::pill(&mut child, "Keep mine", PillKind::Primary, PillSize::Inline)
+                    .clicked()
+                {
+                    action = Some(BannerAction::KeepMine);
+                }
+                if paint::pill(
+                    &mut child,
+                    "Close tab",
+                    PillKind::Outlined,
+                    PillSize::Inline,
+                )
+                .clicked()
+                {
+                    action = Some(BannerAction::CloseTab);
+                }
+            }
+            Banner::Changed => {
+                if paint::pill(&mut child, "Keep mine", PillKind::Primary, PillSize::Inline)
+                    .clicked()
+                {
+                    action = Some(BannerAction::KeepMine);
+                }
+                if paint::pill(
+                    &mut child,
+                    "Reload and discard",
+                    PillKind::Danger,
+                    PillSize::Inline,
+                )
+                .clicked()
+                {
+                    action = Some(BannerAction::Reload);
+                }
+            }
+        }
+        child.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            paint::micro_label(ui, tag, tag_colour);
+            ui.add_space(10.0);
+            let body = theme::ui_font(theme::BODY);
+            ui.add(
+                Label::new(
+                    RichText::new(message)
+                        .font(body.clone())
+                        .color(theme::TEXT_PRIMARY),
+                )
+                .truncate(),
+            );
+            if let Some(s) = secondary {
+                ui.add_space(8.0);
+                ui.add(
+                    Label::new(RichText::new(s).font(body).color(theme::TEXT_SECONDARY)).truncate(),
+                );
+            }
+        });
+        if opacity < 1.0 {
+            ui.ctx().request_repaint();
+        }
+
+        match action? {
+            BannerAction::Retry => Some(self.save(i)),
+            BannerAction::Dismiss => {
+                self.bufs[i].save_error = None;
+                None
+            }
+            BannerAction::KeepMine => {
+                self.keep_mine(i);
+                None
+            }
+            BannerAction::Reload => Some(self.reload(i)),
+            BannerAction::CloseTab => {
+                if self.request_close(i).is_some() {
+                    self.close_request = Some(i);
+                }
+                None
+            }
+        }
     }
 
-    /// The code view (§4.12) for the active buffer: pinned gutter, Luau `TextEdit` with a
-    /// cached highlighted galley (keyed by buffer revision), current-line band, jump band,
-    /// and no motion. Returns the caret as 1-based `(line, column)`.
+    /// `Reload and discard`: replaces the buffer from disk, caret line kept and clamped.
+    fn reload(&mut self, i: usize) -> Status {
+        let b = &mut self.bufs[i];
+        let name = file_name(&b.path);
+        let bytes = match std::fs::read(&b.path) {
+            Ok(bytes) => bytes,
+            Err(e) => return Status::error(format!("Couldn't open {name}: {e}")),
+        };
+        let h = hash(&bytes);
+        match String::from_utf8(bytes) {
+            Ok(text) => {
+                b.disk_hash = h;
+                replace_text(b, &text);
+                Status::info(format!("Reloaded {name} from disk"))
+            }
+            Err(_) => Status::error(format!(
+                "{name} is not UTF-8 text. AtomaCode opens text files only."
+            )),
+        }
+    }
+
+    /// `Keep mine`: hides the banner and keeps the buffer dirty, so the next Ctrl+S
+    /// overwrites (or recreates) the file. The banner returns only on a newer disk change.
+    fn keep_mine(&mut self, i: usize) {
+        let b = &mut self.bufs[i];
+        b.disk = DiskState::InSync;
+        b.dirty = true;
+    }
+
+    /// The code view (§4.12, ADR 0006) for the active buffer: pinned gutter, Luau code
+    /// widget laying out only visible lines, current-line band, jump band, and no motion.
+    /// Any edit marks the buffer dirty. Returns the caret as 1-based `(line, column)`.
     pub fn code_ui(&mut self, ui: &mut Ui) -> Option<(usize, usize)> {
-        let _ = ui;
-        todo!()
+        let b = self.bufs.get_mut(self.active?)?;
+        let before = b.text.revision();
+        b.view.show(ui, &mut b.text);
+        if b.text.revision() != before {
+            b.dirty = true;
+        }
+        Some(code_view::caret(&b.text))
+    }
+}
+
+enum BannerAction {
+    Retry,
+    Dismiss,
+    KeepMine,
+    Reload,
+    CloseTab,
+}
+
+enum TabAction {
+    None,
+    Activate,
+    Close,
+}
+
+/// One tab pill (§4.9): label, optional parent-folder suffix, and the right slot.
+fn tab(
+    ui: &mut Ui,
+    b: &mut Buffer,
+    name: &str,
+    duplicate: bool,
+    active: bool,
+    editor_focused: bool,
+) -> TabAction {
+    let font = theme::ui_font(theme::BODY);
+    let suffix_font = theme::ui_font(theme::CAPTION);
+    let suffix = duplicate
+        .then(|| b.path.parent().and_then(|p| p.file_name()))
+        .flatten()
+        .map(|s| s.to_string_lossy().into_owned());
+    let measure = |ui: &Ui, s: &str, f: &egui::FontId| {
+        ui.painter()
+            .layout_no_wrap(s.to_owned(), f.clone(), Color32::PLACEHOLDER)
+            .size()
+            .x
+    };
+    let suffix_w = suffix
+        .as_deref()
+        .map_or(0.0, |s| 6.0 + measure(ui, s, &suffix_font));
+    // Long names are cut in the middle so the tab fits 220px.
+    let max_label = 220.0 - 32.0 - suffix_w;
+    let mut label = name.to_owned();
+    let chars: Vec<char> = name.chars().collect();
+    let mut keep = chars.len();
+    while keep > 2 && measure(ui, &label, &font) > max_label {
+        keep -= 1;
+        let head = keep.div_ceil(2);
+        let tail = keep / 2;
+        label = chars[..head].iter().collect::<String>()
+            + "…"
+            + &chars[chars.len() - tail..].iter().collect::<String>();
+    }
+    let width = (measure(ui, &label, &font) + suffix_w + 32.0).clamp(88.0, 220.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    let slot = Rect::from_center_size(
+        pos2(rect.right() - 6.0 - 8.0, rect.center().y),
+        vec2(16.0, 16.0),
+    );
+    let slot_resp = ui.interact(slot, resp.id.with("close"), Sense::click());
+    let hovered = resp.hovered() || slot_resp.hovered();
+
+    let p = ui.painter();
+    let r = 13.0;
+    if active {
+        p.rect_filled(rect, r, theme::BG_PILL);
+        let border = if editor_focused {
+            theme::MINT.gamma_multiply(0.45)
+        } else {
+            theme::LINE_STRONG
+        };
+        p.rect_stroke(rect, r, Stroke::new(1.0, border), StrokeKind::Inside);
+    } else if hovered {
+        p.rect_filled(rect, r, theme::BG_RAISED);
+    }
+    let text_colour = if active {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    let label_w = measure(ui, &label, &font);
+    p.text(
+        pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &label,
+        font,
+        text_colour,
+    );
+    if let Some(s) = &suffix {
+        p.text(
+            pos2(rect.left() + 10.0 + label_w + 6.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            s,
+            suffix_font,
+            theme::TEXT_MUTED,
+        );
+    }
+
+    // The right slot: the first matching rule wins (§4.9).
+    let saved = b.saved_at.map(|t| t.elapsed().as_secs_f32());
+    let mut shows_x = false;
+    if hovered {
+        shows_x = true;
+        let colour = if slot_resp.hovered() {
+            p.circle_filled(slot.center(), 8.0, theme::BG_PILL_HOVER);
+            theme::TEXT_PRIMARY
+        } else {
+            theme::TEXT_SECONDARY
+        };
+        paint::close_x(p, slot.center(), colour);
+    } else if b.disk != DiskState::InSync {
+        p.circle_stroke(slot.center(), 3.5, Stroke::new(1.4, theme::WARN));
+    } else if b.dirty {
+        p.circle_filled(slot.center(), 3.0, theme::TEXT_PRIMARY);
+    } else if let Some(e) = saved.filter(|e| *e < 0.7) {
+        let alpha = if e < 0.4 { 1.0 } else { 1.0 - (e - 0.4) / 0.3 };
+        paint::check(p, slot.center(), theme::MINT, alpha);
+        if e < 0.4 {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f32(0.4 - e));
+        } else {
+            ui.ctx().request_repaint();
+        }
+    } else if active {
+        shows_x = true;
+        paint::close_x(p, slot.center(), theme::TEXT_SECONDARY);
+    }
+    if saved.is_some_and(|e| e >= 0.7) {
+        b.saved_at = None;
+    }
+    if shows_x && slot_resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clone().on_hover_text(b.path.display().to_string());
+
+    if (shows_x && slot_resp.clicked()) || resp.middle_clicked() {
+        TabAction::Close
+    } else if resp.clicked() || slot_resp.clicked() {
+        TabAction::Activate
+    } else {
+        TabAction::None
+    }
+}
+
+/// The save-failed banner's 20px ghost × (§4.10).
+fn dismiss_button(ui: &mut Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.circle_filled(rect.center(), 10.0, theme::BG_RAISED);
+    }
+    let colour = if resp.hovered() {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_SECONDARY
+    };
+    paint::close_x(p, rect.center(), colour);
+    if resp.has_focus() {
+        paint::focus_ring(p, rect, 10.0);
+    }
+    resp
+}
+
+/// Replaces a buffer's whole text from disk as one undoable edit, keeps the caret line
+/// (clamped to the new length), and marks it clean and in sync.
+fn replace_text(b: &mut Buffer, text: &str) {
+    let line = b
+        .text
+        .rope()
+        .char_to_line(b.text.selections().primary().head);
+    let len = b.text.rope().len_chars();
+    if let Some(cs) = ChangeSet::replace(len, [(0..len, text)]) {
+        b.text.edit(cs, EditKind::Other, 0.0);
+    }
+    let rope = b.text.rope();
+    let at = rope.line_to_char(line.min(rope.len_lines() - 1));
+    b.text
+        .set_selections(Selections::single(Selection::caret(at)));
+    b.dirty = false;
+    b.disk = DiskState::InSync;
+}
+
+/// Lines as people count them: a final line break does not start another line.
+fn line_count(rope: &ropey::Rope) -> usize {
+    let n = rope.len_lines();
+    if n > 1 && rope.line(n - 1).len_chars() == 0 {
+        n - 1
+    } else {
+        n
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// A fresh directory under the system temp dir, removed when dropped.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let d = std::env::temp_dir().join(format!("atomacode-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(&d).unwrap();
+            TempDir(d)
+        }
+
+        fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+            let p = self.0.join(name);
+            fs::write(&p, bytes).unwrap();
+            p
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn type_into(e: &mut Editors, s: &str) {
+        let b = &mut e.bufs[e.active.unwrap()];
+        b.text.insert(s, 0.0);
+        b.dirty = true;
+    }
+
+    #[test]
+    fn open_errors_and_reuse() {
+        let d = TempDir::new("open");
+        let mut e = Editors::new();
+        let bin = d.file("img.png", &[0xff, 0xfe, 0x00, 0x80]);
+        assert_eq!(
+            e.open(&bin).unwrap_err(),
+            "img.png is not UTF-8 text. AtomaCode opens text files only."
+        );
+        let missing = d.0.join("gone.luau");
+        assert!(
+            e.open(&missing)
+                .unwrap_err()
+                .starts_with("Couldn't open gone.luau: ")
+        );
+        assert!(e.bufs.is_empty() && e.active.is_none());
+
+        let a = d.file("a.luau", b"print(1)\r\n");
+        let b = d.file("b.luau", b"x");
+        e.open(&a).unwrap();
+        e.open(&b).unwrap();
+        e.open(&a).unwrap();
+        assert_eq!(e.bufs.len(), 2, "an open file is not opened twice");
+        assert_eq!(e.active_path(), Some(a.as_path()));
+    }
+
+    #[test]
+    fn save_writes_exact_bytes_and_reports() {
+        let d = TempDir::new("save");
+        let p = d.file("m.luau", b"local a = 1\r\nreturn a");
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        assert_eq!(
+            e.save_active(),
+            None,
+            "Ctrl+S on a clean buffer does nothing"
+        );
+        type_into(&mut e, "--");
+        assert!(e.is_dirty(&p) && e.any_dirty());
+        assert_eq!(e.dirty_names(), ["m.luau"]);
+        let s = e.save_active().unwrap();
+        assert_eq!(s, Status::info("Saved m.luau".into()));
+        assert_eq!(fs::read(&p).unwrap(), b"--local a = 1\r\nreturn a");
+        assert!(!e.any_dirty());
+        // The watcher seeing our own save changes nothing.
+        assert!(e.on_disk_changed(std::slice::from_ref(&p)).is_empty());
+        assert_eq!(e.bufs[0].disk, DiskState::InSync);
+    }
+
+    #[test]
+    fn failed_save_keeps_edits_and_retries() {
+        let d = TempDir::new("fail");
+        let p = d.file("f.luau", b"x");
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        type_into(&mut e, "y");
+        // Make the path a directory so the write fails.
+        fs::remove_file(&p).unwrap();
+        fs::create_dir(&p).unwrap();
+        let s = e.save_active().unwrap();
+        assert!(
+            s.error && s.text.starts_with("Couldn't save f.luau: "),
+            "{s:?}"
+        );
+        assert!(e.bufs[0].dirty && e.bufs[0].save_error.is_some());
+        assert_eq!(e.save_all().len(), 1);
+        fs::remove_dir(&p).unwrap();
+        assert_eq!(e.save(0), Status::info("Saved f.luau".into()));
+        assert!(e.bufs[0].save_error.is_none());
+        assert_eq!(fs::read(&p).unwrap(), b"yx");
+    }
+
+    #[test]
+    fn disk_changes_reload_mark_or_delete() {
+        let d = TempDir::new("disk");
+        let p = d.file("s.luau", b"a\nb\nc\nd\n");
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(6))); // line 3
+        // Clean buffer: silent reload, caret line kept and clamped.
+        fs::write(&p, b"1\n2\n").unwrap();
+        let s = e.on_disk_changed(std::slice::from_ref(&p));
+        assert_eq!(s, [Status::info("Reloaded s.luau from disk".into())]);
+        assert_eq!(e.bufs[0].text.text(), "1\n2\n");
+        assert_eq!(code_view::caret(&e.bufs[0].text), (3, 1));
+        assert!(!e.bufs[0].dirty);
+        // Dirty buffer: Changed, and Keep mine holds until a newer change.
+        type_into(&mut e, "z");
+        fs::write(&p, b"other").unwrap();
+        assert!(e.on_disk_changed(std::slice::from_ref(&p)).is_empty());
+        assert_eq!(e.bufs[0].disk, DiskState::Changed);
+        e.keep_mine(0);
+        e.on_disk_changed(std::slice::from_ref(&p));
+        assert_eq!(
+            e.bufs[0].disk,
+            DiskState::InSync,
+            "same bytes: no new banner"
+        );
+        fs::write(&p, b"newer").unwrap();
+        e.on_disk_changed(std::slice::from_ref(&p));
+        assert_eq!(e.bufs[0].disk, DiskState::Changed);
+        assert_eq!(
+            e.reload(0),
+            Status::info("Reloaded s.luau from disk".into())
+        );
+        assert_eq!(e.bufs[0].text.text(), "newer");
+        assert!(!e.bufs[0].dirty);
+        // Deleted, then Keep mine: Ctrl+S recreates it.
+        fs::remove_file(&p).unwrap();
+        e.on_disk_changed(std::slice::from_ref(&p));
+        assert_eq!(e.bufs[0].disk, DiskState::Deleted);
+        e.keep_mine(0);
+        assert!(e.save_active().is_some_and(|s| !s.error));
+        assert_eq!(fs::read(&p).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn close_cycle_and_active() {
+        let d = TempDir::new("tabs");
+        let mut e = Editors::new();
+        let paths: Vec<PathBuf> = ["a", "b", "c"].iter().map(|n| d.file(n, b"")).collect();
+        for p in &paths {
+            e.open(p).unwrap();
+        }
+        assert_eq!(e.active, Some(2));
+        e.cycle(1);
+        assert_eq!(e.active, Some(0), "wraps forward");
+        e.cycle(-1);
+        assert_eq!(e.active, Some(2), "wraps back");
+        e.active = Some(1);
+        type_into(&mut e, "x");
+        assert_eq!(e.request_close(1), Some(1), "a dirty tab asks first");
+        assert_eq!(e.bufs.len(), 3);
+        assert_eq!(e.request_close(0), None);
+        assert_eq!((e.bufs.len(), e.active), (2, Some(0)), "active shifts down");
+        e.close(0);
+        assert_eq!(e.active, Some(0));
+        e.close(0);
+        assert_eq!(e.active, None);
+    }
+
+    #[test]
+    fn jump_opens_and_clamps() {
+        let d = TempDir::new("jump");
+        let p = d.file("j.luau", b"one\ntwo\nthree\n");
+        let mut e = Editors::new();
+        assert_eq!(e.jump_to(&p, 2, 1), Ok(None));
+        assert_eq!(code_view::caret(&e.bufs[0].text), (2, 1));
+        let s = e.jump_to(&p, 40, 1).unwrap().unwrap();
+        assert_eq!(
+            s.text,
+            "Line 40 is past the end of j.luau (3 lines). Jumped to the last line."
+        );
+        assert_eq!(code_view::caret(&e.bufs[0].text), (3, 1));
+        assert!(e.jump_to(&d.0.join("nope.luau"), 1, 1).is_err());
+    }
+
+    /// Runs the tab strip, banner and code view headless in every banner state.
+    #[test]
+    fn ui_renders_every_state() {
+        let d = TempDir::new("ui");
+        let mut e = Editors::new();
+        for name in ["init.luau", "init2.luau"] {
+            e.open(&d.file(name, b"local x = 1\n")).unwrap();
+        }
+        fs::create_dir(d.0.join("sub")).unwrap();
+        e.open(&d.file("sub/init.luau", b"return {}\n")).unwrap();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let frame = |e: &mut Editors, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 500.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                e.tab_strip_ui(ui);
+                e.banner_ui(ui);
+                e.code_ui(ui);
+            });
+            out.textures_delta.clear();
+        };
+        let alt_k = egui::Event::Key {
+            key: Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        };
+        frame(&mut e, vec![]);
+        e.bufs[2].disk = DiskState::Changed;
+        frame(&mut e, vec![]);
+        frame(&mut e, vec![alt_k]);
+        assert_eq!(e.bufs[2].disk, DiskState::InSync, "Alt+K keeps mine");
+        assert!(e.bufs[2].dirty);
+        e.bufs[2].disk = DiskState::Deleted;
+        frame(&mut e, vec![]);
+        e.bufs[2].save_error = Some("Access is denied.".into());
+        frame(&mut e, vec![]);
+        e.bufs[2].saved_at = Some(Instant::now());
+        frame(&mut e, vec![]);
     }
 }

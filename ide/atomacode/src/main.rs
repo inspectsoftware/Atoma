@@ -2,7 +2,15 @@
 //!
 //! `atomacode [FOLDER] [--port N] [--screenshot OUT.ppm]`
 
+// Release builds on Windows are GUI programs: started from the Start menu they open no
+// console window. Their output still reaches a parent that redirects it (the smoke test does).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
+#[cfg(test)]
+mod bench;
+mod buffer;
+mod code_view;
 mod editor;
 mod files;
 mod link;
@@ -38,10 +46,13 @@ impl Args {
             match a.as_str() {
                 "--port" => {
                     let v = it.next().ok_or("--port needs a number")?;
-                    out.port = v.parse().map_err(|_| format!("--port: not a port number: {v}"))?;
+                    out.port = v
+                        .parse()
+                        .map_err(|_| format!("--port: not a port number: {v}"))?;
                 }
                 "--screenshot" => {
-                    out.screenshot = Some(it.next().ok_or("--screenshot needs a file path")?.into());
+                    out.screenshot =
+                        Some(it.next().ok_or("--screenshot needs a file path")?.into());
                 }
                 "-h" | "--help" => return Err(String::new()),
                 s if s.starts_with("--") => return Err(format!("unknown option {s}")),

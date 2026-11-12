@@ -1,0 +1,114 @@
+# ADR 0006: The code view is a custom egui widget on a rope, not `TextEdit`
+
+- Status: **accepted**. The owner approved it as written on 2026-11-12, including the `ropey` dependency and the proposed benchmark pass condition.
+- Date: 2026-11-12
+- Decided by: project owner
+- Evidence:
+  - `docs/research/0005-ide-and-harness-needs.md`, Part A §4 (egui `TextEdit` read in source) and synthesis §3 (milestone M1).
+  - `docs/research/0006-code-view-benchmark.md`, the measured `TextEdit` baseline: a 173 ms median keystroke frame at 100k lines, and 1.7–1.9 ms at 1k lines.
+- Amends: ADR 0005 and `docs/ATOMACODE_DESIGN.md` §4.12, but only how the code view is built. The visual design is unchanged.
+
+## Context
+
+- **What is planned today.** ADR 0005 and design spec §4.12 build the code view on `egui::TextEdit` with a layouter. That code view does not exist yet: `Editors::code_ui` in `ide/atomacode/src/editor.rs` and both functions in `luau.rs` are `todo!()`. So the choice made now replaces a plan, not working code.
+- **What changed.** On 2026-11-12 the owner made AtomaCode the main priority, to become a full IDE and an agent harness. Every feature that comes after the code view needs to know exactly which text changed:
+  - LSP incremental sync;
+  - tree-sitter reparsing;
+  - the git gutter;
+  - agent edits applied to open buffers and reviewed hunk by hunk;
+  - multi-cursor editing.
+- **What `TextEdit` cannot do.** This was read in the egui source; research 0005 Part A §4 has the file references.
+  - Its `TextBuffer` trait requires one contiguous `&str`, so a rope cannot back it.
+  - It has one cursor range per widget. No multi-cursor exists.
+  - Its undo stores whole `(CCursorRange, String)` snapshots, grouped by a 1 s timer. It copies the whole text for undo on every frame the editor has focus.
+  - It lays out the whole buffer every frame. The paragraph cache is still O(N).
+  - It reports no edit ranges, only the mutated `String`.
+- **The spec already flagged the risk.** Design spec, verification notes: relaying out the whole galley on every keystroke "may lag above about 20k lines" (an untested hypothesis).
+
+## Decision
+
+1. **Buffer.** `Buffer.text` becomes a `ropey::Rope` (ropey 1.x, pinned to 1.6).
+   - Line endings and the final newline are kept exactly as read. The existing rule stands: saving an unedited buffer writes the bytes it read.
+   - ropey indexes by char, which matches egui's char-based cursors. It converts char, byte, line and UTF-16 positions in O(log n).
+2. **One edit primitive.** All text changes are a `ChangeSet`: a sequence of retain, delete and insert over chars, in the style of Helix's `Transaction`. One `apply` function mutates the rope and returns:
+   - the inverse change, for undo;
+   - the changed ranges, from which LSP (UTF-16) and tree-sitter (byte and point) events are derived later.
+
+   Every edit source goes through `apply`:
+   - typing, paste and cut;
+   - undo and redo;
+   - find/replace;
+   - reload from disk;
+   - later, LSP workspace edits and agent writes. An ACP `fs/write_text_file` call is diffed against the buffer into a `ChangeSet`.
+3. **Selections.** The model holds `Vec<Selection>` plus a primary index from the start. v1 may expose a single cursor in the UI. Adding multi-cursor later is then a UI change, not a model rewrite.
+4. **Undo.**
+   - v1 uses linear undo and redo stacks of (change, inverse, selections before and after).
+   - Grouping is explicit. Consecutive typed word characters merge. A group breaks on a newline, a caret jump, a paste, a command, or a pause longer than 1 s.
+   - An undo tree is a later, additive change.
+5. **Rendering.**
+   - The code view is a custom widget inside `ScrollArea::both().show_viewport`.
+   - Only visible lines are laid out. Each line gets its own `LayoutJob`, built from the rope slice and the cached token spans. The galley is cached per line by (line revision, `pixels_per_point`, font size).
+   - Caret, selections, bands and the pinned gutter are painted with `Painter`.
+   - Line height stays fixed and wrap stays off, so §4.12 rule 4 (one row per line) still holds. All §4.12 visuals, colours and metrics are unchanged.
+6. **Input.** The widget handles egui `Event`s directly: `Text`, `Key`, `Copy`, `Cut`, `Paste` and `Ime`. It sets `PlatformOutput.ime` itself.
+   - It supports at least the keys of design §7, row "Editor".
+   - It adds Up, Down, PageUp and PageDown, Shift+Tab to outdent, and mouse click, drag and double-click to select a word.
+   - Esc keeps the §7 behaviour: the first Esc leaves the editor, and with nothing focused, Esc returns to it.
+7. **Highlighting in v1.** v1 keeps the hand-written tokenizer in `luau.rs`.
+   - ~~It runs over the whole text once per buffer revision, not once per frame, and stores the token spans.~~ **Amended 2026-11-12 after measurement:** whole-text tokenizing costs 15–18 ms at 100k lines (research 0006), which alone breaks the gate. Instead, the lexer runs one line at a time and carries its state (open long bracket, open interpolation, pending `function`/`type`) to the next line. The code view caches lexed lines, drops the cache from the first changed line (`Document::take_changed_from`), and re-lexes lazily only up to the last visible line.
+   - tree-sitter is a separate, later decision. Its Luau grammar has not been compile-tested with tree-sitter 0.27 (research 0005 §5).
+8. **`TextEdit` stays** for single-line inputs: the command palette, search fields, rename and commit boxes.
+9. **Module layout.** Two modules in `ide/atomacode/src/`. No new crate or directory.
+   - `buffer.rs`: the rope, `ChangeSet`, selections and history. It has no egui dependency, so it can be unit-tested without a UI.
+   - `code_view.rs`: the egui widget.
+
+   `editor.rs` keeps its public `Editors` interface. `Buffer.text` changes type inside the binary crate.
+
+## Verification gate
+
+**Result (2026-11-12, research 0006):** items 1 and 3 hold. Item 2 holds on the median (0.16 ms at 100k lines) and the p95 (2.7 ms). The max misses at 100k lines: 36 ms, once, when the view first scrolls past 50k unlexed lines. That is listed in `docs/KNOWN_ISSUES.md`.
+
+The decision is confirmed only if all three hold:
+
+1. **Correctness tests in `buffer.rs`:**
+   - applying a change and then its inverse gives back the original text, as a property test over random edits;
+   - an unedited buffer saves byte-identical text, for LF, CRLF, mixed endings and no final newline;
+   - char↔UTF-16 conversion is right for surrogate pairs;
+   - selections map correctly through edits before, after and across them.
+2. **A reproducible benchmark with a recorded baseline** (AGENTS.md performance rule):
+   - Input: a generated Luau file at 1k, 20k and 100k lines.
+   - Measurement: CPU time per frame for one keystroke (edit, layout and tessellation), and per frame while scrolling.
+   - Baseline: a throwaway `TextEdit` + layouter harness built to the §4.12 plan. Record it before the widget is built.
+   - Pass condition (approved with this ADR; the numbers are an estimate, not derived from measurement) [H]: at 100k lines, under 8 ms per keystroke frame (one 120 Hz frame), and no slower than the baseline at 1k lines.
+3. **`cargo fmt`, `cargo clippy` and the build pass**, and the installers' smoke tests still pass.
+
+## Consequences
+
+- **AtomaCode owns text editing behaviour.** That covers caret movement, word boundaries, clipboard, IME and tab/column maths.
+- **Known limits in v1.** These go to `docs/KNOWN_ISSUES.md` when the code lands.
+  - The caret moves by char, not grapheme, as `TextEdit` also does. Moving by grapheme needs `unicode-segmentation` later.
+  - There is no bidi support.
+  - Screen readers lose the AccessKit text node that `TextEdit` provides. A custom AccessKit node for the code view is follow-up work. This is a real accessibility regression the owner must accept or schedule.
+- **v1 ships later than a `TextEdit` code view would** [H: research 0005 estimates 2–4k LOC for the widget baseline]. The code view is not built twice, and LSP and the harness can build on exact edit ranges from the start.
+- **Design spec edits** (applied on acceptance):
+  - §2 (layout table, code view row);
+  - §4.2 (Ln/Col comes from the model, not `cursor_range`);
+  - §4.12 egui notes 1, 3, 5 and 6;
+  - §7 (Editor and Esc rows);
+  - the verification notes.
+
+  The visual design does not change.
+- **New dependency:** `ropey` 1.6 (MIT OR Apache-2.0). Measurable reason: O(log n) line and position conversion and O(1) snapshot clones, which background LSP and agent work need. Helix uses it.
+- **ADR 0005's fallback still stands, narrowed.** ADR 0005 said that if egui's text editing is too slow, that gets measured before switching frameworks. This ADR stays on egui and replaces only the widget.
+
+## Alternatives considered
+
+- **Build v1 on `TextEdit` as planned and replace it later.** Fastest to v1. But the code view, gutter, bands and jump would be written twice. Until the replacement, LSP would have to send the whole document on every change, multi-cursor would be impossible, and agent edits could not be mapped to ranges. Rejected, because LSP and the harness come right after v1.
+- **`egui_code_editor`.** It wraps `TextEdit`, so it has the same limits, and its current release needs egui 0.37.
+- **Wrap or fork `TextEdit` to take a rope.** The `as_str` requirement and whole-galley layout run through the whole widget. Removing them amounts to the rewrite chosen here, plus a fork to maintain.
+- **Switch UI framework** (GPUI from Zed, floem from Lapce). It would redo all the approved chrome and reverse ADR 0005. Zed's editor crates are GPL-family [U], so their code could not be reused.
+- **`crop` or ropey 2.0 instead of ropey 1.x.** Both index by byte. crop's own benchmarks claim it is faster, and ropey 2.0 is still a beta. ropey 1.x indexes by char like egui, is stable, and is proven in Helix. The buffer is behind `buffer.rs`, so the rope can be swapped later.
+
+## Open questions
+
+- **egui 0.37 upgrade** (research 0005, decision 2). The widget uses only basic APIs: `ScrollArea::show_viewport`, `Painter`, `Event` and `PlatformOutput.ime`. Whether those are unchanged in 0.37 is not checked [U]. Decide on the upgrade before or right after this work, not during it.

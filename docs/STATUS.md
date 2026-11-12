@@ -1,6 +1,6 @@
 # Status
 
-**Phase 0: research and architecture.** No code yet.
+**Phase 0: research and architecture.** No compiler code yet. The AtomaCode skeleton exists (ADR 0005).
 
 ## Done
 
@@ -15,6 +15,9 @@
 - ADR 0004, syntax foundations (**accepted**): ownership sigils (`~` mutable, `^` move, plain read) and braces.
 - Syntax sketch (`docs/research/0004-syntax-sketch.md`): the test programs written in draft Atom syntax. The owner accepted all 8 surface proposals.
 - `docs/LANGUAGE_SPEC.md` 0.1 draft: lexical and syntactic grammar, semantics summary, and subset S0 for the Week 4 prototype. The owner accepted the 10 formalization decisions.
+- AtomaCode skeleton (ADR 0005, `ide/atomacode`): the design spec, the app shell and theme, and module interfaces. Most module bodies are still `todo!()`: the editor, Luau highlighting, the trees, Output and the link.
+- ADR 0006 (**accepted** 2026-11-12): the code view is a custom egui widget on a `ropey` rope, not `TextEdit`. Design spec §4.12 and §7 are updated to match.
+- Research 0005 (`docs/research/0005-ide-and-harness-needs.md`): what AtomaCode needs as a full IDE and as an agent harness like T3 Code. It includes a gap analysis, a proposed build order and the decisions that need the owner.
 
 ## Open decisions for Phase 0
 
@@ -29,4 +32,54 @@ Record each decision as an ADR in `docs/decisions/`.
 
 ## Next
 
-`ARCHITECTURE.md` for the Week 4 prototype (subset S0).
+**Priority (owner, 2026-11-12):** AtomaCode comes first, as a full IDE and as an agent harness. Language work resumes after the IDE.
+
+1. Milestone M1, the editor core (ADR 0006):
+   - ~~record the `TextEdit` baseline benchmark~~: done, research 0006. The 100k-line median keystroke frame is 173 ms, against an 8 ms target.
+   - the Luau tokenizer (`luau.rs`): done, with tests;
+   - ~~build `buffer.rs` with its correctness tests~~: done. It has the rope (`ropey` 1.6, line breaks LF/CRLF/CR only), `ChangeSet` with inverse, `map_pos` and `edits`, multi-selections, linear undo/redo with typing groups, and UTF-16 positions. 14 tests. It is not yet wired into `editor.rs`.
+   - ~~build `code_view.rs`~~: done. The custom egui widget handles:
+     - viewport-only layout, the pinned gutter, bands, the caret and IME placement;
+     - keyboard: typing, Enter (in the file's line ending), Backspace and Delete (CRLF as one char, Ctrl for words), arrows, Home/End, PageUp/PageDown, Ctrl+A/Z/Y, Tab to indent and Shift+Tab to outdent;
+     - the clipboard, with pasted line endings normalised;
+     - mouse: click, Shift+click, drag and double-click;
+     - jump with the static band.
+
+     Lexing is per line (ADR 0006, amended decision 7). It has 9 tests. `Editors::code_ui` and `focus_code` use it; the other `Editors` methods are still `todo!()`.
+   - ~~pass the benchmark gate~~: met on the median and the p95 (research 0006). The 100k-line median keystroke frame is 0.16 ms, against 180 ms for `TextEdit`. There is one 36 ms one-off at 100k lines, listed in `docs/KNOWN_ISSUES.md`.
+   - ~~implement the remaining `Editors` methods~~: done. `editor.rs` has no stubs left. It covers:
+     - open (with the §5 error texts), save and save-all with exact bytes, the saved check, and failed saves with Retry;
+     - close, close requests and tab cycling;
+     - disk changes: own saves ignored by hash, clean buffers reloaded silently, Changed and Deleted banners with Reload / Keep mine / Close tab and Alt+R / Alt+K;
+     - `jump_to` with the past-the-end status;
+     - the tab strip (§4.9) and the banner (§4.10).
+
+     The shared painters it needs are done: `pill`, `micro_job`/`micro_label`, `focus_ring`, `close_x`, `check` and `arc`. It has 7 tests.
+   - ~~implement the rest of the skeleton~~: done. There are no `todo!()` left in `ide/atomacode`.
+     - `link`: protocol v1, the loopback listener, connection replacement, the 64 KiB line cap, port-busy and retry.
+     - `rustudio`: project detection, the `rustudio.toml` sourcemap path, sourcemap parsing, dotted-name resolution, untrusted-path containment, the three location forms, and the Instances tab with its §5 states and legend.
+     - `files`: the `notify` watcher, the lazy Files tree, and the tree rows and §7 keys shared by both tabs.
+     - `output`: the §4.13–§4.16 panel, the 10,000-row cap, counts, F8, the new-lines chip and the empty states with the orb.
+     - `paint`: every shared painter.
+
+     67 tests pass.
+   - First visual check, 2026-11-12: the release build was run against a sample rustudio project, with a stand-in rustudio client speaking protocol v1, and checked from screenshots. It covered:
+     - the no-folder hero;
+     - the folder-open hero;
+     - the Files and Instances trees;
+     - the code view with tabs and a jump band;
+     - Output live with error and warning rows;
+     - the status chips, including the connect beam.
+
+     Two layout bugs were found and fixed: the side switch inset, and link styling on unresolvable Output rows.
+   - Not checked yet: interactive use by hand (typing, clicking, dragging, resizing), the unsaved-changes sheet, and DPI scaling other than 100%.
+- AtomaCode installers (2026-11-12):
+  - **Windows:** `installer/AtomaCode.iss` (Inno Setup, per user by default) and `scripts/build-installer.ps1`. The build uses the static C runtime, so no VC++ DLLs ship, and it is a GUI-subsystem release build.
+  - **macOS and Linux:** `scripts/build-installer.sh` builds an unsigned `AtomaCode.app` inside a `.dmg` on macOS, and a `.deb` with a desktop entry on Linux.
+  - **Smoke test:** `scripts/smoke-installed.ps1`. The installed binary loads and runs `--help`; the window is not opened, because CI has no reliable GPU.
+  - **CI:** `.github/workflows/installers.yml` runs the tests, builds, installs, smoke-tests and uninstalls on Windows, macOS and Ubuntu 22.04 for every push to main, every pull request and every `v*` tag, and attaches the installers to the release on tags.
+  - **Checked locally:** the Windows path end to end (build, silent install, smoke test, shortcut, uninstall).
+  - **Not run anywhere yet:** the macOS and Linux script and the workflow itself. They run once the repo is pushed to a GitHub remote you own; it has no remote yet.
+2. Owner decisions still open from research 0005, section 4: the egui 0.37 upgrade (before or right after M1), the async runtime, the agent model, and Claude subscription use.
+
+Paused: `ARCHITECTURE.md` for the Week 4 prototype (subset S0).

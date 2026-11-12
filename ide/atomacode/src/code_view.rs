@@ -1,0 +1,1152 @@
+//! The code view (ADR 0006, docs/ATOMACODE_DESIGN.md §4.12): a custom egui widget over a
+//! [`Document`].
+//!
+//! Only visible lines are lexed, laid out and painted. Lexing is cached per line and
+//! invalidated from the first changed line ([`Document::take_changed_from`]); galleys are
+//! cached by egui's galley cache, keyed by the line's layout job. Every key and mouse action
+//! becomes a [`Document`] edit or selection change.
+
+use std::borrow::Cow;
+use std::ops::Range;
+use std::sync::Arc;
+
+use egui::output::IMEOutput;
+use egui::text::{CCursor, LayoutJob};
+use egui::{
+    Align2, CursorIcon, Event, EventFilter, FontId, Galley, IMEPurpose, Id, ImeEvent, Key,
+    Modifiers, Pos2, Rect, Response, ScrollArea, Sense, Ui, Vec2, pos2, vec2,
+};
+use ropey::Rope;
+
+use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
+use crate::luau::{self, LexState, Tok};
+use crate::theme;
+
+const LINE_H: f32 = theme::CODE_LINE;
+/// Space above the first line, and between the gutter and the text (§3.4).
+const MARGIN: f32 = 8.0;
+/// The jump-marker lane at the gutter's left edge.
+const LANE: f32 = 4.0;
+
+/// One lexed line: where each token ends (starts follow from the previous end) and the
+/// lexer state the next line starts from.
+struct LexedLine {
+    spans: Vec<(u32, Tok)>,
+    end: LexState,
+}
+
+/// View state for one open document: lexing cache, scroll requests, focus and jump band.
+pub struct CodeView {
+    id: Id,
+    lines: Vec<LexedLine>,
+    /// `lines[..valid]` match the document; entries past it are stale and reused in place.
+    /// shortcut: an edit far above the viewport (an agent edit, replace-all) re-lexes every
+    /// line between it and the viewport in one frame, about 15 ms per 100k lines. Add
+    /// state-convergence (stop when a re-lexed line's end state matches the old one) if that
+    /// shows up in practice.
+    valid: usize,
+    /// Widest line laid out so far, in points. shortcut: never shrinks, so deleting a long
+    /// line leaves extra horizontal scroll room until the view is recreated.
+    max_width: f32,
+    /// The jump band: (zero-based line, document revision when jumped). Cleared by any edit.
+    jump: Option<(usize, u64)>,
+    /// Scroll offsets (x, y) to apply on the next frame.
+    scroll: (Option<f32>, Option<f32>),
+    want_focus: bool,
+    /// x of the primary caret kept across Up/Down/PageUp/PageDown.
+    preferred_x: Option<f32>,
+    /// The last viewport size, for PageUp/PageDown and centring jumps.
+    view_size: Vec2,
+    scratch: Vec<(Range<usize>, Tok)>,
+}
+
+/// The 1-based (line, column in chars) of the primary caret, for the status bar (§4.2).
+pub fn caret(doc: &Document) -> (usize, usize) {
+    let rope = doc.rope();
+    let head = doc.selections().primary().head;
+    let line = rope.char_to_line(head);
+    (line + 1, head - rope.line_to_char(line) + 1)
+}
+
+impl CodeView {
+    pub fn new(id: Id) -> Self {
+        CodeView {
+            id,
+            lines: Vec::new(),
+            valid: 0,
+            max_width: 0.0,
+            jump: None,
+            scroll: (None, None),
+            want_focus: false,
+            preferred_x: None,
+            view_size: vec2(800.0, 600.0),
+            scratch: Vec::new(),
+        }
+    }
+
+    /// The widget id: it has keyboard focus while the editor does.
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
+    /// Focus the code view on the next frame.
+    pub fn request_focus(&mut self) {
+        self.want_focus = true;
+    }
+
+    /// Puts the caret at 1-based `line:col` (clamped to the document), shows the static jump
+    /// band on that line until the next edit, focuses the view and centres the line with an
+    /// instant scroll on the next frame (§4.12 note 6). Returns the 1-based line used.
+    pub fn jump(&mut self, doc: &mut Document, line: usize, col: usize) -> usize {
+        let rope = doc.rope();
+        let l = line.clamp(1, rope.len_lines()) - 1;
+        let lr = line_range(rope, l);
+        let at = (lr.start + col.saturating_sub(1)).min(lr.end);
+        doc.set_selections(Selections::single(Selection::caret(at)));
+        self.jump = Some((l, doc.revision()));
+        self.want_focus = true;
+        self.preferred_x = None;
+        self.scroll.1 =
+            Some((l as f32 * LINE_H + MARGIN - (self.view_size.y - LINE_H) / 2.0).max(0.0));
+        l + 1
+    }
+
+    /// Scrolls to content offset `y` on the next frame.
+    #[cfg(test)]
+    pub fn scroll_to(&mut self, y: f32) {
+        self.scroll.1 = Some(y);
+    }
+
+    /// Shows the code view in the remaining space of `ui`.
+    pub fn show(&mut self, ui: &mut Ui, doc: &mut Document) -> Response {
+        self.sync(doc);
+        let font = theme::mono(theme::CODE_SIZE);
+        let advance = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+        let digits = (doc.rope().len_lines().ilog10() + 1).max(3) as f32;
+        let gutter_w = LANE + 8.0 + digits * advance + 8.0;
+        let mut area = ScrollArea::both().id_salt(self.id).auto_shrink([false; 2]);
+        if let Some(x) = self.scroll.0.take() {
+            area = area.horizontal_scroll_offset(x);
+        }
+        if let Some(y) = self.scroll.1.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        area.show_viewport(ui, |ui, viewport| {
+            let m = Metrics {
+                font,
+                advance,
+                gutter_w,
+                text_x: gutter_w + MARGIN,
+            };
+            self.contents(ui, doc, viewport, &m)
+        })
+        .inner
+    }
+
+    /// Forgets lexing from the first changed line on, and the jump band after an edit.
+    fn sync(&mut self, doc: &mut Document) {
+        if let Some(c) = doc.take_changed_from() {
+            let rope = doc.rope();
+            self.valid = self.valid.min(rope.char_to_line(c.min(rope.len_chars())));
+        }
+        if self.jump.is_some_and(|(_, rev)| rev != doc.revision()) {
+            self.jump = None;
+        }
+    }
+
+    /// Lexes lines up to and including `line`, from the last valid one.
+    fn lex_to(&mut self, rope: &Rope, line: usize) {
+        while self.valid <= line {
+            let l = self.valid;
+            let mut state = match l {
+                0 => LexState::default(),
+                _ => self.lines[l - 1].end.clone(),
+            };
+            self.scratch.clear();
+            luau::lex_line(&line_text(rope, l), &mut state, &mut self.scratch);
+            let spans = self.scratch.iter().map(|(r, t)| (r.end as u32, *t));
+            if let Some(entry) = self.lines.get_mut(l) {
+                entry.spans.clear();
+                entry.spans.extend(spans);
+                entry.end = state;
+            } else {
+                self.lines.push(LexedLine {
+                    spans: spans.collect(),
+                    end: state,
+                });
+            }
+            self.valid += 1;
+        }
+    }
+
+    /// The laid-out galley of one line (without its line break).
+    fn galley(&mut self, ui: &Ui, rope: &Rope, l: usize, font: &FontId) -> Arc<Galley> {
+        self.lex_to(rope, l);
+        let text = line_text(rope, l);
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        let mut start = 0;
+        for &(end, t) in &self.lines[l].spans {
+            let end = end as usize;
+            job.append(&text[start..end], 0.0, luau::text_format(t, font));
+            start = end;
+        }
+        if text.is_empty() {
+            job.append("", 0.0, luau::text_format(Tok::Plain, font));
+        }
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        self.max_width = self.max_width.max(g.size().x);
+        g
+    }
+
+    /// x (from the text origin) of column `col` of line `l`.
+    fn x_of(&mut self, ui: &Ui, rope: &Rope, l: usize, col: usize, font: &FontId) -> f32 {
+        let g = self.galley(ui, rope, l, font);
+        g.pos_from_cursor(CCursor::new(col)).min.x
+    }
+
+    /// The char index nearest to x (from the text origin) on line `l`.
+    fn char_at_x(&mut self, ui: &Ui, rope: &Rope, l: usize, x: f32, font: &FontId) -> usize {
+        let g = self.galley(ui, rope, l, font);
+        let lr = line_range(rope, l);
+        let col = g.cursor_from_pos(vec2(x, LINE_H / 2.0)).index.0;
+        (lr.start + col).min(lr.end)
+    }
+
+    /// The char index under a screen position, given the screen position of the text origin.
+    fn char_at(&mut self, ui: &Ui, rope: &Rope, p: Pos2, origin: Pos2, font: &FontId) -> usize {
+        let last = rope.len_lines() - 1;
+        let l = (((p.y - origin.y) / LINE_H).floor().max(0.0) as usize).min(last);
+        self.char_at_x(ui, rope, l, p.x - origin.x, font)
+    }
+
+    fn contents(
+        &mut self,
+        ui: &mut Ui,
+        doc: &mut Document,
+        viewport: Rect,
+        m: &Metrics,
+    ) -> Response {
+        self.view_size = viewport.size();
+        let n_lines = doc.rope().len_lines();
+        let size = vec2(
+            (m.text_x + self.max_width + m.advance + MARGIN).max(viewport.width()),
+            (n_lines as f32 * LINE_H + 2.0 * MARGIN).max(viewport.height()),
+        );
+        let (_, rect) = ui.allocate_space(size);
+        let response = ui.interact(rect, self.id, Sense::click_and_drag());
+        let origin = rect.min + vec2(m.text_x, MARGIN);
+        if self.want_focus {
+            response.request_focus();
+            self.want_focus = false;
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
+
+        let mut follow = self.mouse(ui, doc, &response, origin, &m.font);
+        let focused = response.has_focus();
+        if focused {
+            let filter = EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: false,
+            };
+            ui.memory_mut(|mem| mem.set_focus_lock_filter(self.id, filter));
+            follow |= self.keyboard(ui, doc, filter, &m.font);
+        }
+        self.sync(doc);
+        if follow {
+            self.follow_caret(ui, doc, viewport, m);
+        }
+        self.paint(ui, doc, rect, viewport, focused, m);
+        response
+    }
+
+    /// Click places the caret (Shift extends), drag extends, double-click selects a word.
+    /// Returns whether the selection changed.
+    fn mouse(
+        &mut self,
+        ui: &Ui,
+        doc: &mut Document,
+        r: &Response,
+        origin: Pos2,
+        font: &FontId,
+    ) -> bool {
+        let Some(p) = r.interact_pointer_pos() else {
+            return false;
+        };
+        let at = self.char_at(ui, doc.rope(), p, origin, font);
+        let sel = if r.double_clicked() {
+            let w = word_at(doc.rope(), at);
+            Selection {
+                anchor: w.start,
+                head: w.end,
+            }
+        } else if r.is_pointer_button_down_on() {
+            let pressed = ui.input(|i| i.pointer.primary_pressed());
+            let shift = ui.input(|i| i.modifiers.shift);
+            if pressed {
+                r.request_focus();
+            }
+            if pressed && !shift {
+                Selection::caret(at)
+            } else {
+                Selection {
+                    anchor: doc.selections().primary().anchor,
+                    head: at,
+                }
+            }
+        } else {
+            return false;
+        };
+        doc.set_selections(Selections::single(sel));
+        self.preferred_x = None;
+        true
+    }
+
+    /// Handles the focused view's events. Returns whether the caret moved or text changed.
+    fn keyboard(
+        &mut self,
+        ui: &Ui,
+        doc: &mut Document,
+        filter: EventFilter,
+        font: &FontId,
+    ) -> bool {
+        let events = ui.input(|i| i.filtered_events(&filter));
+        let now = ui.input(|i| i.time);
+        let mut acted = false;
+        for ev in events {
+            let vertical = matches!(
+                ev,
+                Event::Key {
+                    key: Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown,
+                    pressed: true,
+                    ..
+                }
+            );
+            let handled = match ev {
+                Event::Text(t) if !t.is_empty() && !t.chars().any(char::is_control) => {
+                    doc.insert(&t, now);
+                    true
+                }
+                Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() && t != "\n" && t != "\r" => {
+                    doc.insert(&t, now);
+                    true
+                }
+                Event::Paste(t) if !t.is_empty() => {
+                    let t = t.replace("\r\n", "\n");
+                    let t = if doc.newline() == "\r\n" {
+                        t.replace('\n', "\r\n")
+                    } else {
+                        t
+                    };
+                    doc.insert(&t, now);
+                    true
+                }
+                Event::Copy | Event::Cut => {
+                    let text = selected_text(doc);
+                    if !text.is_empty() {
+                        ui.ctx().copy_text(text);
+                    }
+                    if matches!(ev, Event::Cut) {
+                        delete_ranges(doc, now, |_, r| (!r.is_empty()).then_some(r));
+                    }
+                    true
+                }
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => self.key(ui, doc, key, modifiers, now, font),
+                _ => false,
+            };
+            if handled && !vertical {
+                self.preferred_x = None;
+            }
+            acted |= handled;
+        }
+        acted
+    }
+
+    /// One key press. Returns whether it did anything.
+    fn key(
+        &mut self,
+        ui: &Ui,
+        doc: &mut Document,
+        key: Key,
+        m: Modifiers,
+        now: f64,
+        font: &FontId,
+    ) -> bool {
+        let word = m.ctrl || m.alt;
+        let extend = m.shift;
+        match key {
+            Key::A if m.command => {
+                let len = doc.rope().len_chars();
+                doc.set_selections(Selections::single(Selection {
+                    anchor: 0,
+                    head: len,
+                }));
+            }
+            Key::Z if m.command && m.shift => {
+                doc.redo();
+            }
+            Key::Z if m.command => {
+                doc.undo();
+            }
+            Key::Y if m.command => {
+                doc.redo();
+            }
+            Key::Enter => {
+                doc.insert(doc.newline(), now);
+            }
+            Key::Tab => tab(doc, m.shift, now),
+            Key::Backspace => delete_ranges(doc, now, |rope, r| {
+                Some(if !r.is_empty() {
+                    r
+                } else if word {
+                    word_left(rope, r.start)..r.start
+                } else {
+                    prev_char(rope, r.start)..r.start
+                })
+            }),
+            Key::Delete => delete_ranges(doc, now, |rope, r| {
+                Some(if !r.is_empty() {
+                    r
+                } else if word {
+                    r.start..word_right(rope, r.start)
+                } else {
+                    r.start..next_char(rope, r.start)
+                })
+            }),
+            Key::ArrowLeft => move_heads(doc, extend, |rope, s| {
+                if !extend && !s.range().is_empty() {
+                    s.range().start
+                } else if word {
+                    word_left(rope, s.head)
+                } else {
+                    prev_char(rope, s.head)
+                }
+            }),
+            Key::ArrowRight => move_heads(doc, extend, |rope, s| {
+                if !extend && !s.range().is_empty() {
+                    s.range().end
+                } else if word {
+                    word_right(rope, s.head)
+                } else {
+                    next_char(rope, s.head)
+                }
+            }),
+            Key::Home if m.ctrl => move_heads(doc, extend, |_, _| 0),
+            Key::End if m.ctrl => move_heads(doc, extend, |rope, _| rope.len_chars()),
+            Key::Home => move_heads(doc, extend, |rope, s| {
+                line_range(rope, rope.char_to_line(s.head)).start
+            }),
+            Key::End => move_heads(doc, extend, |rope, s| {
+                line_range(rope, rope.char_to_line(s.head)).end
+            }),
+            Key::ArrowUp => self.vertical(ui, doc, -1, extend, font),
+            Key::ArrowDown => self.vertical(ui, doc, 1, extend, font),
+            Key::PageUp | Key::PageDown => {
+                let page = ((self.view_size.y / LINE_H) as isize - 1).max(1);
+                let dir = if key == Key::PageUp { -page } else { page };
+                self.vertical(ui, doc, dir, extend, font);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Moves every head `lines` lines up (negative) or down, keeping its x. The primary keeps
+    /// `preferred_x` across consecutive vertical moves. Past the first or last line the head
+    /// goes to the start or end of the document.
+    fn vertical(&mut self, ui: &Ui, doc: &mut Document, lines: isize, extend: bool, font: &FontId) {
+        let primary = doc.selections().primary_index();
+        let sels: Vec<Selection> = doc.selections().iter().copied().collect();
+        let rope = doc.rope().clone();
+        let last = rope.len_lines() as isize - 1;
+        let mut out = Vec::with_capacity(sels.len());
+        for (i, s) in sels.iter().enumerate() {
+            let l = rope.char_to_line(s.head);
+            let col = s.head - line_range(&rope, l).start;
+            let x = match (i == primary, self.preferred_x) {
+                (true, Some(x)) => x,
+                _ => self.x_of(ui, &rope, l, col, font),
+            };
+            if i == primary {
+                self.preferred_x = Some(x);
+            }
+            let target = l as isize + lines;
+            let head = if target < 0 {
+                0
+            } else if target > last {
+                rope.len_chars()
+            } else {
+                self.char_at_x(ui, &rope, target as usize, x, font)
+            };
+            out.push(if extend {
+                Selection {
+                    anchor: s.anchor,
+                    head,
+                }
+            } else {
+                Selection::caret(head)
+            });
+        }
+        doc.set_selections(Selections::new(out, primary));
+    }
+
+    /// Requests a scroll on the next frame if the primary caret is outside the viewport.
+    fn follow_caret(&mut self, ui: &Ui, doc: &Document, viewport: Rect, m: &Metrics) {
+        let rope = doc.rope();
+        let head = doc.selections().primary().head;
+        let l = rope.char_to_line(head);
+        let col = head.min(line_range(rope, l).end) - rope.line_to_char(l);
+        let x = m.text_x + self.x_of(ui, rope, l, col, &m.font);
+        let y = MARGIN + l as f32 * LINE_H;
+        if y < viewport.min.y {
+            self.scroll.1 = Some((y - MARGIN).max(0.0));
+        } else if y + LINE_H > viewport.max.y {
+            self.scroll.1 = Some(y + LINE_H + MARGIN - viewport.height());
+        }
+        if x < viewport.min.x + m.text_x {
+            self.scroll.0 = Some((x - m.text_x - 4.0 * m.advance).max(0.0));
+        } else if x + 2.0 > viewport.max.x {
+            self.scroll.0 = Some(x + 2.0 + 4.0 * m.advance - viewport.width());
+        }
+        if self.scroll != (None, None) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn paint(
+        &mut self,
+        ui: &Ui,
+        doc: &Document,
+        rect: Rect,
+        viewport: Rect,
+        focused: bool,
+        m: &Metrics,
+    ) {
+        let painter = ui.painter().clone();
+        let clip = ui.clip_rect();
+        let rope = doc.rope();
+        let n_lines = rope.len_lines();
+        let first = ((viewport.min.y - MARGIN) / LINE_H).floor().max(0.0) as usize;
+        let end = (((viewport.max.y - MARGIN) / LINE_H).ceil().max(0.0) as usize).min(n_lines);
+        let primary = doc.selections().primary();
+        let primary_line = rope.char_to_line(primary.head);
+        let jump_line = self.jump.map(|(l, _)| l);
+        let tx = rect.min.x + m.text_x;
+        let band = |y: f32, x: Range<f32>| Rect::from_x_y_ranges(x.start..=x.end, y..=y + LINE_H);
+        let mut caret_rect = None;
+
+        for l in first..end {
+            let y = rect.min.y + MARGIN + l as f32 * LINE_H;
+            if jump_line == Some(l) {
+                painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_JUMP);
+            } else if focused && l == primary_line {
+                painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_CURRENT);
+            }
+            let g = self.galley(ui, rope, l, &m.font);
+            let lr = line_range(rope, l);
+            let next_start = rope.line_to_char(l + 1);
+            let x_at = |c: usize| g.pos_from_cursor(CCursor::new(c - lr.start)).min.x;
+            for s in doc.selections().iter() {
+                let r = s.range();
+                if r.is_empty() || r.end <= lr.start || r.start >= next_start.max(lr.end + 1) {
+                    continue;
+                }
+                let x0 = x_at(r.start.clamp(lr.start, lr.end));
+                let x1 = if r.end > lr.end {
+                    g.size().x + m.advance * 0.5
+                } else {
+                    x_at(r.end)
+                };
+                painter.rect_filled(band(y, tx + x0..tx + x1), 0.0, theme::CODE_SELECTION);
+            }
+            painter.galley(pos2(tx, y), g.clone(), theme::SYN_DEFAULT);
+            if focused {
+                for s in doc.selections().iter() {
+                    if rope.char_to_line(s.head) != l {
+                        continue;
+                    }
+                    let x = tx + x_at(s.head.min(lr.end));
+                    let caret = Rect::from_min_size(pos2(x - 1.0, y), vec2(2.0, LINE_H));
+                    painter.rect_filled(caret, 0.0, theme::MINT);
+                    if *s == primary {
+                        caret_rect = Some(caret);
+                    }
+                }
+            }
+        }
+
+        // The gutter, pinned to the viewport's left edge; text scrolled sideways slides under it.
+        let gutter = Rect::from_x_y_ranges(clip.left()..=clip.left() + m.gutter_w, clip.y_range());
+        painter.rect_filled(gutter, 0.0, theme::BG_CODE);
+        for l in first..end {
+            let y = rect.min.y + MARGIN + l as f32 * LINE_H;
+            let colour = if jump_line == Some(l) {
+                painter.rect_filled(
+                    band(y, gutter.x_range().min..gutter.x_range().max),
+                    0.0,
+                    theme::CODE_JUMP,
+                );
+                painter.rect_filled(
+                    Rect::from_min_size(pos2(clip.left(), y), vec2(LANE - 1.0, LINE_H)),
+                    0.0,
+                    theme::ERROR,
+                );
+                theme::ERROR
+            } else if l == primary_line {
+                if focused {
+                    painter.rect_filled(
+                        band(y, gutter.x_range().min..gutter.x_range().max),
+                        0.0,
+                        theme::CODE_CURRENT,
+                    );
+                }
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_GUTTER
+            };
+            painter.text(
+                pos2(gutter.right() - 8.0, y + LINE_H / 2.0),
+                Align2::RIGHT_CENTER,
+                (l + 1).to_string(),
+                m.font.clone(),
+                colour,
+            );
+        }
+
+        if focused && let Some(cursor_rect) = caret_rect {
+            ui.output_mut(|o| {
+                o.ime = Some(IMEOutput {
+                    purpose: IMEPurpose::Normal,
+                    rect: clip,
+                    cursor_rect,
+                    should_interrupt_composition: false,
+                });
+            });
+        }
+    }
+}
+
+/// Per-frame layout numbers.
+struct Metrics {
+    font: FontId,
+    /// Width of one mono character.
+    advance: f32,
+    gutter_w: f32,
+    /// x of the text origin inside the content.
+    text_x: f32,
+}
+
+/// The chars of line `l` without its line break (LF, CRLF or CR).
+fn line_range(rope: &Rope, l: usize) -> Range<usize> {
+    let start = rope.line_to_char(l);
+    let line = rope.line(l);
+    let mut n = line.len_chars();
+    if n > 0 && line.char(n - 1) == '\n' {
+        n -= 1;
+    }
+    if n > 0 && line.char(n - 1) == '\r' {
+        n -= 1;
+    }
+    start..start + n
+}
+
+/// The text of line `l` without its line break, borrowed from the rope when the line sits in
+/// one chunk (most lines), copied otherwise.
+fn line_text(rope: &Rope, l: usize) -> Cow<'_, str> {
+    rope.slice(line_range(rope, l)).into()
+}
+
+/// The char before `p`, treating CRLF as one.
+fn prev_char(rope: &Rope, p: usize) -> usize {
+    if p >= 2 && rope.char(p - 1) == '\n' && rope.char(p - 2) == '\r' {
+        p - 2
+    } else {
+        p.saturating_sub(1)
+    }
+}
+
+/// The char after `p`, treating CRLF as one.
+fn next_char(rope: &Rope, p: usize) -> usize {
+    match rope.get_char(p) {
+        None => p,
+        Some('\r') if rope.get_char(p + 1) == Some('\n') => p + 2,
+        Some(_) => p + 1,
+    }
+}
+
+/// 0 whitespace, 1 punctuation, 2 word characters.
+fn class(c: char) -> u8 {
+    if c.is_alphanumeric() || c == '_' {
+        2
+    } else if c.is_whitespace() {
+        0
+    } else {
+        1
+    }
+}
+
+/// Start of the word before `p`: skips whitespace, then one run of the same class.
+fn word_left(rope: &Rope, p: usize) -> usize {
+    let mut i = p;
+    while i > 0 && class(rope.char(i - 1)) == 0 {
+        i -= 1;
+    }
+    if i > 0 {
+        let k = class(rope.char(i - 1));
+        while i > 0 && class(rope.char(i - 1)) == k {
+            i -= 1;
+        }
+    }
+    i
+}
+
+/// End of the word after `p`: skips whitespace, then one run of the same class.
+fn word_right(rope: &Rope, p: usize) -> usize {
+    let len = rope.len_chars();
+    let mut i = p;
+    while i < len && class(rope.char(i)) == 0 {
+        i += 1;
+    }
+    if i < len {
+        let k = class(rope.char(i));
+        while i < len && class(rope.char(i)) == k {
+            i += 1;
+        }
+    }
+    i
+}
+
+/// The run of same-class chars around `p` (the char after `p`, or before it at a line end).
+fn word_at(rope: &Rope, p: usize) -> Range<usize> {
+    let len = rope.len_chars();
+    let at = match rope.get_char(p) {
+        Some(c) if c != '\n' && c != '\r' => p,
+        _ if p > 0 => p - 1,
+        _ => return p..p,
+    };
+    let k = class(rope.char(at));
+    let (mut a, mut b) = (at, at + 1);
+    while a > 0 && class(rope.char(a - 1)) == k && !matches!(rope.char(a - 1), '\n' | '\r') {
+        a -= 1;
+    }
+    while b < len && class(rope.char(b)) == k && !matches!(rope.char(b), '\n' | '\r') {
+        b += 1;
+    }
+    a..b
+}
+
+/// Moves each selection's head to `f(rope, selection)`. Without `extend`, the selection
+/// collapses to a caret there.
+fn move_heads(doc: &mut Document, extend: bool, mut f: impl FnMut(&Rope, &Selection) -> usize) {
+    let rope = doc.rope();
+    let primary = doc.selections().primary_index();
+    let out = doc
+        .selections()
+        .iter()
+        .map(|s| {
+            let head = f(rope, s);
+            if extend {
+                Selection {
+                    anchor: s.anchor,
+                    head,
+                }
+            } else {
+                Selection::caret(head)
+            }
+        })
+        .collect();
+    doc.set_selections(Selections::new(out, primary));
+}
+
+/// Deletes, for each selection, the range `f` gives (overlaps merged).
+fn delete_ranges(
+    doc: &mut Document,
+    now: f64,
+    mut f: impl FnMut(&Rope, Range<usize>) -> Option<Range<usize>>,
+) {
+    let rope = doc.rope();
+    let mut ranges: Vec<Range<usize>> = doc
+        .selections()
+        .iter()
+        .filter_map(|s| f(rope, s.range()))
+        .filter(|r| !r.is_empty())
+        .collect();
+    ranges.sort_by_key(|r| r.start);
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+            _ => merged.push(r),
+        }
+    }
+    let len = rope.len_chars();
+    if let Some(cs) = ChangeSet::replace(len, merged.into_iter().map(|r| (r, ""))) {
+        doc.edit(cs, EditKind::Other, now);
+    }
+}
+
+/// Tab: inserts a tab at each caret, or indents every line a multi-line selection touches.
+/// Shift+Tab: outdents those lines by one tab or up to 4 spaces.
+fn tab(doc: &mut Document, outdent: bool, now: f64) {
+    let rope = doc.rope();
+    let multi_line = doc
+        .selections()
+        .iter()
+        .any(|s| rope.char_to_line(s.range().start) != rope.char_to_line(s.range().end));
+    if !outdent && !multi_line {
+        doc.insert("\t", now);
+        return;
+    }
+    let mut lines: Vec<usize> = Vec::new();
+    for s in doc.selections().iter() {
+        let r = s.range();
+        let first = rope.char_to_line(r.start);
+        let mut last = rope.char_to_line(r.end);
+        // A selection that ends at the start of a line does not touch that line.
+        if last > first && rope.line_to_char(last) == r.end {
+            last -= 1;
+        }
+        lines.extend(first..=last);
+    }
+    lines.dedup();
+    let edits: Vec<(Range<usize>, &str)> = lines
+        .into_iter()
+        .filter_map(|l| {
+            let start = rope.line_to_char(l);
+            if !outdent {
+                return Some((start..start, "\t"));
+            }
+            let line = rope.line(l);
+            let n = if line.get_char(0) == Some('\t') {
+                1
+            } else {
+                line.chars().take(4).take_while(|c| *c == ' ').count()
+            };
+            (n > 0).then_some((start..start + n, ""))
+        })
+        .collect();
+    if let Some(cs) = ChangeSet::replace(rope.len_chars(), edits) {
+        doc.edit(cs, EditKind::Other, now);
+    }
+}
+
+/// The text of the non-empty selections, joined by the document's line ending.
+fn selected_text(doc: &Document) -> String {
+    let rope = doc.rope();
+    let parts: Vec<String> = doc
+        .selections()
+        .iter()
+        .filter(|s| !s.range().is_empty())
+        .map(|s| rope.slice(s.range()).to_string())
+        .collect();
+    parts.join(doc.newline())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, PointerButton, RawInput};
+
+    struct Harness {
+        ctx: Context,
+        view: CodeView,
+        doc: Document,
+        t: f64,
+        copied: Vec<String>,
+    }
+
+    impl Harness {
+        fn new(text: &str) -> Self {
+            let ctx = Context::default();
+            theme::install(&ctx);
+            let mut h = Harness {
+                ctx,
+                view: CodeView::new(Id::new("code")),
+                doc: Document::new(text),
+                t: 0.0,
+                copied: Vec::new(),
+            };
+            h.view.request_focus();
+            h.frame(vec![]);
+            h.frame(vec![]);
+            h
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            self.t += 1.0 / 60.0;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+                time: Some(self.t),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let (view, doc) = (&mut self.view, &mut self.doc);
+            let mut out = self.ctx.run_ui(input, |ui| {
+                view.show(ui, doc);
+            });
+            out.textures_delta.clear(); // no renderer here
+            for cmd in out.platform_output.commands {
+                if let egui::OutputCommand::CopyText(s) = cmd {
+                    self.copied.push(s);
+                }
+            }
+        }
+
+        fn key(&mut self, key: Key, modifiers: Modifiers) {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]);
+        }
+
+        fn typed(&mut self, s: &str) {
+            self.frame(vec![Event::Text(s.into())]);
+        }
+
+        fn caret(&self) -> usize {
+            self.doc.selections().primary().head
+        }
+
+        fn set_caret(&mut self, at: usize) {
+            self.doc
+                .set_selections(Selections::single(Selection::caret(at)));
+        }
+
+        fn click(&mut self, p: Pos2, modifiers: Modifiers) {
+            let button = |pressed| Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            // Held modifiers reach egui's input state as `ModifiersChanged`.
+            self.frame(vec![
+                Event::ModifiersChanged(modifiers),
+                Event::PointerMoved(p),
+                button(true),
+            ]);
+            self.frame(vec![
+                button(false),
+                Event::ModifiersChanged(Modifiers::NONE),
+            ]);
+        }
+
+        fn focused(&self) -> bool {
+            self.ctx.memory(|m| m.has_focus(Id::new("code")))
+        }
+    }
+
+    const NONE: Modifiers = Modifiers::NONE;
+
+    #[test]
+    fn typing_editing_and_undo() {
+        let mut h = Harness::new("ab\r\ncd");
+        assert!(h.focused());
+        h.set_caret(2);
+        h.typed("x");
+        assert_eq!(h.doc.text(), "abx\r\ncd");
+        h.key(Key::Enter, NONE);
+        assert_eq!(h.doc.text(), "abx\r\n\r\ncd", "Enter uses the file's CRLF");
+        h.key(Key::Backspace, NONE);
+        assert_eq!(h.doc.text(), "abx\r\ncd", "Backspace removes CRLF as one");
+        h.key(Key::Delete, NONE);
+        assert_eq!(h.doc.text(), "abxcd", "Delete removes CRLF as one");
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.doc.text(), "abx\r\ncd");
+        h.key(Key::Y, Modifiers::COMMAND);
+        assert_eq!(h.doc.text(), "abxcd");
+        h.set_caret(5);
+        h.key(Key::Backspace, Modifiers::CTRL);
+        assert_eq!(h.doc.text(), "", "Ctrl+Backspace removes the word");
+    }
+
+    #[test]
+    fn caret_movement() {
+        let mut h = Harness::new("foo bar\nbazinga\nq");
+        h.set_caret(0);
+        h.key(Key::ArrowRight, Modifiers::CTRL);
+        assert_eq!(h.caret(), 3);
+        h.key(Key::ArrowRight, Modifiers::CTRL);
+        assert_eq!(h.caret(), 7);
+        h.key(Key::End, NONE);
+        assert_eq!(h.caret(), 7);
+        h.key(Key::ArrowDown, NONE);
+        assert_eq!(h.caret(), 15, "column 7 on the longer line");
+        h.key(Key::ArrowDown, NONE);
+        assert_eq!(h.caret(), 17, "clamped to the short last line");
+        h.key(Key::ArrowUp, NONE);
+        assert_eq!(h.caret(), 15, "the preferred column comes back");
+        h.key(Key::Home, NONE);
+        assert_eq!(h.caret(), 8);
+        h.key(Key::ArrowLeft, NONE);
+        assert_eq!(h.caret(), 7, "Left crosses the line break");
+        h.key(Key::ArrowLeft, Modifiers::SHIFT);
+        h.key(Key::ArrowLeft, Modifiers::SHIFT);
+        assert_eq!(
+            h.doc.selections().primary(),
+            Selection { anchor: 7, head: 5 }
+        );
+        h.key(Key::ArrowRight, NONE);
+        assert_eq!(
+            h.doc.selections().primary(),
+            Selection::caret(7),
+            "Right collapses to the end"
+        );
+        h.key(Key::End, Modifiers::CTRL);
+        assert_eq!(h.caret(), 17);
+        h.key(Key::Home, Modifiers::CTRL);
+        assert_eq!(h.caret(), 0);
+        h.key(Key::A, Modifiers::COMMAND);
+        assert_eq!(h.doc.selections().primary().range(), 0..17);
+    }
+
+    #[test]
+    fn tab_indents_and_outdents() {
+        let mut h = Harness::new("a\nb\nc");
+        h.set_caret(0);
+        h.key(Key::Tab, NONE);
+        assert_eq!(h.doc.text(), "\ta\nb\nc");
+        h.doc
+            .set_selections(Selections::single(Selection { anchor: 1, head: 4 }));
+        h.key(Key::Tab, NONE);
+        assert_eq!(
+            h.doc.text(),
+            "\t\ta\n\tb\nc",
+            "a selection over two lines indents both"
+        );
+        h.key(Key::Tab, Modifiers::SHIFT);
+        h.key(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(h.doc.text(), "a\nb\nc");
+        let mut h = Harness::new("      x");
+        h.key(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(h.doc.text(), "  x", "outdent removes up to 4 spaces");
+    }
+
+    #[test]
+    fn clipboard_and_ime() {
+        let mut h = Harness::new("one two");
+        h.doc
+            .set_selections(Selections::single(Selection { anchor: 0, head: 3 }));
+        h.frame(vec![Event::Copy]);
+        assert_eq!(h.copied, ["one"]);
+        h.frame(vec![Event::Cut]);
+        assert_eq!(h.doc.text(), " two");
+        h.frame(vec![Event::Paste("a\r\nb".into())]);
+        assert_eq!(h.doc.text(), "a\nb two", "pasted CRLF follows the LF file");
+        h.frame(vec![Event::Ime(ImeEvent::Commit("é".into()))]);
+        assert_eq!(h.doc.text(), "a\nbé two");
+    }
+
+    #[test]
+    fn mouse_places_extends_and_selects_words() {
+        let mut h = Harness::new("alpha beta\nsecond line\nthird");
+        h.ctx.memory_mut(|m| m.surrender_focus(Id::new("code")));
+        h.frame(vec![]);
+        assert!(!h.focused());
+        // Far right of line 1 (y = 8 + 20 + 10): the end of that line.
+        h.click(pos2(790.0, 38.0), NONE);
+        assert!(h.focused(), "a click focuses the view");
+        assert_eq!(h.caret(), 22);
+        // Shift+click on line 0, far right, extends from there.
+        h.click(pos2(790.0, 18.0), Modifiers::SHIFT);
+        assert_eq!(
+            h.doc.selections().primary(),
+            Selection {
+                anchor: 22,
+                head: 10
+            }
+        );
+        // Double-click on the first word of line 2, after a pause so egui does not count
+        // the earlier clicks into a triple-click.
+        h.t += 1.0;
+        let p = pos2(70.0, 58.0);
+        h.click(p, NONE);
+        h.click(p, NONE);
+        assert_eq!(h.doc.selections().primary().range(), 23..28);
+    }
+
+    #[test]
+    fn lays_out_only_visible_lines_and_relexes_from_the_edit() {
+        let text = crate::bench::luau_file(100_000);
+        let mut h = Harness::new(&text);
+        let visible = (400.0 / LINE_H) as usize + 2;
+        assert!(
+            h.view.valid <= visible,
+            "lexed {} lines at the top",
+            h.view.valid
+        );
+        h.view.jump(&mut h.doc, 60_000, 1);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        assert!(
+            h.view.valid > 60_000,
+            "scrolling lexes down to the viewport"
+        );
+        // Typing there keeps every earlier line and re-lexes only the visible ones after it.
+        h.typed("x");
+        let v = h.view.valid;
+        assert!((60_000..=60_000 + visible).contains(&v), "valid = {v}");
+        h.view.scroll_to(0.0);
+        h.frame(vec![]);
+        h.set_caret(0);
+        h.typed("y");
+        assert!(
+            h.view.valid <= visible + 1,
+            "an edit at the top drops later lines"
+        );
+    }
+
+    #[test]
+    fn jump_band_until_next_edit() {
+        let text = crate::bench::luau_file(1_000);
+        let mut h = Harness::new(&text);
+        let line = h.view.jump(&mut h.doc, 500, 3);
+        assert_eq!(line, 500);
+        assert_eq!(caret(&h.doc), (500, 3));
+        assert!(h.view.scroll.1.is_some());
+        h.frame(vec![]);
+        assert_eq!(h.view.jump.map(|j| j.0), Some(499));
+        h.typed("x");
+        assert_eq!(h.view.jump, None);
+        // 1,000 lines ending in a line break make 1,001 lines, the last one empty.
+        assert_eq!(
+            h.view.jump(&mut h.doc, 99_999, 1),
+            1_001,
+            "past the end: the last line"
+        );
+    }
+
+    #[test]
+    fn escape_leaves_the_editor() {
+        let mut h = Harness::new("x");
+        assert!(h.focused());
+        h.key(Key::Escape, NONE);
+        h.frame(vec![]);
+        assert!(!h.focused());
+    }
+
+    #[test]
+    fn word_helpers() {
+        let r = Rope::from_str("foo.bar  baz\nqux");
+        assert_eq!(word_left(&r, 7), 4);
+        assert_eq!(word_left(&r, 9), 4);
+        assert_eq!(word_right(&r, 3), 4);
+        assert_eq!(word_right(&r, 7), 12);
+        assert_eq!(word_at(&r, 5), 4..7);
+        assert_eq!(word_at(&r, 12), 9..12, "at a line end: the word before");
+        assert_eq!(word_at(&Rope::from_str(""), 0), 0..0);
+    }
+}
