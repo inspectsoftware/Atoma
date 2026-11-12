@@ -18,6 +18,14 @@ pub struct Session {
     pub side_tab: usize,
     pub show_side: bool,
     pub show_output: bool,
+    /// Files opened most recently, newest first (Go to file, §4.24).
+    #[serde(default)]
+    pub recent: Vec<PathBuf>,
+    /// The side panel's width and the bottom panel's height (ADR 0008).
+    #[serde(default)]
+    pub side_width: Option<f32>,
+    #[serde(default)]
+    pub bottom_height: Option<f32>,
 }
 
 /// One open tab.
@@ -146,6 +154,9 @@ mod tests {
             side_tab: 1,
             show_side: false,
             show_output: true,
+            recent: vec![a.join("init.luau")],
+            side_width: Some(300.0),
+            bottom_height: None,
         };
         assert_eq!(load(&state, &a), None);
         let mut w = Writer::start(state.clone());

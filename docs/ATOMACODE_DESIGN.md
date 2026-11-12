@@ -135,6 +135,58 @@ x=0                 x=248                                                       
 +---------------------------------------------------------------------------------------------------+  y=1016
 ```
 
+### Layout v2 (ADR 0008, accepted 2026-11-12; built in M2b)
+
+**Regions.** Panels are added in this order: status bar, side panel, agent panel, bottom panel, central panel.
+
+| Region | Placement | Size | Contents |
+|---|---|---|---|
+| Side panel | Left, full height above the status bar | As today: 248px, 180–420px, Ctrl+B | Header 36px: the icon switch (§4.5). Then the label row with the view's micro label, then the view. |
+| Agent panel | Right, full height above the status bar | 400px default, 320–720px, Ctrl+Alt+B. Hidden until M5. | Specified in M5. M2b reserves only the slot. |
+| Bottom panel | Bottom, editor column only (between the docks) | As Output today: 180px, 96px to 60% of the client height. Ctrl+J. | Header 28px with tabs (§4.13), then the selected tab's body. |
+| Central panel | The rest | — | Tab strip, banner slot, find bar, code view, as today |
+
+**Side views**, in switch order. Each appears when its milestone ships:
+
+| View | Glyph | Shortcut | Ships |
+|---|---|---|---|
+| Files | Folder outline (§4.3, 14px) | Ctrl+Shift+E | built |
+| Instances | Three stacked class glyph squares | Ctrl+Shift+E pressed again (as today) | built |
+| Search | A magnifier: a 1.5px ring of 9px plus a 4px handle | Ctrl+Shift+F | M2b |
+| Source control | A branch: two 3px dots joined by a 1.5px curve | Ctrl+Shift+G | M9 |
+
+**Bottom tabs**: Output (built), Problems (M6, Ctrl+Shift+M), Terminal (M8, Ctrl+`), Debug (M12, if built).
+
+**Session.** The session (§4.22) adds the bottom tab and the width or height of each of the three panels.
+
+**Wireframe: v2 with every dock open, 1920x1080 maximised.** Not to scale horizontally.
+
+```
+x=0                 x=248                                                  x=1520               x=1919
++--------------------+-------------------------------------------------------+---------------------+  y=0
+|( [F] [I] (S) )     | (Main.server.luau *) (init.luau  Shared)              | AGENT  (M5)         |  side switch 36 / tab strip 34
+| SEARCH             |___________________.--''''''--.________________________|                     |
+| [ hp            ]  |    1   local Players = game:GetService("Players")     |  transcript         |
+| [Aa][W][.*]   [>]  |    2   local Util = require(...)                      |                     |
+| 3 results, 2 files |   ..                                                  |                     |
+| v Main.server.luau 2|  12   local hp = character.Humanoid.Health           |                     |
+|    12 local hp = ch |                                                       |                     |
+|    13 if hp <= 0   |/-----------------------------------------------------\|                     |
+| v Util.luau      1 |  OUTPUT  problems  terminal     LIVE rbx-castle  0 . 1 |                     |  bottom tabs 28
+|    40 hp = math... |  12:04:35  o  attempt to index nil  ...Main:12        | [ composer        ] |
++--------------------+-------------------------------------------------------+---------------------+  y=993
+| (rbx-castle)  (o rustudio . rbx-castle)                                          Ln 12, Col 5     |  status bar 24
++---------------------------------------------------------------------------------------------------+
+```
+
+**Capacity with the agent panel open** (estimates, same metrics as above):
+
+| Client area | Code view width | Columns |
+|---|---|---|
+| 1920x1017, side + agent open | 1272px | about 158 |
+| 1366x705, side + agent open | 718px | about 86 |
+| 1366x705, agent open, side hidden | 966px | about 118 |
+
 ---
 
 ## 3. Design tokens
@@ -439,6 +491,13 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 - The leading edge is at `lerp(from, to, p)`. The trailing edge lags by `6 * sin(π p)` px, which gives a stretch of up to 6px.
 - One `ui.interact` per half. Left and Right switch when the track has focus.
 
+**M2b (ADR 0008): the icon switch.**
+- N equal segments, one per shipped side view (§2, Layout v2). Each holds a centred 14px painted glyph, with no text.
+- Glyph colour: text.primary when selected, text.secondary otherwise, text.primary on hover. The selected pill, track, stretch and focus ring are unchanged.
+- Tooltip on each segment: the view name and its shortcut, for example `Search (Ctrl+Shift+F)`.
+- The view's name shows in the label row under the switch, as a micro label: `FILES`, `INSTANCES`, `SEARCH`. In Files the folder name follows it, after ` · `; in Instances, the sourcemap's root name.
+- `paint::segmented` takes a slice of N segments instead of `[&str; 2]`. The stretch math is unchanged, with the step width being `track / N`.
+
 ### 4.6 Micro label
 
 **Visual.**
@@ -654,6 +713,13 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 | Port busy | `OFFLINE` (text.muted) | `port {port} busy` (error) |
 | Mismatch | The amber link chip from 4.4, in place of the tag and subtitle | — |
 
+**M2b (ADR 0008): bottom tabs.**
+- The container becomes the bottom panel. The header starts with one micro label per shipped tab, 16px apart, from x = 16: `OUTPUT`, then later `PROBLEMS`, `TERMINAL` and `DEBUG`.
+- The selected tab is text.primary with a 2px mint underline (12px wide, centred, at the header's bottom edge). The others are text.muted, and text.secondary on hover.
+- Each label is a click target 28px tall. Left and Right move between tabs while the header has focus.
+- After the tab labels and a 16px gap, the selected tab draws the rest of the header. For Output, that is the state tag, subtitle and counts below.
+- With only Output shipped (M2b), the header looks as it does today.
+
 **Counts.**
 - Format: `{w} warning(s) · {e} error(s)`, for example `0 warnings · 0 errors` or `1 warning · 3 errors`.
 - Each part is text.muted at zero, warn or error colour above zero.
@@ -822,6 +888,12 @@ Added 2026-11-12.
   - Replacing marks the buffer dirty.
 - **Closing:** Esc, or the × button, closes the bar, clears the outlines and returns focus to the code.
 
+**M2b: regular expressions.**
+- A third toggle, `.*`, after `W`. Alt+E toggles it while the bar has focus. (Not Alt+R: that is the banner's `Reload and discard`.)
+- The syntax is the `regex` crate's. A match never spans a line break.
+- An invalid pattern turns the count into `Invalid regex` in error colour, with no outlines. The parser's message is the count's tooltip.
+- In the replacement, `$1` and `${name}` insert capture groups; `$$` inserts `$`.
+
 ### 4.22 Settings, keymap, workspace trust and sessions
 
 Added 2026-11-12 (roadmap M3, ADR 0007). There is no settings UI: settings are TOML files opened in the editor.
@@ -847,6 +919,58 @@ Added 2026-11-12 (roadmap M3, ADR 0007). There is no settings UI: settings are T
 - With hot exit on, quitting never asks. A tab that had unsaved edits comes back dirty with exactly that text. If its file changed meanwhile it shows CHANGED ON DISK; if the file is gone, DELETED ON DISK.
 
 **Auto-save** (`editor.auto_save`): `after_delay` saves a dirty buffer once it has not been edited for `auto_save_delay_ms`. `focus_change` saves dirty buffers when the editor loses keyboard focus, the active tab changes, or the window loses focus. Neither saves a buffer with a disk conflict or a failed save. A failure shows the usual NOT SAVED banner and status.
+
+### 4.23 Search view (M2b)
+
+Project search in the side panel (§2, Layout v2). Ctrl+Shift+F shows the view and focuses the query. A single-line selection in the editor becomes the query.
+
+**Visual**, top to bottom, with 8px side padding:
+- **Query row:** a chevron toggle for the replace row (as in §4.21), then a single-line field with the hint `Search`, full width.
+- **Options row:** the `Aa`, `W` and `.*` toggles (§4.21 style), then on the right a 22px ghost `…` button that shows the glob rows.
+- **Replace row** (when open): a field with the hint `Replace`, then a ghost button `Replace all`.
+- **Glob rows** (when shown): `files to include` and `files to exclude` fields, comma-separated globs such as `src/**/*.luau`.
+- **Summary row**, 12px text.muted:
+  - while searching: `Searching… {n} results` (the 14px loading orb is not drawn yet, KNOWN_ISSUES);
+  - done: `{n} results in {f} files`;
+  - nothing found: `No results`;
+  - over the cap: `Showing the first 10,000 results`.
+- **Results tree**, using the §4.7 tree rows:
+  - **File row:** chevron, file glyph, the file name in text.primary, then the folder path relative to the root in 11.5px text.muted. On the right, a count pill (11px, bg.raised, radius 8). Expanded by default.
+  - **Match row:** indented one level. The line number in 12px mono text.gutter, then the line text in 12px mono text.code. The match has a mint-wash fill (`#213229`, the selection colour) and text.primary. A long line is cut to keep 12 characters before the match, with a leading `…`, so the match shows at the default panel width; without a cut, the indentation is trimmed.
+
+**Behaviour.**
+- **Searching:**
+  - The search runs as you type, 150 ms after the last keystroke, on a background thread. Results stream in, and a new query cancels the running one.
+  - It searches the open folder. It skips what `.gitignore`, `.ignore` and `.git/info/exclude` exclude, the `.git` folder itself, and binary files (a NUL byte in the first 8 KiB).
+  - A buffer with unsaved edits is searched from its text, not from disk.
+  - Results are sorted by path, and stop at 10,000.
+- **Opening:** a click or Enter on a match row opens the file, selects the match, scrolls it into view and focuses the editor. There is no band. Down from the query field moves into the results; Up and Down move between rows; Left, Right and Space collapse and expand files (§7 tree keys). Enter in the query searches at once.
+- **Replacing:**
+  - `Replace all` first shows the unsaved-changes sheet's frame with `Replace {n} matches in {f} files?` and `Cancel` / `Replace all`.
+  - Open buffers are edited as one undo step each and stay dirty.
+  - Files that are not open are written directly with the crash-safe save (§4.22). They have no undo, which the sheet says: `Files that aren't open are saved directly and can't be undone.`
+  - Afterwards the status reads `Replaced {n} matches in {f} files`.
+- **Refreshing:** results are not live. A watcher change to a file in the results adds a ghost `Search again` button to the summary row.
+
+**Performance targets** (roadmap M2b): the first result within 200 ms on a 10,000-file folder, and no frame over 16 ms while results stream.
+
+### 4.24 Go to file (M2b)
+
+Ctrl+P. It reuses the palette (§4.20): the same modal, sizes and keys.
+- Hint: `Go to file`.
+- **Each row:** the file glyph, the file name with its matched characters in semibold, then the folder path relative to the root in 12px text.muted.
+- **Matching:** the palette's fuzzy match against the path relative to the root. Matches in the file name rank above matches in the folders.
+- **With an empty query:** the files opened most recently in this folder, newest first (kept in the session), then nothing else.
+- **A `:line` suffix:** `init.luau:12` opens the file at line 12 as a jump (§5).
+- **The file list** comes from the same ignore-aware walk as Search, made when the folder opens and kept current from watcher events. While the walk runs, the first row reads `Indexing… {n} files` in text.muted (the orb is not drawn yet, KNOWN_ISSUES).
+- **Performance target** (roadmap M2b): under 8 ms per keystroke on 50,000 paths.
+
+### 4.25 Go to line (M2b)
+
+Ctrl+G, with a file active. The palette modal with one field and no rows.
+- Hint: `Line number, 1 to {m}`. `{line}:{col}` is also accepted.
+- Enter jumps as §5 does: a static band, and the past-the-end status if needed.
+- Esc closes. Text that is not a number shows the row `Type a line number between 1 and {m}` in text.muted.
 
 ---
 
@@ -949,6 +1073,10 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 |---|---|
 | Ctrl+Shift+P | Command palette (§4.20) |
 | Ctrl+, | Open settings (§4.22) |
+| Ctrl+P | **M2b.** Go to file (§4.24) |
+| Ctrl+G | **M2b.** Go to line (§4.25) |
+| Ctrl+Shift+F | **M2b.** Show the Search view and focus its query (§4.23) |
+| Ctrl+Alt+B | **M5.** Show or hide the agent panel (ADR 0008) |
 | Ctrl+F / Ctrl+H | Find / find and replace (§4.21) |
 | F3 / Shift+F3 | Next / previous find match |
 | Ctrl+O | Open folder |

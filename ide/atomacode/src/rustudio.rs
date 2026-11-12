@@ -391,7 +391,7 @@ impl InstanceTree {
             }
             Load::Loaded(sm) => sm,
         };
-        files::label_row(ui, &sm.name);
+        files::label_row(ui, &format!("Instances · {}", sm.name));
 
         let mut want_focus = std::mem::take(&mut self.want_focus);
         let flat = self.flatten();
@@ -441,6 +441,8 @@ impl InstanceTree {
                     openable: script && usable,
                     tooltip,
                     message: false,
+                    job: None,
+                    badge: None,
                 }
             })
             .collect();

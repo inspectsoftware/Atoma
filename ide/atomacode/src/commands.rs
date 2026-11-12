@@ -2,7 +2,7 @@
 //! the command palette (Ctrl+Shift+P, docs/ATOMACODE_DESIGN.md §4.20). One table feeds both,
 //! so a command added here is reachable from the keyboard and from the palette.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egui::{
     Align2, Color32, Event, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers, RichText, Sense,
@@ -10,6 +10,8 @@ use egui::{
 };
 use serde::Deserialize;
 
+use crate::index::FileIndex;
+use crate::paint::{self, FileGlyph};
 use crate::settings::{Problem, toml_problem};
 use crate::theme;
 
@@ -39,6 +41,9 @@ pub enum Command {
     OpenSettings,
     OpenWorkspaceSettings,
     OpenKeymap,
+    ShowSearch,
+    GoToFile,
+    GoToLine,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -197,6 +202,24 @@ pub const COMMANDS: &[Entry] = &[
         id: "open_keymap",
         title: "Open keyboard shortcuts",
         keys: &[],
+    },
+    Entry {
+        command: Command::ShowSearch,
+        id: "show_search",
+        title: "Search in folder",
+        keys: &[key(CMD_SHIFT, Key::F)],
+    },
+    Entry {
+        command: Command::GoToFile,
+        id: "go_to_file",
+        title: "Go to file",
+        keys: &[key(CMD, Key::P)],
+    },
+    Entry {
+        command: Command::GoToLine,
+        id: "go_to_line",
+        title: "Go to line",
+        keys: &[key(CMD, Key::G)],
     },
 ];
 
@@ -486,13 +509,33 @@ pub fn format_keys(ctx: &egui::Context, keys: &[KeyboardShortcut]) -> String {
 /// better) and the char positions matched, or `None` when some query char is missing.
 /// Consecutive chars and word starts score higher; skipped chars after the first match cost.
 pub fn fuzzy(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut positions: Vec<usize> = Vec::new();
+    let lower: Vec<char> = text.chars().map(fold).collect();
+    let mut positions = Vec::new();
+    fuzzy_chars(&fold_query(query), &lower, &mut positions).map(|s| (s, positions))
+}
+
+/// One char as fuzzy matching compares it: its first lowercase char.
+pub fn fold(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// A query as [`fuzzy_chars`] takes it: folded, without whitespace.
+pub fn fold_query(query: &str) -> Vec<char> {
+    query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(fold)
+        .collect()
+}
+
+/// [`fuzzy`] over chars already folded, writing the matched positions into `positions`
+/// (cleared first), so ranking many paths allocates nothing per path.
+pub fn fuzzy_chars(query: &[char], text: &[char], positions: &mut Vec<usize>) -> Option<i32> {
+    positions.clear();
     let mut score = 0;
     let mut at = 0;
-    for qc in query.chars().filter(|c| !c.is_whitespace()) {
-        let qc = qc.to_lowercase().next().unwrap_or(qc);
-        let found = (at..chars.len()).find(|&i| chars[i].to_lowercase().next() == Some(qc))?;
+    for &qc in query {
+        let found = at + text.get(at..)?.iter().position(|&c| c == qc)?;
         score += 1;
         if let Some(&prev) = positions.last() {
             if found == prev + 1 {
@@ -501,47 +544,198 @@ pub fn fuzzy(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
                 score -= (found - prev - 1).min(10) as i32;
             }
         }
-        if found == 0 || !chars[found - 1].is_alphanumeric() {
+        if found == 0 || !text[found - 1].is_alphanumeric() {
             score += 8;
         }
         positions.push(found);
         at = found + 1;
     }
-    Some((score, positions))
+    Some(score)
 }
 
-/// The palette's state: open or not, the typed query and the highlighted row.
+/// Which list the palette shows: commands (Ctrl+Shift+P, §4.20), files (Ctrl+P, §4.24) or a
+/// line number (Ctrl+G, §4.25).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Commands,
+    Files,
+    Line,
+}
+
+/// What the user picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Command(Command),
+    /// A file, and the line from a `:line` suffix.
+    File(PathBuf, Option<usize>),
+    /// A 1-based line and column.
+    Line(usize, usize),
+}
+
+/// What the palette lists from, besides the registry.
+pub struct Sources<'a> {
+    pub keymap: &'a Keymap,
+    pub index: Option<&'a FileIndex>,
+    /// Recently opened files, newest first.
+    pub recent: &'a [PathBuf],
+    pub root: Option<&'a Path>,
+    /// The active file's line count, for Go to line.
+    pub lines: Option<usize>,
+}
+
+/// One palette row. Rows without a pick are notes (`Indexing…`).
+#[derive(Clone)]
+struct Row {
+    glyph: Option<FileGlyph>,
+    title: String,
+    /// Char positions in `title` that matched the query.
+    bold: Vec<usize>,
+    /// Muted text after the title (a file's folder).
+    after: String,
+    /// Right-aligned muted text (a command's shortcut).
+    right: String,
+    pick: Option<Pick>,
+}
+
+const MAX_ROWS: usize = 12;
+
+/// `12` or `12:5` as (line, column); anything else is `None`.
+pub fn parse_line(s: &str) -> Option<(usize, usize)> {
+    let (l, c) = s.trim().split_once(':').unwrap_or((s.trim(), "1"));
+    Some((l.parse().ok()?, c.parse().ok()?))
+}
+
+/// What a palette row list was made for: (mode, query, file index generation).
+type RowsKey = (Mode, String, Option<u64>);
+
+/// The palette's state: open or not, its mode, the typed query and the highlighted row.
 #[derive(Default)]
 pub struct Palette {
     pub open: bool,
+    mode: Mode,
     query: String,
     selected: usize,
     focus: bool,
+    /// The rows for a key: a big folder is ranked once per keystroke, not once per frame.
+    cache: Option<(RowsKey, Vec<Row>)>,
 }
 
 impl Palette {
-    pub fn show(&mut self) {
+    pub fn show(&mut self, mode: Mode) {
         self.open = true;
+        self.mode = mode;
         self.query.clear();
         self.selected = 0;
         self.focus = true;
+        self.cache = None;
     }
 
-    /// The registry rows matching the query, best first (ties keep registry order).
-    fn rows(&self) -> Vec<(&'static Entry, Vec<usize>)> {
-        let mut rows: Vec<(i32, usize, &'static Entry, Vec<usize>)> = COMMANDS
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.command != Command::Palette)
-            .filter_map(|(i, e)| fuzzy(&self.query, e.title).map(|(s, p)| (s, i, e, p)))
-            .collect();
-        rows.sort_by_key(|(s, i, _, _)| (std::cmp::Reverse(*s), *i));
-        rows.into_iter().map(|(_, _, e, p)| (e, p)).collect()
+    fn file_row(path: &Path, root: Option<&Path>, bold: &[usize], line: Option<usize>) -> Row {
+        let rel = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+        let name = rel
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let dir = rel
+            .parent()
+            .map_or_else(String::new, |d| d.display().to_string());
+        Row {
+            glyph: Some(FileGlyph::for_path(path)),
+            title: name,
+            bold: bold.to_vec(),
+            after: dir,
+            right: String::new(),
+            pick: Some(Pick::File(path.to_path_buf(), line)),
+        }
     }
 
-    /// Draws the palette while open (§4.20), with each command's effective shortcut. Up/Down
-    /// move, Enter or a click runs, Esc or a click outside closes. Returns the command to run.
-    pub fn ui(&mut self, ctx: &egui::Context, keymap: &Keymap) -> Option<Command> {
+    fn rows(&mut self, ctx: &egui::Context, src: &Sources<'_>) -> Vec<Row> {
+        let generation = src.index.map(|i| i.generation);
+        let key = (self.mode, self.query.clone(), generation);
+        let building = src.index.and_then(FileIndex::building);
+        if building.is_none()
+            && let Some((k, rows)) = &self.cache
+            && *k == key
+        {
+            return rows.clone();
+        }
+        let rows = match self.mode {
+            Mode::Commands => {
+                let mut found: Vec<(i32, usize, &Entry, Vec<usize>)> = COMMANDS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.command != Command::Palette)
+                    .filter_map(|(i, e)| fuzzy(&self.query, e.title).map(|(s, p)| (s, i, e, p)))
+                    .collect();
+                found.sort_by_key(|(s, i, _, _)| (std::cmp::Reverse(*s), *i));
+                found
+                    .into_iter()
+                    .map(|(_, _, e, bold)| Row {
+                        glyph: None,
+                        title: e.title.to_owned(),
+                        bold,
+                        after: String::new(),
+                        right: src
+                            .keymap
+                            .keys_for(e.command)
+                            .map_or_else(String::new, |k| format_keys(ctx, k)),
+                        pick: Some(Pick::Command(e.command)),
+                    })
+                    .collect()
+            }
+            Mode::Files => {
+                let (q, line) = crate::index::line_suffix(&self.query);
+                let mut rows = Vec::new();
+                if let Some(n) = building {
+                    rows.push(Row {
+                        glyph: None,
+                        title: format!("Indexing… {n} files"),
+                        bold: Vec::new(),
+                        after: String::new(),
+                        right: String::new(),
+                        pick: None,
+                    });
+                }
+                if q.trim().is_empty() {
+                    rows.extend(
+                        src.recent
+                            .iter()
+                            .map(|p| Self::file_row(p, src.root, &[], line)),
+                    );
+                } else if let Some(index) = src.index {
+                    let entries = index.entries();
+                    rows.extend(crate::index::rank(entries, q, MAX_ROWS).into_iter().map(
+                        |(i, pos)| {
+                            let e = &entries[i];
+                            let bold: Vec<usize> = pos
+                                .into_iter()
+                                .filter_map(|p| p.checked_sub(e.name_at))
+                                .collect();
+                            Self::file_row(&e.path, src.root, &bold, line)
+                        },
+                    ));
+                }
+                rows
+            }
+            Mode::Line => match (parse_line(&self.query), src.lines) {
+                (None, Some(m)) if !self.query.trim().is_empty() => vec![Row {
+                    glyph: None,
+                    title: format!("Type a line number between 1 and {m}"),
+                    bold: Vec::new(),
+                    after: String::new(),
+                    right: String::new(),
+                    pick: None,
+                }],
+                _ => Vec::new(),
+            },
+        };
+        self.cache = Some((key, rows.clone()));
+        rows
+    }
+
+    /// Draws the palette while open, in its mode. Up/Down move, Enter or a click picks, Esc
+    /// or a click outside closes. Returns what was picked.
+    pub fn ui(&mut self, ctx: &egui::Context, src: &Sources<'_>) -> Option<Pick> {
         if !self.open {
             return None;
         }
@@ -553,8 +747,8 @@ impl Palette {
                 i.consume_key(Modifiers::NONE, Key::Escape),
             )
         });
-        let rows = self.rows();
-        let n = rows.len();
+        let rows = self.rows(ctx, src);
+        let n = rows.len().min(MAX_ROWS);
         if n > 0 {
             if down {
                 self.selected = (self.selected + 1) % n;
@@ -564,7 +758,25 @@ impl Palette {
             }
         }
         self.selected = self.selected.min(n.saturating_sub(1));
-        let mut run = (enter && n > 0).then(|| rows[self.selected].0.command);
+        let mut pick = match self.mode {
+            Mode::Line => enter
+                .then(|| parse_line(&self.query))
+                .flatten()
+                .map(|(l, c)| Pick::Line(l, c)),
+            _ if enter => rows.get(self.selected).and_then(|r| r.pick.clone()),
+            _ => None,
+        };
+        let hint = match (self.mode, src.lines) {
+            (Mode::Commands, _) => "Type a command".to_owned(),
+            (Mode::Files, _) => "Go to file".to_owned(),
+            (Mode::Line, Some(m)) => format!("Line number, 1 to {m}"),
+            (Mode::Line, None) => "Line number".to_owned(),
+        };
+        let empty = match self.mode {
+            Mode::Commands => "No matching commands",
+            Mode::Files if !self.query.trim().is_empty() => "No matching files",
+            _ => "",
+        };
 
         let id = Id::unique("command-palette");
         let frame = Frame::NONE
@@ -583,7 +795,7 @@ impl Palette {
                 let edit = ui.add(
                     TextEdit::singleline(&mut self.query)
                         .id(id.with("query"))
-                        .hint_text("Type a command")
+                        .hint_text(hint)
                         .font(theme::ui_font(theme::BODY))
                         .desired_width(f32::INFINITY),
                 );
@@ -593,35 +805,42 @@ impl Palette {
                 if edit.changed() {
                     self.selected = 0;
                 }
-                ui.add_space(6.0);
-                if rows.is_empty() {
+                if rows.is_empty() && !empty.is_empty() {
+                    ui.add_space(6.0);
                     ui.label(
-                        RichText::new("No matching commands")
+                        RichText::new(empty)
                             .font(theme::ui_font(theme::BODY))
                             .color(theme::TEXT_MUTED),
                     );
+                } else if !rows.is_empty() {
+                    ui.add_space(6.0);
                 }
-                for (i, (entry, matched)) in rows.iter().take(12).enumerate() {
+                for (i, row) in rows.iter().take(MAX_ROWS).enumerate() {
                     let (rect, resp) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
                     if resp.hovered() && ui.input(|inp| inp.pointer.delta() != egui::Vec2::ZERO) {
                         self.selected = i;
                     }
                     let p = ui.painter();
-                    if i == self.selected {
+                    if i == self.selected && row.pick.is_some() {
                         p.rect_filled(rect, 6.0, theme::BG_PILL);
                     }
+                    let mut x = rect.left() + 10.0;
+                    if let Some(g) = row.glyph {
+                        paint::file_glyph(p, pos2(x + 7.0, rect.center().y), g);
+                        x += 22.0;
+                    }
                     let mut job = egui::text::LayoutJob::default();
-                    for (k, c) in entry.title.chars().enumerate() {
-                        let colour = if matched.contains(&k) {
-                            theme::TEXT_PRIMARY
+                    let base = if row.pick.is_some() {
+                        theme::TEXT_SECONDARY
+                    } else {
+                        theme::TEXT_MUTED
+                    };
+                    for (k, c) in row.title.chars().enumerate() {
+                        let (font, colour) = if row.bold.contains(&k) {
+                            (theme::semibold(theme::BODY), theme::TEXT_PRIMARY)
                         } else {
-                            theme::TEXT_SECONDARY
-                        };
-                        let font = if matched.contains(&k) {
-                            theme::semibold(theme::BODY)
-                        } else {
-                            theme::ui_font(theme::BODY)
+                            (theme::ui_font(theme::BODY), base)
                         };
                         job.append(
                             &c.to_string(),
@@ -629,30 +848,45 @@ impl Palette {
                             egui::text::TextFormat::simple(font, colour),
                         );
                     }
+                    if !row.after.is_empty() {
+                        job.append(
+                            &row.after,
+                            8.0,
+                            egui::text::TextFormat::simple(
+                                theme::ui_font(theme::SMALL),
+                                theme::TEXT_MUTED,
+                            ),
+                        );
+                    }
+                    job.wrap =
+                        egui::text::TextWrapping::truncate_at_width(rect.right() - 120.0 - x);
                     let g = p.layout_job(job);
                     p.galley(
-                        pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
+                        pos2(x, rect.center().y - g.size().y / 2.0),
                         g,
                         theme::TEXT_PRIMARY,
                     );
-                    if let Some(k) = keymap.keys_for(entry.command) {
+                    if !row.right.is_empty() {
                         p.text(
                             pos2(rect.right() - 10.0, rect.center().y),
                             Align2::RIGHT_CENTER,
-                            format_keys(ui.ctx(), k),
+                            &row.right,
                             theme::ui_font(theme::SMALL),
                             theme::TEXT_MUTED,
                         );
                     }
-                    if resp.clicked() {
-                        run = Some(entry.command);
+                    if resp.clicked() && row.pick.is_some() {
+                        pick = row.pick.clone();
                     }
                 }
             });
-        if run.is_some() || esc || modal.should_close() {
+        if pick.is_some() || esc || modal.should_close() {
             self.open = false;
         }
-        run
+        if src.index.and_then(FileIndex::building).is_some() && self.mode == Mode::Files {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        pick
     }
 }
 
@@ -875,7 +1109,17 @@ when = \"editor\"
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let mut p = Palette::default();
-        p.show();
+        p.show(Mode::Commands);
+        let keymap = Keymap::default();
+        let root = Path::new("/p");
+        let recent = [root.join("src/init.luau")];
+        let src = Sources {
+            keymap: &keymap,
+            index: None,
+            recent: &recent,
+            root: Some(root),
+            lines: Some(40),
+        };
         let frame = |p: &mut Palette, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -886,7 +1130,7 @@ when = \"editor\"
                 ..Default::default()
             };
             let mut ran = None;
-            let mut out = ctx.run_ui(input, |ui| ran = p.ui(ui.ctx(), &Keymap::default()));
+            let mut out = ctx.run_ui(input, |ui| ran = p.ui(ui.ctx(), &src));
             out.textures_delta.clear();
             ran
         };
@@ -897,17 +1141,40 @@ when = \"editor\"
             repeat: false,
             modifiers: Modifiers::NONE,
         };
+        let text = |s: &str| egui::Event::Text(s.into());
         frame(&mut p, vec![]);
-        frame(&mut p, vec![egui::Event::Text("tog out".into())]);
-        assert_eq!(p.rows()[0].0.command, Command::ToggleOutput);
+        frame(&mut p, vec![text("tog out")]);
         assert_eq!(
             frame(&mut p, vec![key_ev(Key::Enter)]),
-            Some(Command::ToggleOutput)
+            Some(Pick::Command(Command::ToggleOutput))
         );
         assert!(!p.open);
-        p.show();
+        p.show(Mode::Commands);
         frame(&mut p, vec![]);
         frame(&mut p, vec![key_ev(Key::Escape)]);
         assert!(!p.open, "Esc closes");
+        // Go to file with an empty query lists recent files; `:line` carries through.
+        p.show(Mode::Files);
+        frame(&mut p, vec![text(":7")]);
+        assert_eq!(
+            frame(&mut p, vec![key_ev(Key::Enter)]),
+            Some(Pick::File(recent[0].clone(), Some(7)))
+        );
+        // Go to line.
+        p.show(Mode::Line);
+        frame(&mut p, vec![text("12:3")]);
+        assert_eq!(
+            frame(&mut p, vec![key_ev(Key::Enter)]),
+            Some(Pick::Line(12, 3))
+        );
+        p.show(Mode::Line);
+        frame(&mut p, vec![text("x")]);
+        assert_eq!(
+            frame(&mut p, vec![key_ev(Key::Enter)]),
+            None,
+            "not a number"
+        );
+        assert!(p.open);
+        assert_eq!(parse_line(" 5 "), Some((5, 1)));
     }
 }

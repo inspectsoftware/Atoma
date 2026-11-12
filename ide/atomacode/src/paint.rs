@@ -272,22 +272,76 @@ pub fn chip(
     resp
 }
 
-/// Segmented two-option switch (§4.5): track 26px radius 13 `BG_TRACK` with a 1px
-/// `LINE_HAIRLINE` inside; selected pill inset 2px, 22px, radius 11, `BG_PILL` with 1px
-/// `LINE_STRONG`; selected label semibold `TEXT_PRIMARY`, others `TEXT_SECONDARY`
-/// (`TEXT_PRIMARY` on hover). The pill slides over 160 ms cubic-out and its trailing edge
-/// lags by `6 * sin(pi * p)` px. Left/Right keys switch while focused. Fills the available
-/// width. Writes the new index into `selected` and returns the track response
-/// (`changed()` is set when it switched).
-pub fn segmented(ui: &mut Ui, id: Id, labels: [&str; 2], selected: &mut usize) -> Response {
+/// A side view's glyph in the icon switch (§4.5, ADR 0008), about 14px.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ViewGlyph {
+    Files,
+    Instances,
+    Search,
+}
+
+/// Paints `g` centred on `c`.
+pub fn view_glyph(p: &Painter, c: Pos2, g: ViewGlyph, colour: Color32) {
+    let stroke = Stroke::new(1.3, colour);
+    match g {
+        ViewGlyph::Files => {
+            let o = c - vec2(7.0, 5.5);
+            let pts = [
+                (0.0, 11.0),
+                (0.0, 0.6),
+                (4.9, 0.6),
+                (6.3, 2.5),
+                (14.0, 2.5),
+                (14.0, 11.0),
+            ]
+            .iter()
+            .map(|&(x, y)| o + vec2(x, y))
+            .collect();
+            p.add(Shape::closed_line(pts, stroke));
+        }
+        ViewGlyph::Instances => {
+            let square = |x: f32, y: f32| Rect::from_min_size(c + vec2(x, y), vec2(4.5, 4.5));
+            p.rect_filled(square(-6.5, -6.5), 1.2, colour);
+            p.rect_filled(square(1.0, -2.0), 1.2, colour);
+            p.rect_filled(square(1.0, 3.5), 1.2, colour);
+            let x = c.x - 4.25;
+            p.line_segment([pos2(x, c.y - 2.0), pos2(x, c.y + 5.75)], stroke);
+            p.line_segment([pos2(x, c.y + 0.25), c + vec2(1.0, 0.25)], stroke);
+            p.line_segment([pos2(x, c.y + 5.75), c + vec2(1.0, 5.75)], stroke);
+        }
+        ViewGlyph::Search => {
+            p.circle_stroke(c - vec2(1.5, 1.5), 4.5, Stroke::new(1.5, colour));
+            p.line_segment(
+                [c + vec2(1.8, 1.8), c + vec2(5.5, 5.5)],
+                Stroke::new(1.5, colour),
+            );
+        }
+    }
+}
+
+/// The segmented switch (§4.5): track 26px radius 13 `BG_TRACK` with a 1px `LINE_HAIRLINE`
+/// inside; selected pill inset 2px, 22px, radius 11, `BG_PILL` with 1px `LINE_STRONG`. One
+/// equal segment per entry, each a glyph (`TEXT_PRIMARY` when selected or hovered, else
+/// `TEXT_SECONDARY`) with its text as the tooltip. The pill slides over 160 ms cubic-out and
+/// its trailing edge lags by `6 * sin(pi * p)` px. Left/Right keys switch while focused.
+/// Fills the available width. Writes the new index into `selected` and returns the track
+/// response (`changed()` is set when it switched).
+pub fn segmented(
+    ui: &mut Ui,
+    id: Id,
+    segments: &[(ViewGlyph, &str)],
+    selected: &mut usize,
+) -> Response {
+    let n = segments.len().max(1);
     let width = (ui.max_rect().right() - ui.cursor().min.x).max(0.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let mut resp = ui.interact(rect, id, Sense::click());
     let before = *selected;
+    let index_at = |x: f32| (((x - rect.left()) / rect.width() * n as f32) as usize).min(n - 1);
     if resp.clicked()
         && let Some(pos) = resp.interact_pointer_pos()
     {
-        *selected = usize::from(pos.x >= rect.center().x);
+        *selected = index_at(pos.x);
     }
     if resp.has_focus() {
         let filter = egui::EventFilter {
@@ -302,20 +356,34 @@ pub fn segmented(ui: &mut Ui, id: Id, labels: [&str; 2], selected: &mut usize) -
             )
         });
         if l {
-            *selected = 0;
+            *selected = selected.saturating_sub(1);
         } else if r {
-            *selected = 1;
+            *selected = (*selected + 1).min(n - 1);
         }
     }
+    *selected = (*selected).min(n - 1);
     if *selected != before {
         resp.mark_changed();
     }
-    let t = ui.ctx().animate_bool_with_time_and_easing(
-        id,
-        *selected == 1,
-        0.16,
-        egui::emath::easing::cubic_out,
-    );
+    // Linear position from egui, eased here: (from, to) is recorded when the target changes.
+    let target = *selected as f32;
+    let ctx = ui.ctx().clone();
+    let x = ctx.animate_value_with_time(id, target, 0.16);
+    let span_id = id.with("span");
+    let (mut from, to) = ctx
+        .data(|d| d.get_temp::<(f32, f32)>(span_id))
+        .unwrap_or((target, target));
+    if to != target {
+        from = x;
+        ctx.data_mut(|d| d.insert_temp(span_id, (x, target)));
+    }
+    let lin = if (target - from).abs() < 1e-3 {
+        1.0
+    } else {
+        ((x - from) / (target - from)).clamp(0.0, 1.0)
+    };
+    let t = egui::emath::easing::cubic_out(lin);
+    let pos = from + t * (target - from);
     let p = ui.painter();
     p.rect_filled(rect, 13.0, theme::BG_TRACK);
     p.rect_stroke(
@@ -324,7 +392,14 @@ pub fn segmented(ui: &mut Ui, id: Id, labels: [&str; 2], selected: &mut usize) -
         Stroke::new(1.0, theme::LINE_HAIRLINE),
         StrokeKind::Inside,
     );
-    let (x0, x1) = segment_pill_edges(rect.left() + 2.0, rect.right() - 2.0, t, *selected == 1);
+    let (x0, x1) = segment_pill_edges(
+        rect.left() + 2.0,
+        rect.right() - 2.0,
+        n,
+        pos,
+        t,
+        target > from,
+    );
     let pill_rect = Rect::from_x_y_ranges(x0..=x1, rect.top() + 2.0..=rect.bottom() - 2.0);
     p.rect_filled(pill_rect, 11.0, theme::BG_PILL);
     p.rect_stroke(
@@ -333,37 +408,47 @@ pub fn segmented(ui: &mut Ui, id: Id, labels: [&str; 2], selected: &mut usize) -
         Stroke::new(1.0, theme::LINE_STRONG),
         StrokeKind::Inside,
     );
-    let hover_x = resp
-        .hover_pos()
-        .map(|h| usize::from(h.x >= rect.center().x));
-    for (i, label) in labels.iter().enumerate() {
-        let half = rect.width() / 2.0;
-        let c = pos2(rect.left() + half * (i as f32 + 0.5), rect.center().y);
-        let (font, colour) = if i == *selected {
-            (theme::semibold(theme::BODY), theme::TEXT_PRIMARY)
-        } else if hover_x == Some(i) {
-            (theme::ui_font(theme::BODY), theme::TEXT_PRIMARY)
+    let hover_i = resp.hover_pos().map(|h| index_at(h.x));
+    let seg_w = rect.width() / n as f32;
+    for (i, (glyph, _)) in segments.iter().enumerate() {
+        let c = pos2(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
+        let colour = if i == *selected || hover_i == Some(i) {
+            theme::TEXT_PRIMARY
         } else {
-            (theme::ui_font(theme::BODY), theme::TEXT_SECONDARY)
+            theme::TEXT_SECONDARY
         };
-        p.text(c, egui::Align2::CENTER_CENTER, label, font, colour);
+        view_glyph(p, c, *glyph, colour);
     }
     if resp.has_focus() {
         focus_ring(p, rect, 13.0);
     }
-    resp
+    if lin < 1.0 {
+        ctx.request_repaint();
+    }
+    match hover_i.and_then(|i| segments.get(i)) {
+        Some((_, tip)) => resp.on_hover_text(*tip),
+        None => resp,
+    }
 }
 
-/// The selected pill's (left, right) at animation progress `t` (0 = first half, 1 = second)
-/// inside a track from `left` to `right`. The trailing edge lags by `6 * sin(pi * t)`.
-pub fn segment_pill_edges(left: f32, right: f32, t: f32, moving_right: bool) -> (f32, f32) {
-    let half = (right - left) / 2.0;
-    let x0 = left + t * half;
+/// The selected pill's (left, right) in a track from `left` to `right` with `n` equal
+/// segments, at position `pos` (a segment index, fractional while sliding) and eased progress
+/// `t`. The trailing edge lags by `6 * sin(pi * t)`.
+pub fn segment_pill_edges(
+    left: f32,
+    right: f32,
+    n: usize,
+    pos: f32,
+    t: f32,
+    moving_right: bool,
+) -> (f32, f32) {
+    let w = (right - left) / n.max(1) as f32;
+    let x0 = left + pos * w;
     let stretch = 6.0 * (PI * t).sin();
     if moving_right {
-        ((x0 - stretch).max(left), x0 + half)
+        ((x0 - stretch).max(left), x0 + w)
     } else {
-        (x0, (x0 + half + stretch).min(right))
+        (x0, (x0 + w + stretch).min(right))
     }
 }
 
@@ -857,15 +942,24 @@ mod tests {
 
     #[test]
     fn segmented_pill_slides_and_stretches() {
-        assert_eq!(segment_pill_edges(0.0, 100.0, 0.0, true), (0.0, 50.0));
-        assert_eq!(segment_pill_edges(0.0, 100.0, 1.0, false), (50.0, 100.0));
-        let (l, r) = segment_pill_edges(0.0, 100.0, 0.5, true);
+        assert_eq!(
+            segment_pill_edges(0.0, 100.0, 2, 0.0, 0.0, true),
+            (0.0, 50.0)
+        );
+        let (l, r) = segment_pill_edges(0.0, 100.0, 2, 1.0, 1.0, false);
+        assert!((l - 50.0).abs() < 1e-4 && (r - 100.0).abs() < 1e-4);
+        let (l, r) = segment_pill_edges(0.0, 100.0, 2, 0.5, 0.5, true);
         assert!(
             (r - 75.0).abs() < 1e-4 && (l - 19.0).abs() < 1e-4,
             "trailing edge lags 6px"
         );
-        let (l, r) = segment_pill_edges(0.0, 100.0, 0.5, false);
+        let (l, r) = segment_pill_edges(0.0, 100.0, 2, 0.5, 0.5, false);
         assert!((l - 25.0).abs() < 1e-4 && (r - 81.0).abs() < 1e-4);
+        let (l, r) = segment_pill_edges(0.0, 90.0, 3, 2.0, 1.0, true);
+        assert!(
+            (l - 60.0).abs() < 1e-3 && (r - 90.0).abs() < 1e-3,
+            "third of three"
+        );
     }
 
     #[test]
@@ -921,7 +1015,16 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                segmented(ui, Id::unique("seg"), ["Files", "Instances"], sel);
+                segmented(
+                    ui,
+                    Id::unique("seg"),
+                    &[
+                        (ViewGlyph::Files, "Files"),
+                        (ViewGlyph::Instances, "Instances"),
+                        (ViewGlyph::Search, "Search"),
+                    ],
+                    sel,
+                );
                 clicks.0 |= pill(ui, "Off", PillKind::Disabled, PillSize::Inline).clicked();
                 hero_pill(ui, Id::unique("hero"), "Open folder");
                 let style = ChipStyle {
@@ -951,7 +1054,7 @@ mod tests {
             out.textures_delta.clear();
         };
         frame(vec![], &mut sel, &mut clicks);
-        // Click the right half of the segmented switch (y 13 is its middle).
+        // Click the last third of the three-segment switch (y 13 is its middle).
         let p = pos2(300.0, 13.0);
         let button = |pressed| egui::Event::PointerButton {
             pos: p,
@@ -965,7 +1068,7 @@ mod tests {
             &mut clicks,
         );
         frame(vec![button(false)], &mut sel, &mut clicks);
-        assert_eq!(sel, 1, "clicking the right half selects Instances");
+        assert_eq!(sel, 2, "a click selects the segment under it");
         assert!(!clicks.0, "a disabled pill never clicks");
     }
 }

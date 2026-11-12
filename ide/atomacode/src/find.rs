@@ -1,6 +1,8 @@
-//! In-file find and replace (Ctrl+F / Ctrl+H, docs/ATOMACODE_DESIGN.md §4.21): literal search
-//! over a buffer's rope, with case and whole-word options, and the find bar above the code.
+//! Find and replace (Ctrl+F / Ctrl+H, docs/ATOMACODE_DESIGN.md §4.21): the matcher shared
+//! with project search (§4.23), literal or regex with case and whole-word options, and the
+//! find bar above the code.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use egui::text::{CCursor, CCursorRange};
@@ -9,6 +11,7 @@ use egui::{
     Align, Align2, Id, Key, Layout, Modifiers, Rect, Response, Sense, Stroke, StrokeKind, TextEdit,
     Ui, UiBuilder, pos2, vec2,
 };
+use regex::{Regex, RegexBuilder};
 use ropey::Rope;
 
 use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
@@ -24,55 +27,147 @@ pub struct Query {
     pub case: bool,
     /// Only whole words (Alt+W).
     pub word: bool,
+    /// `text` is a regular expression in the `regex` crate's syntax (Alt+E).
+    pub regex: bool,
 }
 
 /// Most matches found; more show as `10000+`. shortcut: Replace all replaces only these,
 /// raise the cap or loop if real files need more.
 pub const MAX_MATCHES: usize = 10_000;
 
-fn fold(c: char, case: bool) -> char {
-    if case {
-        c
-    } else {
-        // One char to one char, so match ranges stay exact char ranges in the rope.
-        c.to_lowercase().next().unwrap_or(c)
-    }
-}
-
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The char ranges of every match of `q` in `rope`, in order and not overlapping, at most
-/// [`MAX_MATCHES`]. An empty query matches nothing. Without `case`, each char is compared by
-/// its first lowercase char. shortcut: scans the whole text (about O(chars)) on every query or
-/// text change; fine for files that fit the code view's budget, measure before large files.
-pub fn find_all(rope: &Rope, q: &Query) -> Vec<Range<usize>> {
-    let needle: Vec<char> = q.text.chars().map(|c| fold(c, q.case)).collect();
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    let hay: Vec<char> = rope.chars().map(|c| fold(c, q.case)).collect();
-    let n = needle.len();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i + n <= hay.len() {
-        let hit = hay[i] == needle[0]
-            && hay[i..i + n] == needle[..]
-            && (!q.word
-                || ((i == 0 || !is_word(hay[i - 1]))
-                    && (i + n == hay.len() || !is_word(hay[i + n]))));
-        if hit {
-            out.push(i..i + n);
-            if out.len() == MAX_MATCHES {
-                break;
-            }
-            i += n;
-        } else {
-            i += 1;
+/// A compiled [`Query`]. Matches never span a line break and are never empty.
+pub struct Matcher {
+    re: Regex,
+    word: bool,
+    regex: bool,
+}
+
+impl Query {
+    /// The matcher for this query: `None` for an empty query, `Err` with the parser's
+    /// message for an invalid regex. Case-insensitive matching uses Unicode case folding.
+    pub fn matcher(&self) -> Result<Option<Matcher>, String> {
+        if self.text.is_empty() {
+            return Ok(None);
         }
+        let pattern: Cow<str> = if self.regex {
+            Cow::Borrowed(&self.text)
+        } else {
+            Cow::Owned(regex::escape(&self.text))
+        };
+        let re = RegexBuilder::new(&pattern)
+            .case_insensitive(!self.case)
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Some(Matcher {
+            re,
+            word: self.word,
+            regex: self.regex,
+        }))
+    }
+}
+
+impl Matcher {
+    /// Whether `text` might hold a match: a fast first check over a whole file. It can say
+    /// yes for a match that spans lines, which `line_matches` then drops.
+    pub fn any(&self, text: &str) -> bool {
+        self.re.is_match(text)
+    }
+
+    /// The byte ranges of the matches in one line (without its line break). Whole word means
+    /// the chars just outside the match are not word chars (letters, digits, `_`).
+    pub fn line_matches<'a>(&'a self, line: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+        self.re
+            .find_iter(line)
+            .filter(move |m| {
+                !m.is_empty()
+                    && (!self.word
+                        || (!line[..m.start()].chars().next_back().is_some_and(is_word)
+                            && !line[m.end()..].chars().next().is_some_and(is_word)))
+            })
+            .map(|m| m.range())
+    }
+
+    /// The text that replaces the match starting at byte `at` of `line`: `with` as typed,
+    /// or for a regex query with `$1`, `${name}` and `$$` expanded.
+    pub fn expand(&self, line: &str, at: usize, with: &str) -> String {
+        if !self.regex {
+            return with.to_owned();
+        }
+        let mut out = String::new();
+        if let Some(caps) = self.re.captures_at(line, at) {
+            caps.expand(with, &mut out);
+        }
+        out
+    }
+}
+
+/// The lines of `text` with their byte offsets, without their line breaks (LF, CRLF or CR,
+/// as the buffer counts them).
+pub fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let b = text.as_bytes();
+    let mut start = Some(0);
+    std::iter::from_fn(move || {
+        let s = start?;
+        match b[s..].iter().position(|&c| c == b'\n' || c == b'\r') {
+            Some(i) => {
+                let end = s + i;
+                let crlf = b[end] == b'\r' && b.get(end + 1) == Some(&b'\n');
+                start = Some(end + 1 + usize::from(crlf));
+                Some((s, &text[s..end]))
+            }
+            None => {
+                start = None;
+                Some((s, &text[s..]))
+            }
+        }
+    })
+}
+
+/// One line of `rope` without its line break.
+fn line_text(rope: &Rope, line: usize) -> Cow<'_, str> {
+    match Cow::from(rope.line(line)) {
+        Cow::Borrowed(s) => Cow::Borrowed(s.trim_end_matches(['\n', '\r'])),
+        Cow::Owned(s) => Cow::Owned(s.trim_end_matches(['\n', '\r']).to_owned()),
+    }
+}
+
+/// The char ranges of every match in `rope`, in order and not overlapping, at most
+/// [`MAX_MATCHES`]. shortcut: scans every line on each query or text change; fine for files
+/// that fit the code view's budget, measure before large files.
+pub fn find_all(rope: &Rope, m: &Matcher) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut line_start = 0;
+    for (i, line) in rope.lines().enumerate() {
+        let text = line_text(rope, i);
+        // Byte offsets to char offsets, walking forward through the line once.
+        let (mut byte, mut chr) = (0, line_start);
+        for r in m.line_matches(&text) {
+            chr += text[byte..r.start].chars().count();
+            let len = text[r.clone()].chars().count();
+            out.push(chr..chr + len);
+            if out.len() == MAX_MATCHES {
+                return out;
+            }
+            chr += len;
+            byte = r.end;
+        }
+        line_start += line.len_chars();
     }
     out
+}
+
+/// The replacement for the match at char range `r` of `rope` (see [`Matcher::expand`]).
+pub fn replacement_for(m: &Matcher, rope: &Rope, r: &Range<usize>, with: &str) -> String {
+    if !m.regex {
+        return with.to_owned();
+    }
+    let line = rope.char_to_line(r.start);
+    let at = rope.slice(rope.line_to_char(line)..r.start).len_bytes();
+    m.expand(&line_text(rope, line), at, with)
 }
 
 /// The index of the match to go to from `pos`: the first starting at or after it going
@@ -124,6 +219,8 @@ pub struct FindBar {
     pub replacement: String,
     focus: Option<Field>,
     matches: Vec<Range<usize>>,
+    /// The regex parser's message when the query is not a valid regex.
+    error: Option<String>,
     /// What `matches` were computed for: (buffer view id, revision, query).
     key: Option<(Id, u64, Query)>,
 }
@@ -155,9 +252,24 @@ impl FindBar {
     fn refresh(&mut self, id: Id, doc: &Document, view: &mut CodeView) {
         let key = (id, doc.revision(), self.query.clone());
         if self.key.as_ref() != Some(&key) {
-            self.matches = find_all(doc.rope(), &self.query);
+            (self.matches, self.error) = match self.query.matcher() {
+                Ok(Some(m)) => (find_all(doc.rope(), &m), None),
+                Ok(None) => (Vec::new(), None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
             view.set_highlights(self.matches.clone());
             self.key = Some(key);
+        }
+    }
+
+    /// The replacement text for each of `ranges` (they differ only for a regex with groups).
+    fn replacements(&self, doc: &Document, ranges: &[Range<usize>]) -> Vec<String> {
+        match self.query.matcher() {
+            Ok(Some(m)) => ranges
+                .iter()
+                .map(|r| replacement_for(&m, doc.rope(), r, &self.replacement))
+                .collect(),
+            _ => vec![self.replacement.clone(); ranges.len()],
         }
     }
 
@@ -179,8 +291,9 @@ impl FindBar {
         let sel = doc.selections().primary().range();
         let edited = self.matches.contains(&sel) && {
             let len = doc.rope().len_chars();
-            let after = sel.start + self.replacement.chars().count();
-            match ChangeSet::replace(len, [(sel, self.replacement.as_str())]) {
+            let with = self.replacements(doc, std::slice::from_ref(&sel)).remove(0);
+            let after = sel.start + with.chars().count();
+            match ChangeSet::replace(len, [(sel, with.as_str())]) {
                 Some(cs) => {
                     doc.edit(cs, EditKind::Other, 0.0);
                     doc.set_selections(Selections::single(Selection::caret(after)));
@@ -198,10 +311,12 @@ impl FindBar {
         self.refresh(id, doc, view);
         let n = self.matches.len();
         let len = doc.rope().len_chars();
+        let with = self.replacements(doc, &self.matches);
         let edits = self
             .matches
             .iter()
-            .map(|m| (m.clone(), self.replacement.as_str()));
+            .zip(&with)
+            .map(|(m, w)| (m.clone(), w.as_str()));
         if n > 0
             && let Some(cs) = ChangeSet::replace(len, edits)
         {
@@ -214,6 +329,9 @@ impl FindBar {
     fn count_text(&self, doc: &Document) -> (String, bool) {
         if self.query.text.is_empty() {
             return (String::new(), false);
+        }
+        if self.error.is_some() {
+            return ("Invalid regex".into(), true);
         }
         let n = self.matches.len();
         if n == 0 {
@@ -242,14 +360,7 @@ impl FindBar {
         let mut ev = FindEvent::default();
         let (query_id, replace_id) = field_ids();
         if has_focus(ui.ctx()) {
-            let (c, w) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::ALT, Key::C),
-                    i.consume_key(Modifiers::ALT, Key::W),
-                )
-            });
-            self.query.case ^= c;
-            self.query.word ^= w;
+            option_keys(ui, &mut self.query);
         }
         self.refresh(id, doc, view);
 
@@ -301,12 +412,7 @@ impl FindBar {
             self.close(view);
             return ev;
         }
-        if toggle(&mut first, "Aa", self.query.case, "Match case (Alt+C)") {
-            self.query.case = !self.query.case;
-        }
-        if toggle(&mut first, "W", self.query.word, "Whole word (Alt+W)") {
-            self.query.word = !self.query.word;
-        }
+        option_toggles(&mut first, &mut self.query);
         if self.query.text != before {
             // Search as you type: go to the first match at or after the selection's start.
             self.refresh(id, doc, view);
@@ -318,7 +424,7 @@ impl FindBar {
         self.refresh(id, doc, view);
         let (count, none) = self.count_text(doc);
         first.add_space(4.0);
-        first.label(
+        let count = first.label(
             egui::RichText::new(count)
                 .font(theme::ui_font(theme::SMALL))
                 .color(if none {
@@ -327,6 +433,9 @@ impl FindBar {
                     theme::TEXT_MUTED
                 }),
         );
+        if let Some(e) = &self.error {
+            count.on_hover_text(e);
+        }
         first.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             if icon_button(ui, Icon::Close, "Close (Esc)").clicked() {
@@ -431,6 +540,33 @@ fn select(doc: &mut Document, view: &mut CodeView, range: Range<usize>) {
     view.reveal_caret();
 }
 
+/// Alt+C, Alt+W and Alt+E toggle the query options (while a find field has focus).
+pub fn option_keys(ui: &Ui, q: &mut Query) {
+    let (c, w, e) = ui.input_mut(|i| {
+        (
+            i.consume_key(Modifiers::ALT, Key::C),
+            i.consume_key(Modifiers::ALT, Key::W),
+            i.consume_key(Modifiers::ALT, Key::E),
+        )
+    });
+    q.case ^= c;
+    q.word ^= w;
+    q.regex ^= e;
+}
+
+/// The `Aa`, `W` and `.*` toggles.
+pub fn option_toggles(ui: &mut Ui, q: &mut Query) {
+    if toggle(ui, "Aa", q.case, "Match case (Alt+C)") {
+        q.case = !q.case;
+    }
+    if toggle(ui, "W", q.word, "Whole word (Alt+W)") {
+        q.word = !q.word;
+    }
+    if toggle(ui, ".*", q.regex, "Regular expression (Alt+E)") {
+        q.regex = !q.regex;
+    }
+}
+
 /// A 26x22 option toggle: filled with a mint border when on.
 fn toggle(ui: &mut Ui, label: &str, on: bool, tip: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::click());
@@ -461,16 +597,18 @@ fn toggle(ui: &mut Ui, label: &str, on: bool, tip: &str) -> bool {
     resp.on_hover_text(tip).clicked()
 }
 
-enum Icon {
+pub enum Icon {
     Up,
     Down,
     Close,
     /// The replace-row toggle: points right when closed, down when open.
     Expand(bool),
+    /// `…`: more options.
+    More,
 }
 
 /// A 22x22 ghost button with a painted glyph.
-fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
+pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
@@ -490,11 +628,18 @@ fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
         Icon::Down => paint::down_chevron(p, c, colour),
         Icon::Close => paint::close_x(p, c, colour),
         Icon::Expand(open) => paint::chevron(p, c, open, colour),
+        Icon::More => {
+            for dx in [-4.0, 0.0, 4.0] {
+                p.circle_filled(c + vec2(dx, 0.0), 1.2, colour);
+            }
+        }
     }
     resp.on_hover_text(tip)
 }
 
 #[cfg(test)]
+// Match lists with one range are the expected values here, not a mistaken `vec![x; n]`.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -503,41 +648,94 @@ mod tests {
             text: text.into(),
             case,
             word,
+            regex: false,
         }
+    }
+
+    fn re(text: &str) -> Query {
+        Query {
+            text: text.into(),
+            case: true,
+            regex: true,
+            ..Default::default()
+        }
+    }
+
+    fn all(rope: &Rope, q: &Query) -> Vec<Range<usize>> {
+        q.matcher()
+            .unwrap()
+            .map_or_else(Vec::new, |m| find_all(rope, &m))
     }
 
     #[test]
     fn finds_literal_matches_with_options() {
         let r = Rope::from_str("Foo foo food _foo FOO\nfoo");
-        assert_eq!(find_all(&r, &q("foo", false, false)).len(), 6);
+        assert_eq!(all(&r, &q("foo", false, false)).len(), 6);
         assert_eq!(
-            find_all(&r, &q("foo", true, false)),
+            all(&r, &q("foo", true, false)),
             [4..7, 8..11, 14..17, 22..25]
         );
         assert_eq!(
-            find_all(&r, &q("foo", false, true)),
+            all(&r, &q("foo", false, true)),
             [0..3, 4..7, 18..21, 22..25],
             "food and _foo are not whole words"
         );
-        assert!(find_all(&r, &q("", false, false)).is_empty());
+        assert!(all(&r, &q("", false, false)).is_empty());
+        assert_eq!(
+            all(&Rope::from_str("x a.b+ y"), &q("a.b+", true, true)),
+            [2..6],
+            "literal text is not a pattern, and whole word checks only the neighbours"
+        );
         // Matches never overlap.
         assert_eq!(
-            find_all(&Rope::from_str("aaaa"), &q("aa", true, false)),
+            all(&Rope::from_str("aaaa"), &q("aa", true, false)),
             [0..2, 2..4]
         );
         // Char ranges stay exact around wide chars.
         let r = Rope::from_str("é😀x😀");
-        assert_eq!(find_all(&r, &q("😀", true, false)), [1..2, 3..4]);
+        assert_eq!(all(&r, &q("😀", true, false)), [1..2, 3..4]);
         assert_eq!(
-            find_all(&Rope::from_str("ÉCOLE école"), &q("école", false, false)),
+            all(&Rope::from_str("ÉCOLE école"), &q("école", false, false)),
             [0..5, 6..11]
         );
     }
 
     #[test]
+    fn regex_matches_stay_on_one_line_and_report_errors() {
+        let r = Rope::from_str("local a1 = 1\r\nlocal b22 = 2\rend");
+        assert_eq!(all(&r, &re(r"[a-z]\d+")), [6..8, 20..23]);
+        assert!(
+            all(&r, &re(r"\d\s+local")).is_empty(),
+            "never across a line break"
+        );
+        assert!(all(&r, &re("x*")).is_empty(), "empty matches are skipped");
+        assert_eq!(all(&r, &re("^end$")), [28..31], "a bare CR ends a line");
+        assert!(re("(").matcher().is_err());
+        let lines: Vec<(usize, &str)> = lines("a\r\nb\rc\n").collect();
+        assert_eq!(lines, [(0, "a"), (3, "b"), (5, "c"), (7, "")]);
+    }
+
+    #[test]
+    fn regex_replace_expands_groups() {
+        let mut doc = Document::new("f(a, b)\nf(cc, d)");
+        let mut view = CodeView::new(Id::unique("v"));
+        let id = Id::unique("buf");
+        let mut bar = FindBar {
+            query: re(r"f\((\w+), (?<second>\w+)\)"),
+            replacement: "g(${second}, $1) $$".into(),
+            ..Default::default()
+        };
+        assert_eq!(bar.replace_all(id, &mut doc, &mut view), 2);
+        assert_eq!(doc.text(), "g(b, a) $\ng(d, cc) $");
+        bar.query = re("(");
+        bar.refresh(id, &doc, &mut view);
+        assert_eq!(bar.count_text(&doc), ("Invalid regex".into(), true));
+    }
+
+    #[test]
     fn caps_the_match_count() {
         let r = Rope::from_str(&"a".repeat(MAX_MATCHES + 50));
-        assert_eq!(find_all(&r, &q("a", true, false)).len(), MAX_MATCHES);
+        assert_eq!(all(&r, &q("a", true, false)).len(), MAX_MATCHES);
     }
 
     #[test]

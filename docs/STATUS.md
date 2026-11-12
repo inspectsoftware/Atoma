@@ -77,7 +77,35 @@ Record each decision as an ADR in `docs/decisions/`.
   - **Find and replace** (Ctrl+F / Ctrl+H, F3, §4.21, `find.rs`): a literal query with case and whole-word options, match outlines in the code view, Replace, and Replace all as one undo step.
   - **Command registry and palette** (Ctrl+Shift+P, §4.20, `commands.rs`): every §7 app shortcut now runs through one registry, which the palette also lists, with fuzzy matching.
   - It has 8 tests and was checked from screenshots.
-  - Next in M2: Ctrl+P file finder (reusing the palette and its matcher) and project search. Project search needs the `ignore` and `grep-searcher` crates, which need your approval.
+  - Next in M2: Ctrl+P file finder (reusing the palette and its matcher) and project search. The owner approved the `ignore`, `grep-searcher`, `grep-regex` and `regex` crates on 2026-11-12.
+  - **M2b spec accepted (2026-11-12, ADR 0008):** layout v2 (icon side switch, bottom tabs, a right dock for the agent panel, views hidden until shipped), the Search view, Go to file, Go to line, and regex in the find bar (design spec §2, §4.5, §4.13, §4.21, §4.23–§4.25).
+- **M2b done (2026-11-12):**
+  - **Side panel:** the icon switch (Files, Instances, Search) with tooltips, and view names in the label rows. `paint::segmented` takes N segments.
+  - **Search view** (`search.rs`, Ctrl+Shift+F):
+    - searches as you type (150 ms debounce) on background threads with the `ignore` crate's parallel walk;
+    - respects `.gitignore` in and out of git repositories, skips `.git` and binary files, and reads unsaved buffers from memory;
+    - include and exclude globs; results grouped by file with count pills and highlighted previews, capped at 10,000;
+    - keyboard navigation; `Search again` after disk changes;
+    - Replace all with a confirmation: one undo step per open buffer, crash-safe writes for other files.
+  - **Go to file** (Ctrl+P, `index.rs`): a background file index kept current from the watcher; file-name matches rank first; recent files for an empty query; `file:line`.
+  - **Go to line** (Ctrl+G).
+  - **Regex in the find bar** (`.*`, Alt+E): `$1` and `${name}` in replacements; `Invalid regex` with the parser's message. Literal search now uses the same matcher.
+  - **Session:** remembers the side view, the side panel width, the bottom panel height and the recent files.
+  - **Crates:** `ignore` 0.4.34 and `regex` 1.13.1. `grep-searcher` and `grep-regex` were approved but are not needed: the benchmark below passes without them.
+  - **Benchmarks** (release build, Windows 10, measured 2026-11-12; `cargo test --release -p atomacode bench -- --ignored --nocapture --test-threads=1`):
+
+    | Gate | Target | Measured |
+    |---|---|---|
+    | Go to file, 50,000 paths, per keystroke | under 8 ms | median 3.89 ms, p95 5.67 ms, max 5.80 ms |
+    | Project search, 10,000 files, first result | under 200 ms | 1.4–1.7 ms (warm file cache) |
+    | Project search, 10,000 files, a full walk with no results | — | 52–61 ms |
+    | No frame over 16 ms while 10,000 results stream in | under 16 ms | max 10.9 ms, median 1.25 ms, after glyph warm-up; the very first draw of result text took 19–21 ms (KNOWN_ISSUES) |
+
+    One fix came from the benchmark: results are now taken in at most 4 ms per frame.
+  - **Tests:** 97 pass (10 new), 5 benchmarks ignored. `cargo fmt` and clippy `-D warnings` are clean.
+  - **Visual check** of the release build on a sample project, from screenshots: the icon switch, the Search view with 6 results in 4 files (a `.gitignore`d file skipped), and Go to file ranking `srvmain` to `Main.server.luau`. One fix came from it: previews now keep 12 characters before the match instead of 24, so the match shows at the default panel width.
+  - **Not built yet:** the bottom panel tabs and the agent panel slot, by ADR 0008 decision 4. The loading orb in `Searching…` and `Indexing…`.
+  - **Not checked by hand yet:** typing in the Search view, Replace all, and Go to line in the running app (headless tests only).
 - AtomaCode installers (2026-11-12):
   - **Windows:** `installer/AtomaCode.iss` (Inno Setup, per user by default) and `scripts/build-installer.ps1`. The build uses the static C runtime, so no VC++ DLLs ship, and it is a GUI-subsystem release build.
   - **macOS and Linux:** `scripts/build-installer.sh` builds an unsigned `AtomaCode.app` inside a `.dmg` on macOS, and a `.deb` with a desktop entry on Linux.
@@ -102,6 +130,7 @@ Record each decision as an ADR in `docs/decisions/`.
   - **Tests:** 87 pass, 13 of them new (3 benchmarks stay ignored); `cargo fmt` and clippy `-D warnings` clean. They cover layering, trust, keymap parsing and dispatch, crash-then-restore byte for byte, a crashed save's leftover temp file, and auto-save.
   - **Visual check** of the release build with a hand-made session and broken config files: the last folder reopened, both unsaved tabs came back dirty with CHANGED ON DISK and DELETED ON DISK, and Output showed 2 errors and 1 warning with short links. Quitting rewrote the session with the unsaved text and showed no sheet. One bug found and fixed: problems were shown twice at startup.
   - Not checked by hand yet: chords, `when` and auto-save timing in the running app (headless tests only), and the trust command.
+  - CI run for M3 (commit 365c399): green on Windows, macOS and Ubuntu, and the xvfb window smoke test passed.
 2. Owner decisions still open from research 0005, section 4: the egui 0.37 upgrade (before or right after M1), the async runtime, the agent model, and Claude subscription use.
 
 Paused: `ARCHITECTURE.md` for the Week 4 prototype (subset S0).

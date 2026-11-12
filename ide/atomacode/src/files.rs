@@ -134,6 +134,10 @@ pub struct TreeRow<'a> {
     pub tooltip: Option<String>,
     /// A 12px muted message row (`Can't read this folder ...`) instead of an entry.
     pub message: bool,
+    /// Drawn instead of `label` when set (search results: names with folders, previews).
+    pub job: Option<&'a LayoutJob>,
+    /// A count pill on the right (search results per file).
+    pub badge: Option<usize>,
 }
 
 /// What the user did to a tree this frame.
@@ -310,11 +314,30 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
     } else {
         (rect.left() + pad + 32.0, theme::BODY, r.colour)
     };
-    let right = rect.right() - if r.dirty { 20.0 } else { 8.0 };
-    let mut job = LayoutJob::single_section(
-        r.label.to_owned(),
-        TextFormat::simple(theme::ui_font(size), colour),
-    );
+    let mut right = rect.right() - if r.dirty { 20.0 } else { 8.0 };
+    if let Some(n) = r.badge {
+        let g = ui.fonts_mut(|f| {
+            f.layout_no_wrap(n.to_string(), theme::ui_font(11.0), theme::TEXT_SECONDARY)
+        });
+        let pill = Rect::from_center_size(
+            pos2(right - g.size().x / 2.0 - 6.0, cy),
+            vec2(g.size().x + 12.0, 16.0),
+        );
+        p.rect_filled(pill, 8.0, theme::BG_RAISED);
+        p.galley(pill.center() - g.size() / 2.0, g, theme::TEXT_SECONDARY);
+        right = pill.left() - 6.0;
+    }
+    let x = if r.job.is_some() && matches!(r.glyph, RowGlyph::None) {
+        rect.left() + pad + 12.0
+    } else {
+        x
+    };
+    let mut job = r.job.cloned().unwrap_or_else(|| {
+        LayoutJob::single_section(
+            r.label.to_owned(),
+            TextFormat::simple(theme::ui_font(size), colour),
+        )
+    });
     job.wrap = TextWrapping::truncate_at_width((right - x).max(0.0));
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(pos2(x, cy - galley.size().y / 2.0), galley, colour);
@@ -515,7 +538,7 @@ impl FileTree {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.root.display().to_string());
-        label_row(ui, &name);
+        label_row(ui, &format!("Files · {name}"));
         match self.dirs.get(&self.root) {
             Some(Err(e)) => {
                 empty_state(ui, None, &[&format!("Can't read this folder ({e})")], None);
@@ -557,6 +580,8 @@ impl FileTree {
                         .ok()
                         .map(|p| p.display().to_string()),
                     message: false,
+                    job: None,
+                    badge: None,
                 },
                 Flat::Message(depth, text) => TreeRow {
                     depth: *depth,
@@ -569,6 +594,8 @@ impl FileTree {
                     openable: false,
                     tooltip: None,
                     message: true,
+                    job: None,
+                    badge: None,
                 },
             })
             .collect();
@@ -739,6 +766,8 @@ mod tests {
             openable,
             tooltip: None,
             message: false,
+            job: None,
+            badge: None,
         }
     }
 

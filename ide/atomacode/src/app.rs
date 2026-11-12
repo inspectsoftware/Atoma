@@ -13,13 +13,16 @@ use egui::{
     Sense, Stroke, Ui, ViewportCommand, vec2,
 };
 
-use crate::commands::{Command, Keymap, Palette, When};
+use crate::commands::{Command, Keymap, Mode, Palette, Pick, Sources, When};
 use crate::editor::{Editors, Status};
 use crate::files::{FileTree, Watcher};
+use crate::index::FileIndex;
 use crate::link::{Level, Link, LinkEvent};
 use crate::output::{self, LinkStatus, Output, OutputAction, Target};
+use crate::paint::ViewGlyph;
 use crate::paint::{self, ChipGlyph, ChipStyle, PillKind, PillSize};
 use crate::rustudio::{self, InstanceTree, STUDIO_NAME};
+use crate::search::{SearchAction, SearchView};
 use crate::session::{self, Session};
 use crate::settings::{self, AutoSave, Problem, Settings};
 use crate::{Args, theme};
@@ -31,7 +34,21 @@ struct Folder {
     files: FileTree,
     instances: InstanceTree,
     watcher: Option<Watcher>,
+    /// The file list for Go to file (§4.24).
+    index: FileIndex,
+    /// The Search view (§4.23).
+    search: SearchView,
 }
+
+/// The side views in switch order (§2, Layout v2), as `side_tab` indexes them.
+const SIDE_VIEWS: [(ViewGlyph, &str); 3] = [
+    (ViewGlyph::Files, "Files (Ctrl+Shift+E)"),
+    (ViewGlyph::Instances, "Instances"),
+    (ViewGlyph::Search, "Search (Ctrl+Shift+F)"),
+];
+const SEARCH_VIEW: usize = 2;
+/// Recent files kept for Go to file.
+const RECENT: usize = 50;
 
 /// The unsaved-changes sheet (§4.19).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,6 +113,13 @@ pub struct App {
     session_sent: (u64, Instant),
     /// (active tab, editor had focus) last frame, for auto-save on focus change.
     edit_focus: (Option<usize>, bool),
+    /// Files opened in this folder, newest first (Go to file, the session).
+    recent: Vec<PathBuf>,
+    /// The side panel's width and the bottom panel's height, as last drawn (the session).
+    side_w: f32,
+    bottom_h: f32,
+    /// The Replace all confirmation (§4.23) while open: (matches, files).
+    confirm_replace: Option<(usize, usize)>,
 }
 
 const INFO_STATUS: Duration = Duration::from_secs(3);
@@ -144,6 +168,10 @@ impl App {
             session_writer: None,
             session_sent: (0, Instant::now()),
             edit_focus: (None, false),
+            recent: Vec::new(),
+            side_w: 248.0,
+            bottom_h: 180.0,
+            confirm_replace: None,
         };
         if let Some(config) = &app.config {
             // The folder must exist to be watched; edits to its files apply live.
@@ -250,6 +278,9 @@ impl App {
             side_tab: self.side_tab,
             show_side: self.show_side,
             show_output: self.show_output,
+            recent: self.recent.clone(),
+            side_width: Some(self.side_w),
+            bottom_height: Some(self.bottom_h),
         })
     }
 
@@ -261,6 +292,9 @@ impl App {
             self.show_side,
             self.show_output,
             self.settings.hot_exit,
+            &self.recent,
+            self.side_w as i32,
+            self.bottom_h as i32,
         )
             .hash(&mut h);
         h.finish()
@@ -319,10 +353,26 @@ impl App {
                 .and_then(|t| self.editors.bufs.iter().position(|b| b.path == t.path));
             self.editors.active = i.or(self.editors.active);
         }
-        self.side_tab = s.side_tab.min(1);
+        self.side_tab = s.side_tab.min(SIDE_VIEWS.len() - 1);
         self.show_side = s.show_side;
         self.show_output = s.show_output;
+        self.recent = s.recent;
+        // Applies as the panels' first size: at startup, not when switching folders.
+        self.side_w = s.side_width.unwrap_or(self.side_w);
+        self.bottom_h = s.bottom_height.unwrap_or(self.bottom_h);
         self.session_sent = (self.session_fingerprint(), Instant::now());
+    }
+
+    /// Moves the active file to the front of the recent list.
+    fn track_recent(&mut self) {
+        if let Some(p) = self.editors.active_path()
+            && self.recent.first().map(PathBuf::as_path) != Some(p)
+        {
+            let p = p.to_path_buf();
+            self.recent.retain(|r| *r != p);
+            self.recent.insert(0, p);
+            self.recent.truncate(RECENT);
+        }
     }
 
     // ------------------------------------------------------------------ auto-save
@@ -439,8 +489,11 @@ impl App {
             instances: InstanceTree::new(&root),
             watcher,
             name,
+            index: FileIndex::new(root.clone(), ctx),
+            search: SearchView::default(),
             root: root.clone(),
         });
+        self.recent.clear();
         self.reload_settings();
         self.restore_session(&root);
     }
@@ -455,7 +508,7 @@ impl App {
 
     // ------------------------------------------------------------------ background events
 
-    fn poll_watcher(&mut self) {
+    fn poll_watcher(&mut self, ctx: &egui::Context) {
         // The config folder: settings, keymap and trust list apply as soon as they change.
         let config_changed = self
             .config_watcher
@@ -481,9 +534,14 @@ impl App {
             if !in_folder.is_empty() {
                 folder.files.on_changed(&in_folder);
                 folder.instances.on_changed(&in_folder);
+                folder.index.on_changed(&in_folder, ctx);
+                folder.search.on_changed(&in_folder);
                 reload |= in_folder.contains(&settings::workspace_file(&folder.root));
                 changed.extend(in_folder);
             }
+        }
+        if let Some(folder) = self.folder.as_mut() {
+            folder.index.poll();
         }
         if !changed.is_empty() {
             let msgs = self.editors.on_disk_changed(&changed);
@@ -557,16 +615,19 @@ impl App {
         }
     }
 
+    /// A jump (§5): opens the file, puts the caret at line:col with the jump band.
+    fn jump(&mut self, path: &Path, line: usize, col: usize) {
+        self.tree_focus = false;
+        match self.editors.jump_to(path, line, col) {
+            Ok(Some(s)) => self.post(s),
+            Ok(None) => {}
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
     fn act(&mut self, action: OutputAction) {
         match action {
-            OutputAction::Jump(path, line) => {
-                self.tree_focus = false;
-                match self.editors.jump_to(&path, line, 1) {
-                    Ok(Some(s)) => self.post(s),
-                    Ok(None) => {}
-                    Err(e) => self.set_status(e, true),
-                }
-            }
+            OutputAction::Jump(path, line) => self.jump(&path, line, 1),
             OutputAction::NotInFolder(loc) => {
                 self.set_status(format!("Not in this folder: {loc}"), true)
             }
@@ -576,7 +637,7 @@ impl App {
     // ------------------------------------------------------------------ input
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.sheet.is_some() || self.palette.open {
+        if self.sheet.is_some() || self.palette.open || self.confirm_replace.is_some() {
             return;
         }
         // The keymap: user bindings, then the registry defaults (ADR 0007).
@@ -630,7 +691,25 @@ impl App {
     /// Runs a registry command (§7, §4.20), from its shortcut or the command palette.
     fn run(&mut self, command: Command, ctx: &egui::Context) {
         match command {
-            Command::Palette => self.palette.show(),
+            Command::Palette => self.palette.show(Mode::Commands),
+            Command::GoToFile => {
+                if self.folder.is_some() {
+                    self.palette.show(Mode::Files);
+                }
+            }
+            Command::GoToLine => {
+                if self.editors.active.is_some() {
+                    self.palette.show(Mode::Line);
+                }
+            }
+            Command::ShowSearch => {
+                if let Some(f) = self.folder.as_mut() {
+                    self.show_side = true;
+                    self.side_tab = SEARCH_VIEW;
+                    self.tree_focus = false;
+                    f.search.show(self.editors.selected_text());
+                }
+            }
             Command::OpenFolder => self.pick_folder(ctx),
             Command::Save => {
                 if let Some(s) = self.editors.save_active() {
@@ -663,7 +742,10 @@ impl App {
             Command::ToggleOutput => self.show_output = !self.show_output,
             Command::FocusTree => {
                 // Pressed again while the tree still has focus: switch Files <-> Instances (§7).
-                if self.show_side && self.tree_focus {
+                // From another view it goes to Files.
+                if self.side_tab >= SEARCH_VIEW {
+                    self.side_tab = 0;
+                } else if self.show_side && self.tree_focus {
                     self.side_tab = 1 - self.side_tab;
                 }
                 self.tree_focus = true;
@@ -895,7 +977,7 @@ impl App {
             paint::segmented(
                 ui,
                 Id::unique("side-switch"),
-                ["Files", "Instances"],
+                &SIDE_VIEWS,
                 &mut self.side_tab,
             );
         });
@@ -905,10 +987,10 @@ impl App {
                 ui.add_space((ui.available_height() * 0.38).max(24.0));
                 paint::micro_label(ui, "No folder", theme::TEXT_MUTED);
                 ui.add_space(8.0);
-                let text = if tab == 0 {
-                    "Open a folder to browse its files."
-                } else {
-                    "Open a folder to see its instance tree."
+                let text = match tab {
+                    0 => "Open a folder to browse its files.",
+                    1 => "Open a folder to see its instance tree.",
+                    _ => "Open a folder to search its files.",
                 };
                 ui.label(RichText::new(text).color(theme::TEXT_SECONDARY));
                 if tab == 0 {
@@ -924,15 +1006,77 @@ impl App {
         };
         let active = self.editors.active_path().map(Path::to_path_buf);
         let editors = &self.editors;
-        let open = if self.side_tab == 0 {
-            folder
+        let open = match self.side_tab {
+            0 => folder
                 .files
-                .ui(ui, active.as_deref(), &|p| editors.is_dirty(p))
-        } else {
-            folder.instances.ui(ui, active.as_deref())
+                .ui(ui, active.as_deref(), &|p| editors.is_dirty(p)),
+            1 => folder.instances.ui(ui, active.as_deref()),
+            _ => {
+                let root = folder.root.clone();
+                let action = folder.search.ui(ui, &root, &|| editors.dirty_texts());
+                self.search_action(action);
+                None
+            }
         };
         if let Some(p) = open {
             self.open_file(&p);
+        }
+    }
+
+    fn search_action(&mut self, action: Option<SearchAction>) {
+        match action {
+            Some(SearchAction::Open {
+                path,
+                line,
+                col,
+                len,
+            }) => {
+                if let Err(e) = self.editors.select_at(&path, line, col, len) {
+                    self.set_status(e, true);
+                }
+            }
+            Some(SearchAction::ReplaceAll) => {
+                let Some(f) = &self.folder else { return };
+                let (m, files, matches, capped) = f.search.replace_plan();
+                if m.is_none() || matches == 0 {
+                    self.set_status("Nothing to replace", false);
+                } else if capped {
+                    self.set_status(
+                        "Too many results to replace at once. Narrow the search.",
+                        true,
+                    );
+                } else {
+                    self.confirm_replace = Some((matches, files.len()));
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Replace all, confirmed (§4.23).
+    fn replace_all(&mut self) {
+        let Some(f) = self.folder.as_mut() else {
+            return;
+        };
+        let (Some(m), files, _, _) = f.search.replace_plan() else {
+            return;
+        };
+        let with = f.search.replacement.clone();
+        let (n, changed, errors) =
+            crate::search::replace_in_files(&mut self.editors, &files, &m, &with);
+        if let Some(f) = self.folder.as_mut() {
+            f.search.refresh();
+        }
+        match errors.first() {
+            Some(e) => self.set_status(format!("Couldn't replace in {e}"), true),
+            None => self.set_status(
+                format!(
+                    "Replaced {n} {} in {changed} {}",
+                    if n == 1 { "match" } else { "matches" },
+                    if changed == 1 { "file" } else { "files" }
+                ),
+                false,
+            ),
         }
     }
 
@@ -1052,6 +1196,72 @@ impl App {
     }
 
     // ------------------------------------------------------------------ sheet
+
+    /// The Replace all confirmation (§4.23), in the unsaved-changes sheet's frame. Enter
+    /// replaces, Esc cancels.
+    fn confirm_replace_ui(&mut self, ctx: &egui::Context) {
+        let Some((matches, files)) = self.confirm_replace else {
+            return;
+        };
+        let id = Id::unique("replace-sheet");
+        let frame = Frame::NONE
+            .fill(theme::BG_SURFACE)
+            .stroke(Stroke::new(1.0, theme::LINE_STRONG))
+            .corner_radius(16)
+            .inner_margin(Margin::same(20))
+            .shadow(ctx.global_style().visuals.window_shadow);
+        let area = egui::Modal::default_area(id).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -96.0));
+        let mut choice = None;
+        let modal = egui::Modal::new(id)
+            .area(area)
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(140))
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                paint::micro_label(ui, "Replace", theme::WARN);
+                ui.add_space(8.0);
+                let plural = |n: usize, one: &str, many: &str| {
+                    format!("{n} {}", if n == 1 { one } else { many })
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Replace {} in {}?",
+                        plural(matches, "match", "matches"),
+                        plural(files, "file", "files")
+                    ))
+                    .font(theme::semibold(15.0))
+                    .color(theme::TEXT_PRIMARY),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Files that aren't open are saved directly and can't be undone.")
+                        .color(theme::TEXT_SECONDARY),
+                );
+                ui.add_space(20.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if paint::pill(ui, "Replace all", PillKind::Primary, PillSize::Inline).clicked()
+                    {
+                        choice = Some(true);
+                    }
+                    if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            choice = choice.or(Some(true));
+        }
+        if modal.should_close() {
+            choice = choice.or(Some(false));
+        }
+        if let Some(replace) = choice {
+            self.confirm_replace = None;
+            if replace {
+                self.replace_all();
+            }
+        }
+    }
 
     fn sheet_ui(&mut self, ctx: &egui::Context) {
         let Some(sheet) = self.sheet else { return };
@@ -1280,7 +1490,7 @@ impl eframe::App for App {
             }
         }
         self.handle_close_request(&ctx);
-        self.poll_watcher();
+        self.poll_watcher(&ctx);
         self.poll_link(&ctx);
         self.shortcuts(&ctx);
         self.auto_save(&ctx);
@@ -1297,19 +1507,22 @@ impl eframe::App for App {
             .show(ui, |ui| self.status_bar(ui, &ctx));
 
         if self.show_side {
-            egui::Panel::left("side")
+            // The default size applies only before egui has a size for the panel: the
+            // session's width at startup.
+            let r = egui::Panel::left("side")
                 .resizable(true)
-                .default_size(248.0)
+                .default_size(self.side_w)
                 .size_range(180.0..=420.0)
                 .frame(Frame::NONE.fill(theme::BG_PANEL))
                 .show(ui, |ui| self.side_panel(ui, &ctx));
+            self.side_w = r.response.rect.width();
         }
 
         if self.show_output {
             let max = (ctx.content_rect().height() * 0.6).max(120.0);
-            egui::Panel::bottom("output")
+            let r = egui::Panel::bottom("output")
                 .resizable(true)
-                .default_size(180.0)
+                .default_size(self.bottom_h)
                 .size_range(96.0..=max)
                 .show_separator_line(false)
                 .frame(Frame::NONE.fill(theme::BG_CODE))
@@ -1320,6 +1533,7 @@ impl eframe::App for App {
                         self.act(a);
                     }
                 });
+            self.bottom_h = r.response.rect.height();
         }
 
         egui::CentralPanel::default()
@@ -1327,9 +1541,31 @@ impl eframe::App for App {
             .show(ui, |ui| self.central(ui, &ctx));
 
         self.sheet_ui(&ctx);
-        if let Some(command) = self.palette.ui(&ctx, &self.keymap) {
-            self.run(command, &ctx);
+        self.confirm_replace_ui(&ctx);
+        let lines = self.editors.active_lines();
+        let src = Sources {
+            keymap: &self.keymap,
+            index: self.folder.as_ref().map(|f| &f.index),
+            recent: &self.recent,
+            root: self.folder.as_ref().map(|f| f.root.as_path()),
+            lines,
+        };
+        match self.palette.ui(&ctx, &src) {
+            Some(Pick::Command(command)) => self.run(command, &ctx),
+            Some(Pick::File(path, line)) => {
+                self.open_file(&path);
+                if let Some(l) = line {
+                    self.jump(&path, l, 1);
+                }
+            }
+            Some(Pick::Line(l, c)) => {
+                if let Some(p) = self.editors.active_path().map(Path::to_path_buf) {
+                    self.jump(&p, l, c);
+                }
+            }
+            None => {}
         }
+        self.track_recent();
         self.update_title(&ctx);
         self.tick_session(&ctx);
         self.screenshot(&ctx);

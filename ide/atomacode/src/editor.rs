@@ -115,6 +115,29 @@ impl Editors {
         self.find.show_bar(replace, selected);
     }
 
+    /// The active buffer's selected text, if any (seeds Search, §4.23).
+    pub fn selected_text(&self) -> Option<String> {
+        let b = self.bufs.get(self.active?)?;
+        let sel = b.text.selections().primary().range();
+        (!sel.is_empty()).then(|| b.text.rope().slice(sel).to_string())
+    }
+
+    /// The unsaved text of every dirty buffer, by path (Search reads these, not disk).
+    pub fn dirty_texts(&self) -> std::collections::HashMap<PathBuf, String> {
+        self.bufs
+            .iter()
+            .filter(|b| b.dirty)
+            .map(|b| (b.path.clone(), b.text.text()))
+            .collect()
+    }
+
+    /// The active buffer's line count, as people count lines (Go to line).
+    pub fn active_lines(&self) -> Option<usize> {
+        self.bufs
+            .get(self.active?)
+            .map(|b| line_count(b.text.rope()))
+    }
+
     /// F3 / Shift+F3: the next or previous match of the current query; opens the bar when
     /// there is no query yet.
     pub fn find_step(&mut self, forward: bool) {
@@ -452,6 +475,57 @@ impl Editors {
                 file_name(&b.path)
             ))
         }))
+    }
+
+    /// Opens `path` if needed, activates it, selects `len` chars from 1-based `line:col`
+    /// (clamped to the text), scrolls the selection into view and focuses the editor
+    /// (a search result, §4.23).
+    pub fn select_at(
+        &mut self,
+        path: &Path,
+        line: usize,
+        col: usize,
+        len: usize,
+    ) -> Result<(), String> {
+        self.open(path)?;
+        let Some(b) = self.active.and_then(|i| self.bufs.get_mut(i)) else {
+            return Ok(());
+        };
+        let rope = b.text.rope();
+        let l = line.clamp(1, rope.len_lines()) - 1;
+        let end = rope.line_to_char(l) + rope.line(l).len_chars();
+        let at = (rope.line_to_char(l) + col.saturating_sub(1)).min(end);
+        let head = (at + len).min(rope.len_chars());
+        b.text
+            .set_selections(Selections::single(Selection { anchor: at, head }));
+        b.view.reveal_caret();
+        b.view.request_focus();
+        Ok(())
+    }
+
+    /// Replace all in files (§4.23) for an open buffer: every match of `m` replaced as one
+    /// undo step, and the buffer marked dirty. `None` when `path` is not open.
+    pub fn replace_all_in(
+        &mut self,
+        path: &Path,
+        m: &crate::find::Matcher,
+        with: &str,
+    ) -> Option<usize> {
+        let i = self.find(path)?;
+        let b = &mut self.bufs[i];
+        let rope = b.text.rope();
+        let ranges = crate::find::find_all(rope, m);
+        let texts: Vec<String> = ranges
+            .iter()
+            .map(|r| crate::find::replacement_for(m, rope, r, with))
+            .collect();
+        let edits = ranges.iter().cloned().zip(texts.iter().map(String::as_str));
+        if let Some(cs) = ChangeSet::replace(rope.len_chars(), edits) {
+            b.text.edit(cs, EditKind::Other, 0.0);
+            b.dirty = true;
+            b.edited_at = Some(Instant::now());
+        }
+        Some(ranges.len())
     }
 
     /// Requests keyboard focus for the code view on the next frame (Esc from panels).

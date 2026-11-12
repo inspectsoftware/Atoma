@@ -37,9 +37,19 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Deeper sourcemaps show the SOURCEMAP ERROR state.
 - **Clicking a file in the Files tree keeps keyboard focus in the tree.** Press Esc or click the code to type (§7 does not say which should happen).
 - **Find (§4.21) is limited:**
-  - It searches literal text only; regex would need the `regex` crate.
-  - Each query or text change rescans the whole file, so there is no incremental search yet.
+  - Each query or text change rescans the whole file, line by line, so there is no incremental search yet.
   - Replace all replaces at most the first 10,000 matches (`find.rs`, `MAX_MATCHES`).
+  - A match never spans a line break, in regex mode too. That is by design (§4.21), but a pattern like `a\nb` finds nothing.
+
+## AtomaCode search, Go to file and layout v2 (ADR 0008)
+
+- **The first time search results are drawn, one frame takes about 20 ms.** egui rasterizes the glyphs of the new text in that frame. Measured: 19.1 and 20.7 ms on the first draw. Once the glyphs are rasterized, the worst frame while 10,000 results stream in is 10.9 ms (`search.rs`, `bench_search_10k_files`).
+- **No loading orb:** `Searching… {n} results` and `Indexing… {n} files` are text only; §5 and §6 call for the 14px orb.
+- **Search results are not live.** A change on disk to a file in the results only offers `Search again`.
+- **Replace all refuses when the results hit the 10,000 cap,** and asks you to narrow the search.
+- **Files that aren't open have no undo after Replace all** (ADR 0008, by design); the confirmation says so.
+- **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
+- **The bottom panel tabs and the agent panel slot are not built.** With only Output shipped, the header looks as before (ADR 0008 decision 4).
 - **Undo is limited:**
   - The history has no size limit.
   - Every Backspace or Delete press is its own undo step. Only typed word characters group, per ADR 0006.
