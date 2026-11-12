@@ -350,7 +350,7 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 
 **Visual.** Flush panels separated by 1px `#232126` hairlines. There are no gaps, shadows or cards at panel level.
 
-**egui 0.36 notes.**
+**egui notes** (written for 0.36; AtomaCode is on 0.37 since roadmap M2a).
 - **Visuals:**
   - `dark_mode = true`, `panel_fill = #0F0E11`, `window_fill = #16151A`, `extreme_bg_color = #0C0B0E`, `code_bg_color = #0C0B0E`, `faint_bg_color = #1B1A1F`
   - `selection.bg_fill = #213229`
@@ -623,7 +623,7 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
    - Content height is `line_count * 20 + 16`.
    - Content width is the longest line's char count times the mono advance, plus the gutter and margins. Cache it per buffer revision. This is an estimate for monospace text; tabs and wide characters can exceed it.
    - Only lines that intersect the viewport rect are laid out and painted.
-   - Focus: the widget allocates its rect with `Sense::click_and_drag()`. While focused it keeps Tab, the arrow keys and Esc handling, as `TextEdit::lock_focus(true)` did. Check the egui 0.36 focus-lock API while coding.
+   - Focus: the widget allocates its rect with `Sense::click_and_drag()`. While focused it keeps Tab, the arrow keys and Esc handling, as `TextEdit::lock_focus(true)` did, through `Memory::set_focus_lock_filter`.
 2. **Pinned gutter.** Paint the gutter after the lines, pinned to the viewport's left edge: an opaque `#0C0B0E` rect over `[clip.left, clip.left + gutter_w]`, then the numbers for the visible lines. Text scrolled sideways slides under the gutter. Do not lay the gutter out beside the text inside the scroll area, or it scrolls away horizontally.
 3. **Bands.** Paint the current-line, selection and jump bands before each visible line's text. They come from the model's selections and jump line. The widget paints in order, so no `Shape::Noop` reservation is needed.
 4. **One row per line.** Wrap must stay off, so there is exactly one row per line. The gutter, the bands and hit-testing depend on this.
@@ -774,7 +774,7 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 
 **egui notes.**
 - `egui::Modal::new(id).frame(..).area(Area::new(id).anchor(Align2::CENTER_BOTTOM, [0.0, -96.0]))`.
-- `Modal::area` exists in 0.37. If it is missing in 0.36, centre the sheet.
+- `Modal::area` exists in 0.36 and 0.37; the sheet uses it with `Modal::default_area`.
 - Window close: when `close_requested()` fires with dirty buffers, send `ViewportCommand::CancelClose` and open the sheet. After `Save all` succeeds, or after `Don't save`, send `ViewportCommand::Close`.
 
 ### 4.20 Command palette
@@ -956,6 +956,7 @@ Global shortcuts are consumed before the panels are drawn.
 
 - **Contrast.** Ratios were computed with the WCAG formula. They have not been checked on a real display at 100% or 125% scaling.
 - **egui API names.**
+  - **egui 0.37 (roadmap M2a):** screenshots use `Context::request_screenshot` with a callback; ids use `Id::unique` (`Id::new` is deprecated); `Ui::id` is `Ui::scope_id`; scroll state reads `clamped_offset()`; `default_fonts` must be enabled explicitly.
   - Verified against egui 0.36.2 (vendored in rustudio) and eframe 0.36.2: `App::ui`, `Panel::left/bottom(..).show(ui, ..)`, `CentralPanel::show(ui, ..)`, `TextEdit::frame(Frame::NONE)`, the layouter signature, `TextEditState::load/store`, `CCursorRange::one(CCursor::new(..))`, `consume_shortcut`, `ScrollArea::vertical_scroll_offset`.
   - Since ADR 0006, the `TextEdit` names above matter only for single-line fields. The code view uses `ScrollArea::show_viewport`, `Painter`, `Event` and `PlatformOutput.ime`.
   - Still to check while coding: `Modal::area`, the focus-lock API for the code view, and whether `consume_key` for Alt+R / Alt+K also stops a text event.

@@ -34,12 +34,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev desktop-file-utils
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev desktop-file-utils xvfb mesa-vulkan-drivers libgl1-mesa-dri
       - if: runner.os == 'Windows'
         run: choco install innosetup -y --no-progress
 
+      # The AGENTS.md gates: formatting and lints with warnings denied (once, on Linux).
+      - name: Format and lint
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all --check
+          cargo clippy -p atomacode --all-targets -- -D warnings
       - name: Test
         run: cargo test -p atomacode
 
@@ -80,6 +88,14 @@ jobs:
           sudo apt-get install -y "./$deb"
           desktop-file-validate /usr/share/applications/atomacode.desktop
           pwsh scripts/smoke-installed.ps1 /usr/bin/atomacode
+          # Experimental: open the installed app's window under a virtual display with software
+          # rendering and take a screenshot. Kept non-fatal until runs show it is stable.
+          if timeout 120 xvfb-run -a /usr/bin/atomacode --screenshot /tmp/atomacode-shot.ppm \
+              && head -c 2 /tmp/atomacode-shot.ppm | grep -q P6; then
+            echo "window smoke: ok"
+          else
+            echo "::warning::window smoke test failed (experimental, not fatal)"
+          fi
           sudo apt-get remove -y atomacode
           test ! -e /usr/bin/atomacode || { echo "removing atomacode left /usr/bin/atomacode"; exit 1; }
 

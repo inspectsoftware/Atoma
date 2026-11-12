@@ -100,7 +100,7 @@ struct TextEditView {
 
 impl TextEditView {
     fn ui(&mut self, ui: &mut Ui) {
-        let id = Id::new("code");
+        let id = Id::unique("code");
         let Self {
             text,
             cache,
@@ -194,7 +194,7 @@ fn textedit_report(lines: usize) -> Report {
         frame(&ctx, &mut t, vec![], &mut |ui| view.ui(ui));
     }
     assert!(
-        ctx.memory(|m| m.has_focus(Id::new("code"))),
+        ctx.memory(|m| m.has_focus(Id::unique("code"))),
         "editor never got focus"
     );
 
@@ -238,7 +238,7 @@ fn code_view_report(lines: usize) -> Report {
     let mut doc = Document::new(&text);
     let mid = doc.rope().len_chars() / 2;
     doc.set_selections(Selections::single(Selection::caret(mid)));
-    let mut view = CodeView::new(Id::new("code"));
+    let mut view = CodeView::new(Id::unique("code"));
     view.request_focus();
     let mut t = 0.0;
     for _ in 0..5 {
@@ -247,7 +247,7 @@ fn code_view_report(lines: usize) -> Report {
         });
     }
     assert!(
-        ctx.memory(|m| m.has_focus(Id::new("code"))),
+        ctx.memory(|m| m.has_focus(Id::unique("code"))),
         "code view never got focus"
     );
 

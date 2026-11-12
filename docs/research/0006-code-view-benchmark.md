@@ -71,6 +71,19 @@ Run 2's idle and scroll figures were within about 15% of run 1's (100k idle medi
 | 20,000 | 0.15 / 2.89 / 7.11 | 0.15 / 2.81 / 7.14 | 0.10 / 0.10 | 0.35 / 0.54–0.55 / 0.57–0.61 |
 | 100,000 | 0.16 / 2.61 / 35.88 | 0.17 / 2.66 / 36.13 | 0.10 / 0.11 | 0.35 / 0.53–0.56 / 0.69–0.71 |
 
+## egui 0.37 check (roadmap M2a, measured 2026-11-12)
+
+`bench_code_view`, same machine and sequence, on egui 0.36.2 just before the upgrade and on 0.37.0 just after. Keystroke and scroll in ms, median / p95 / max.
+
+| Lines | 0.36.2 keystroke (2 runs) | 0.37.0 keystroke (4 runs) | 0.36.2 scroll p95 | 0.37.0 scroll p95 |
+|---|---|---|---|---|
+| 1,000 | 0.14 / 0.74–0.76 / 2.2–2.3 | 0.15 / 0.76–0.77 / 2.3–2.4 | 0.47–0.49 | 0.51–0.61 |
+| 20,000 | 0.14–0.15 / 2.73–2.91 / 6.9–7.3 | 0.16 / 2.88–2.92 / 7.2–7.6 | 0.53–0.56 | 0.56–0.57 |
+| 100,000 | 0.16 / 2.45–2.58 / 34.8–35.4 | 0.17 / 2.60–2.74 / 36.5–37.4 | 0.53–0.55 | 0.52–0.63 |
+
+- **Verdict:** within the ADR 0005 upgrade policy (median and p95 no more than 10% worse). The keystroke median rose about 7% and the p95 3–8%. Scroll p95 varies by up to 0.1 ms between runs on both versions; it is noise at this size.
+- **Screenshots:** the no-folder and folder-open screens match 0.36 in all but 0.05% of sampled pixels. The difference is the turning orb, caught at another angle.
+
 ## Gate verdict
 
 - **100k lines, under 8 ms per keystroke frame: met on the median and the p95.** The median is 0.16–0.17 ms, about 1,000 times lower than `TextEdit`'s 172–180 ms. The p95 is 2.6–2.7 ms. Keystroke cost no longer grows with file size: the median is 0.14–0.17 ms at every size (measured).

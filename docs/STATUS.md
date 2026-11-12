@@ -84,7 +84,13 @@ Record each decision as an ADR in `docs/decisions/`.
   - **Smoke test:** `scripts/smoke-installed.ps1`. The installed binary loads and runs `--help`; the window is not opened, because CI has no reliable GPU.
   - **CI:** `.github/workflows/installers.yml` runs the tests, builds, installs, smoke-tests and uninstalls on Windows, macOS and Ubuntu 22.04 for every push to main, every pull request and every `v*` tag, and attaches the installers to the release on tags.
   - **Checked locally:** the Windows path end to end (build, silent install, smoke test, shortcut, uninstall).
-  - **Not run anywhere yet:** the macOS and Linux script and the workflow itself. They run once the repo is pushed to a GitHub remote you own; it has no remote yet.
+  - **CI:** the repo is on GitHub (`inspectsoftware/Atoma`, private) since 2026-11-12. The first workflow run passed on all three OSes, including the macOS and Linux packaging.
+- **v1 roadmap approved (2026-11-12):** `docs/ROADMAP.md`, milestones M2a to M13 with spikes S1–S3 and the definition of "v1 done".
+- **M2a done (2026-11-12):**
+  - egui/eframe 0.37; ADR 0005 amended with a policy for tracking egui releases.
+  - The benchmark stays within 10% (research 0006), and screenshots match.
+  - CI now runs `cargo fmt --check` and `clippy -D warnings`, plus an experimental window smoke test under xvfb on Linux, which can't fail the build.
+  - Unused code removed: `ChangeSet::len_before`, `FileTree::root`, `Output::is_empty` and `rustudio::find_project_file`, with its test.
 2. Owner decisions still open from research 0005, section 4: the egui 0.37 upgrade (before or right after M1), the async runtime, the agent model, and Claude subscription use.
 
 Paused: `ARCHITECTURE.md` for the Week 4 prototype (subset S0).

@@ -1,0 +1,334 @@
+# Roadmap: AtomaCode v1 (IDE and agent harness)
+
+- Status: **approved** by the owner on 2026-11-12. The scope is frozen: changes need the owner's approval. Progress is tracked in `docs/STATUS.md`.
+
+## Context
+
+AtomaCode (Rust, egui, `ide/atomacode`) is now a working editor:
+- M1 editor core: a rope buffer, a custom code view, a per-line Luau lexer;
+- all the skeleton modules;
+- find/replace, and a command registry with a palette;
+- installers for 3 OSes, with CI that passes.
+
+The owner asked for a plan that runs until nothing is left (2026-11-12) and chose:
+- **Scope:** IDE plus harness up to v1.0. The Atom language gets its own plan afterwards.
+- **Harness v1 agents:** Claude Code (through `claude-agent-acp`, driving the user's own installed, logged-in CLI; the product is never called "Claude Code"), Codex (`codex-acp`), Gemini CLI (`--acp`), and any custom ACP command.
+- **egui 0.36 → 0.37 is the first step.**
+
+**Sources:**
+- `docs/research/0005-ide-and-harness-needs.md`, the build order and gap table;
+- a planning pass over the code and docs on 2026-11-12, which checked the ACP and rmcp dependency lists on crates.io and the egui 0.37 changelog.
+
+**Facts that shape the plan:**
+- The `agent-client-protocol` 5.2.0 crate needs only `futures`. tokio appears only as a dev-dependency, so the UI process can stay on threads.
+- `rmcp` needs tokio.
+- egui 0.37 breaks four things here:
+  - `default_fonts` is no longer a default feature, which affects the fallback chain in `theme.rs`;
+  - `ViewportCommand::Screenshot` now takes a callback, which breaks `--screenshot` in `app.rs`;
+  - `Id::new` and `Ui::id` change, to `scope_id`;
+  - the `fonts_mut` borrow changes.
+- CI runs only `cargo test`, not `fmt --check` or `clippy -D warnings`.
+- STATUS.md still says the installer workflow has never run.
+
+## How every milestone runs (the AGENTS.md loop)
+
+1. **Before code:** an ADR or design-spec section, plus the owner's approval for any new crate.
+2. **The smallest complete code, with tests:**
+   - unit and property tests;
+   - headless egui tests;
+   - a fake agent, server or adapter where needed.
+3. **Benchmarks against a recorded baseline** for anything touching performance. `bench.rs` and research docs hold the numbers.
+4. **Checks:**
+   - `cargo fmt`, `cargo clippy`, tests, a release build;
+   - screenshots via `--screenshot` with a temporary hook, reverted afterwards;
+   - a new installer or smoke step if anything new ships;
+   - CI green on all 3 OSes.
+5. **Docs:** update STATUS, KNOWN_ISSUES and the design spec.
+6. **Ship:** commit and push.
+
+## Milestones, in dependency order
+
+Sizes are estimates: S is small, M medium, L large.
+
+### M2a: egui 0.37 and CI gates (S). First.
+- **egui:**
+  - bump `egui`/`eframe` in `ide/atomacode/Cargo.toml` and enable `default_fonts`;
+  - port `--screenshot` (`app.rs`, `screenshot()`) to the callback form;
+  - migrate the `Id`, `scope_id`, `Panel` and `fonts_mut` call sites;
+  - try `Modal::area` for the §4.19 sheet.
+- **CI:** add `cargo fmt --check` and `cargo clippy --all-targets -D warnings` to `.github/workflows/installers.yml`. Try a smoke test that opens the window (Linux with xvfb, Windows with WARP), and keep it where it is stable.
+- **Optional:** `egui_kittest` as a dev-dependency, for headless UI tests.
+- **Docs:** amend ADR 0005 decision 3 (0.37, plus a policy for tracking egui releases), and fix STATUS.
+- **Verified by:**
+  - the research 0006 benchmark on 0.36 and then 0.37: median and p95 no more than 10% worse;
+  - before and after screenshots of the §5 states;
+  - CI green.
+
+### M2b: Ctrl+P, Ctrl+G, project search, layout v2 (M)
+- **Layout v2 spec first, for the owner's review:**
+  - side views: Files | Instances | Search | Source control;
+  - bottom tabs: Output | Problems | Terminal | Debug;
+  - a right-hand Agent panel.
+  - `paint::segmented` grows to N segments.
+- **File finder:** Ctrl+P reuses `commands::Palette` and `commands::fuzzy`, over a gitignore-aware walk that watcher events keep current.
+- **Ctrl+G** goes to a line.
+- **Project search (Ctrl+Shift+F), in a new `search.rs`:**
+  - literal or regex, with case, whole-word and glob options;
+  - dirty buffers are searched from their ropes;
+  - results stream in, grouped by file, and can be cancelled; a click opens via `Editors::jump_to`;
+  - Replace in files goes through `Document::edit`.
+- **Regex in the in-file find bar** (`find.rs`).
+- **Crates:** `ignore`, `grep-searcher`, `grep-regex`, `regex`.
+- **Verified by:**
+  - a benchmark of fuzzy matching over 50k paths: under 8 ms per keystroke;
+  - project search on 10k files: first hit under 200 ms, no frame over 16 ms.
+
+### M3: Settings, keymap, session restore, save safety (M)
+- **New modules:** `settings.rs`, `session.rs`.
+- **Settings:** layered default < user < workspace (`.atomacode/settings.toml`), reloaded live, with reserved sections for `lsp`, `agents` and `terminal`.
+- **Keymap file** (key, command, when; chords; `-command` to remove). `commands::COMMANDS` stays the defaults.
+- **Workspace trust:** a workspace may not set executables until the user trusts the folder.
+- **Hot exit and session restore:** folder, tabs, carets, scroll and unsaved text.
+- **Atomic save** (temp file then rename), after checking how rustudio's file sync reacts to a rename.
+- **Smaller items:** an auto-save option; relative tab tooltips.
+- **Crate:** `toml`.
+- **ADR:** "Configuration and workspace trust".
+- **Verified by:** layering and trust tests; crash then restore gives exact bytes; a failure injected mid-save leaves the original intact.
+
+### M4: Process and protocol foundation (S–M)
+- **`proc.rs`:**
+  - PATH/PATHEXT resolution, with npm `.cmd` shims resolved to `node.exe <script>` and nothing through `cmd.exe`;
+  - `CREATE_NO_WINDOW`; a kill-on-close Job Object on Windows and a process group on Unix;
+  - reader threads feeding channels;
+  - on macOS and Linux, capture the login-shell environment.
+- **`rpc.rs`:** `Content-Length` JSON-RPC, for LSP and DAP.
+- **Output channels and a log file.**
+- **`markdown.rs`:** streaming, lays out only what is visible.
+- **`diff.rs`:** text diffs to hunks and to a `buffer::ChangeSet`.
+- **A single edit-listener seam** on `Document`, used by LSP sync, the agent action log and the git gutter.
+- **Crates:** `windows-sys` direct with reviewed `unsafe` (or `process-wrap`), `pulldown-cmark`, `imara-diff`.
+- **ADR:** "Concurrency and processes": no tokio in the UI process; std threads; one `futures` executor thread per ACP connection.
+- **Verified by:**
+  - framing tests; shim-resolution tests;
+  - a grandchild killed with its parent, on 3 OSes;
+  - a property test that `ChangeSet(diff(a, b))` applied to `a` gives `b`;
+  - Markdown with 5k lines under 8 ms per frame.
+
+### M5: Harness MVP over ACP (L)
+- **New modules:** `agent.rs`, `acp.rs`, `thread.rs`, `agent_ui.rs`, `review.rs`.
+- **Agent registry:**
+  - presets for Claude, Codex and Gemini, plus custom commands from settings;
+  - detection: ready, not installed or not logged in, with guidance text;
+  - each agent shown under its own name.
+- **ACP calls:** `initialize` (fs read and write on, terminal off until M8), `authenticate`, `session/new`, `session/prompt`, `session/cancel`, `session/set_mode`, and `session/load` where offered.
+- **Thread/Turn/Item model**, stored as an append-only JSONL log.
+- **UI:**
+  - a streaming transcript: Markdown, thoughts, tool cards, plans;
+  - a composer with the editor selection attached;
+  - inline approval cards (pending ones answer `cancelled` on cancel);
+  - a mode picker, starting in ask mode on Windows.
+- **Client-owned files:**
+  - `fs/read_text_file` returns unsaved buffer text;
+  - `fs/write_text_file` is confined to the session cwd;
+  - writes become a diffed `ChangeSet` as their own undo group, then an atomic disk write. The watcher's hash check in `editor.rs` already ignores our own writes.
+- **Per-turn review:** a read-only diff with Reject file. Agents that write to disk themselves fall back to the tool-call diff plus the existing CHANGED ON DISK banner.
+- **Crates:** `agent-client-protocol` pinned to `=5.2.x`, and `futures`.
+- **ADRs:**
+  - "Harness architecture";
+  - "Agent policy": the user's own CLI for Claude with the Agent SDK terms quoted, naming, no bundled adapters, Node.js as a prerequisite for codex-acp and Gemini, and the permission default.
+- **Verified by:**
+  - A fake ACP agent test binary in CI on 3 OSes. Scenarios: streaming, allow/reject/cancel, unsaved reads, exact-byte writes, `..\` rejected, crash leaves no orphans, JSONL recovery.
+  - Transcript with 2k items under 8 ms per frame; zero repaints when idle.
+  - A manual run on 19044 with real Claude, Codex and Gemini, with their versions recorded.
+
+### M6: LSP core with luau-lsp (L)
+- **New modules:** `lsp.rs`, `problems.rs`, `completion.rs`.
+- **P0:**
+  - lifecycle; incremental `didChange` in UTF-16, from `buffer::Edit` and `Document::position_utf16`;
+  - diagnostics, `workspace/configuration`, `registerCapability`;
+  - progress shown in the status bar; restart on crash; watched files.
+- **P1:**
+  - completion and resolve, with a popup of our own; hover via `markdown.rs`; signature help;
+  - F12 and Ctrl+Click definition; references in the Search view;
+  - Ctrl+Shift+O and Ctrl+T symbols; rename and code actions, applied through buffers.
+- **Formatting:** StyLua as an external formatter, with format on save.
+- **Problems tab, squiggles, F8 through diagnostics.**
+- **A size limit** above which LSP is off.
+- **A decorations seam** in `code_view.rs`, reused by git and DAP.
+- **Crate:** `lsp-types` 0.97, pinned.
+- **ADR:** "LSP client".
+- **Verified by:**
+  - fake-server tests;
+  - a property test that random edits produce `contentChanges` equal to the buffer;
+  - CI with a pinned luau-lsp: a diagnostic, a completion after `game:`, a cross-file definition;
+  - 100k lines with LSP attached: median under 8 ms per keystroke.
+
+### M7: Editing completeness (M–L)
+- **Typing aids:** auto-indent and Luau dedent, bracket matching and auto-close, Ctrl+/ comment toggle.
+- **Line commands:** move, duplicate, delete, select line, triple-click.
+- **Multi-cursor UI:** Alt+Click, Ctrl+Alt+Up/Down, Ctrl+D, Ctrl+Shift+L, column select. `buffer::Selections` already supports it.
+- **Folding:** by indent and by LSP. This ends "one row per line", so it amends ADR 0006 and §4.12.
+- **MRU order for Ctrl+Tab.**
+- **Status bar:** indentation, line ending, encoding.
+- **Known issues fixed:**
+  - an undo cap and grouping for Backspace runs;
+  - drag auto-scroll; horizontal width shrinks again;
+  - the 36 ms lexing stall (stop once the lexer state converges);
+  - `\` string continuation;
+  - caret moves by grapheme; IME preedit drawn inline;
+  - the tab strip scrolls with the vertical wheel.
+- **Crate:** `unicode-segmentation`.
+- **Verified by:**
+  - operation tests; a property test that N carets typing equals N independent inserts;
+  - benchmarks for 100 carets and 5k folds, and the first deep jump at 100k lines with max under 16 ms;
+  - a manual check with the Japanese IME.
+
+### M8: Terminal (M–L)
+- **Feature:** terminal tabs in the bottom panel, running `pwsh` → `powershell` → `cmd` on Windows, or `$SHELL`.
+- **Renderer of our own:** grid to `LayoutJob`, selection, copy and paste, scrollback, resize, `path:line` links. It repaints only on output.
+- **ACP wiring:** advertise `terminal`; `terminal/*` shows live output inside tool cards; `auth.terminal` becomes a "Log in" button.
+- **Crate:** `alacritty_terminal` 0.26. egui_term is a reference only.
+- **ADR:** "Terminal backend".
+- **Verified by:** VT-to-grid tests; a shell round-trip in CI on each OS; a 200k-line burst with no frame over 33 ms; zero repaints when idle.
+
+### M9: Git through the CLI (M–L)
+- **Detection:** git and a minimum version. Without git, features turn off cleanly with guidance.
+- **Status and gutter:** `status --porcelain=v1 -z` in the Files tree and a Source control view; an `imara-diff` gutter computed off the UI thread.
+- **Staging and commits:**
+  - stage or unstage a file or a hunk (`git apply --cached`); discard a hunk via a `ChangeSet`;
+  - commit and amend; branch switch and create;
+  - fetch, pull and push in the background (`GIT_TERMINAL_PROMPT=0`).
+- **History and conflicts:** blame for the current line; a diff against HEAD; conflicted files flagged.
+- **Installers:** the Inno Setup git check, and `Recommends: git` in the `.deb`.
+- **ADR:** "Git through the CLI".
+- **Verified by:** porcelain fixture tests; temp-repo tests in CI, including `autocrlf` and git missing; status on 50k files never blocks the UI.
+
+### M10: Harness isolation and review (M–L)
+- **Worktrees:** one per thread, with cleanup.
+- **Checkpoints:** one per turn in `refs/atomacode/checkpoints/...`, built with a temporary `GIT_INDEX_FILE`, so the user's index and branch are untouched.
+- **Diffs:** the per-turn diff compares checkpoint trees, so changes made from a shell are caught too.
+- **Review:** per-hunk accept or reject; "restore to before this turn", files only (ACP can't rewind the conversation); apply a worktree back to the main folder.
+- **ADR:** "Checkpoints and worktrees".
+- **Verified by:**
+  - the user's index, tree and HEAD are unchanged after checkpointing;
+  - restore is byte-exact for CRLF, binary, deleted and new files;
+  - a fake agent writing straight to disk still produces a diff.
+
+### M11: Harness parity with T3 and Zed (L)
+- **Parallel sessions:** status groups and badges, plus attention requests when an agent waits or finishes.
+- **Turn controls:** usage and cost; slash commands from the agent, in the composer and the palette; a plan view; queuing while a turn runs; model and config pickers.
+- **Context:** mentions for files, the selection, diagnostics and symbols, plus images.
+- **Follow mode:** the editor follows the agent.
+- **Resume** after a restart.
+- **AtomaCode as an MCP server:**
+  - `atomacode --mcp-stdio` bridges over loopback with a per-session token;
+  - tools: `get_diagnostics`, `get_open_editors`, `get_selection`, `reveal`;
+  - passed in `session/new.mcpServers`, together with the user's own MCP servers.
+- **Crates:** `rmcp` + tokio in the bridge process only, or a hand-written subset. Decided after M6.
+- **ADR:** "AtomaCode as MCP server".
+- **Verified by:**
+  - 4 concurrent fake sessions with no cross-talk; one crash leaves the others running;
+  - the `--mcp-stdio` handshake added to the installer smoke test;
+  - Claude, Codex and Gemini each call `get_diagnostics`.
+
+### M12: Tasks, language registry, debugging (M; DAP is L and conditional)
+- **Tasks** (`.atomacode/tasks.toml`):
+  - shell or process tasks, `dependsOn`, background tasks;
+  - run in a terminal; Ctrl+Shift+B;
+  - problem matchers feed Problems; behind the trust gate.
+- **Language registry in settings:** globs → LSP command and comment tokens, highlighted with semantic tokens.
+- **DAP, only if spike S3 says go:**
+  - launch configurations, gutter breakpoints;
+  - stack, variables, watch, a debug console;
+  - `runInTerminal`.
+  - Hand-written types over `rpc.rs`.
+- **ADR:** "DAP scope for v1".
+
+### M13: Hardening and the v1.0 release (M–L)
+- **Accessibility:**
+  - an AccessKit text node for the code view;
+  - names on every input; a keyboard-reachability audit;
+  - Narrator and NVDA checklists;
+  - DPI checked at 100, 125 and 150%.
+- **Remaining known issues:** async folder and sourcemap loading with the orb, deep sourcemaps, local times in Output. Everything else is fixed or signed off by the owner.
+- **Signing and notarization:**
+  - Windows Authenticode;
+  - macOS Developer ID, notarization and stapling.
+- **Release:**
+  - third-party licence notices; user docs on prerequisites (git, Node, logging in to each agent);
+  - a release-candidate soak; tag `v1.0.0`.
+- **ADR:** "Signing and distribution".
+
+### Spikes (throwaway; each ends in a research doc)
+- **S1, ACP on Windows (gates M4/M5).** Drive the 5.2 crate from a std thread running a `futures` executor, against claude-agent-acp (the user's `claude.exe`), codex-acp, `gemini --acp` and a custom command. Record for each:
+  - capabilities; what happens when not logged in; its modes;
+  - **whether it edits through `fs/write_text_file` or writes to disk itself**;
+  - `terminal/*` use; cancel, and killing its process tree;
+  - startup time and memory.
+- **S2, luau-lsp against a rustudio project (gates M6).** Does the sourcemap resolve requires? Where do the Roblox definitions come from? Which position encoding and diagnostics model does it use?
+- **S3, a Luau debug adapter (gates DAP in M12).** Does one exist, and what does rustudio's VM expose?
+
+## Order and parallel work
+
+- **Wave 0:** M2a alone.
+- **Wave 1:** M2b, M3, S1, S2 and S3 at once. M7 can start here, since it stays inside `buffer.rs` and `code_view.rs`. Start the signing paperwork now, because certificates take time.
+- **Wave 2:** M4, which is short.
+- **Wave 3:** M5, M6, M7, M8 and M9.
+- **Wave 4:** M10, M11, M12.
+- **Wave 5:** M13.
+- **Critical path:** M2a → M3 → M4 → M5 → M10 → M11 → M13.
+- **To avoid collisions** in `app.rs`, `commands.rs`, `editor.rs` and `code_view.rs`:
+  - reserve the layout v2 slots in M2b;
+  - make the keymap data-driven in M3;
+  - add the edit-listener seam in M4 and the decorations seam in M6.
+
+## Decisions to make at each milestone, with recommendations
+
+| Before | Decision | Recommendation |
+|---|---|---|
+| M2a | egui tracking policy; `egui_kittest` | Track within one milestone; yes |
+| M2b | `ignore`, `grep-*`, `regex`; layout v2 spec | Approve; `nucleo-matcher` only if the benchmark fails |
+| M3 | Settings format; trust rule; hot exit on by default; how rustudio reacts to rename | TOML; trust before any workspace-set executable runs |
+| M4 | Concurrency ADR; Job Objects as own `unsafe` or `process-wrap`; `pulldown-cmark`, `imara-diff` | No tokio in the UI process |
+| M5 | Thread persistence; Windows permission default; bundling adapters | JSONL; start in ask mode; detect, don't bundle |
+| M6 | luau-lsp bundled or detected; Roblox definitions source | Owner's call after S2 |
+| M7 | tree-sitter in v1; folding amendment; `unicode-segmentation` | tree-sitter out of v1; approve the rest |
+| M8 | `alacritty_terminal`; default shell | Approve; `pwsh` first |
+| M9 | Git as a prerequisite and its minimum version | Detect and document; never bundle |
+| M10 | Checkpoint refs in the user's repo; files-only restore | Allow, with a warning |
+| M11 | `rmcp` + tokio bridge, or a hand-written subset | Decide after M6 |
+| M12 | DAP in v1; extensions | DAP only with a rustudio adapter; settings-level registration only |
+| M13 | Code-signing certificate and Apple account; Linux formats beyond `.deb`; auto-update | Start early; no auto-update in v1 |
+
+## Definition of "v1 done": the point where nothing is left
+
+1. **Scope frozen** in `docs/ROADMAP.md`, created in M2a. New ideas go to a post-v1 list.
+2. **Every scope item exists** with its spec section, tests and a STATUS entry. No `todo!()` remains.
+3. **Harness checklist** on Windows 10 19044 with Claude, Codex, Gemini and one custom ACP command:
+   - thread, stream, allow and reject, change mode, cancel;
+   - review and reject a hunk;
+   - work in a worktree, restore a checkpoint;
+   - restart and resume;
+   - the agent calls `get_diagnostics` over MCP.
+4. **IDE checklist** on a rustudio sample project: LSP P0 and P1, terminal, the git flow, tasks, and DAP if in scope.
+5. **CI green on 3 OSes:** tests, fmt, `clippy -D warnings`, signed installers, the installed-binary smoke test (including `--mcp-stdio`), uninstall.
+6. **Benchmarks met at 100k lines with LSP and the git gutter on:**
+   - keystroke: median under 8 ms, p95 under 16 ms, max under 33 ms;
+   - transcript scroll: under 8 ms per frame;
+   - zero repaints when idle.
+7. **No data-loss or crash issue open.** Every remaining KNOWN_ISSUES entry is marked "accepted for v1" by the owner.
+8. **Accessibility checklist passes.**
+9. **Docs current:** STATUS, KNOWN_ISSUES, the design spec, ADRs, user docs, licence notices.
+10. **14-day release-candidate soak** with no P0 bugs; then the `v1.0.0` tag with signed installers.
+
+**Out of v1:**
+- the Atom language, which gets the next plan;
+- tree-sitter, soft wrap, WASM extensions, remote development;
+- native Codex or Claude drivers; the ACP registry browser;
+- multi-model fan-out, side chats, subagent trees, PR and forge integration, mobile;
+- a 3-way merge editor; bidi (if the owner accepts); OS toasts; auto-update.
+
+## Verification of the roadmap
+
+- Each milestone's "Verified by" list is its exit gate. A milestone isn't done until its tests and benchmarks pass, CI is green on 3 OSes, and STATUS records the measured numbers.
+- M2a was the first milestone; its results are in `docs/STATUS.md` and research 0006.

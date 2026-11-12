@@ -316,6 +316,8 @@ pub fn lex_line(src: &str, state: &mut LexState, out: &mut Vec<(Range<usize>, To
 /// never splitting a UTF-8 character. Must never panic, including on unterminated
 /// strings and comments (strings run to the end of the line, long brackets to the end of
 /// the file). Line breaks are `Plain`. The same lexer as [`lex_line`], run line by line.
+/// The code view lexes per line; tests and the benchmarks use this whole-text form.
+#[cfg(test)]
 pub fn tokenize(src: &str) -> Vec<(Range<usize>, Tok)> {
     let mut out = Vec::new();
     let mut state = LexState::default();

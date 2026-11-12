@@ -244,7 +244,7 @@ impl Palette {
         self.selected = self.selected.min(n.saturating_sub(1));
         let mut run = (enter && n > 0).then(|| rows[self.selected].0.command);
 
-        let id = Id::new("command-palette");
+        let id = Id::unique("command-palette");
         let frame = Frame::NONE
             .fill(theme::BG_SURFACE)
             .stroke(Stroke::new(1.0, theme::LINE_STRONG))

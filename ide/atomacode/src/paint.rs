@@ -921,9 +921,9 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                segmented(ui, Id::new("seg"), ["Files", "Instances"], sel);
+                segmented(ui, Id::unique("seg"), ["Files", "Instances"], sel);
                 clicks.0 |= pill(ui, "Off", PillKind::Disabled, PillSize::Inline).clicked();
-                hero_pill(ui, Id::new("hero"), "Open folder");
+                hero_pill(ui, Id::unique("hero"), "Open folder");
                 let style = ChipStyle {
                     fill: theme::BG_RAISED,
                     border: theme::LINE_STRONG,

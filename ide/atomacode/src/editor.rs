@@ -166,7 +166,7 @@ impl Editors {
         self.bufs.push(Buffer {
             path: path.to_path_buf(),
             text: Document::new(&text),
-            view: CodeView::new(Id::new(("code", path))),
+            view: CodeView::new(Id::unique(("code", path))),
             dirty: false,
             disk: DiskState::InSync,
             save_error: None,
@@ -420,7 +420,7 @@ impl Editors {
     /// when an action produced one.
     pub fn banner_ui(&mut self, ui: &mut Ui) -> Option<Status> {
         let i = self.active?;
-        let fade_id = Id::new(("banner", &self.bufs[i].path));
+        let fade_id = Id::unique(("banner", &self.bufs[i].path));
         let b = &self.bufs[i];
         let banner = match (&b.save_error, &b.disk) {
             (Some(e), _) => Banner::SaveFailed(e.clone()),

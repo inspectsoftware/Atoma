@@ -3,6 +3,8 @@
 //! §4.17, §4.19, §5–§7).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use egui::{
@@ -46,6 +48,8 @@ struct Shot {
     path: PathBuf,
     frames: u32,
     requested: bool,
+    /// Set by the screenshot callback once the file is written.
+    done: Arc<AtomicBool>,
 }
 
 pub struct App {
@@ -106,6 +110,7 @@ impl App {
                 path,
                 frames: 0,
                 requested: false,
+                done: Arc::new(AtomicBool::new(false)),
             }),
         };
         if let Some(dir) = args.folder {
@@ -542,7 +547,7 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(track), |ui| {
             paint::segmented(
                 ui,
-                Id::new("side-switch"),
+                Id::unique("side-switch"),
                 ["Files", "Instances"],
                 &mut self.side_tab,
             );
@@ -687,7 +692,7 @@ impl App {
         });
         if big {
             ui.add_space(20.0);
-            if paint::hero_pill(ui, Id::new("hero-open"), "Open folder").clicked() {
+            if paint::hero_pill(ui, Id::unique("hero-open"), "Open folder").clicked() {
                 self.pick_folder(ctx);
             }
             ui.add_space(8.0);
@@ -703,7 +708,7 @@ impl App {
 
     fn sheet_ui(&mut self, ctx: &egui::Context) {
         let Some(sheet) = self.sheet else { return };
-        let id = Id::new("unsaved-sheet");
+        let id = Id::unique("unsaved-sheet");
         let t = ctx.animate_bool_with_time_and_easing(id, true, 0.18, emath_cubic_out);
         let names: Vec<String> = match sheet {
             Sheet::CloseTab(i) => self
@@ -883,26 +888,29 @@ impl App {
         let Some(shot) = self.shot.as_mut() else {
             return;
         };
-        for ev in ctx.input(|i| i.raw.events.clone()) {
-            if let egui::Event::Screenshot { image, .. } = ev {
+        if shot.done.load(Ordering::SeqCst) {
+            self.quit_confirmed = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        shot.frames += 1;
+        if !shot.requested && shot.frames >= 90 {
+            shot.requested = true;
+            // egui 0.37 hands the image to a callback (on the render thread), not an event.
+            let (path, done, repaint) = (shot.path.clone(), shot.done.clone(), ctx.clone());
+            ctx.request_screenshot(move |image| {
                 let [w, h] = image.size;
                 let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
                 for p in &image.pixels {
                     ppm.extend_from_slice(&[p.r(), p.g(), p.b()]);
                 }
-                match std::fs::write(&shot.path, ppm) {
-                    Ok(()) => eprintln!("atomacode: screenshot written to {}", shot.path.display()),
-                    Err(e) => eprintln!("atomacode: screenshot {}: {e}", shot.path.display()),
+                match std::fs::write(&path, ppm) {
+                    Ok(()) => eprintln!("atomacode: screenshot written to {}", path.display()),
+                    Err(e) => eprintln!("atomacode: screenshot {}: {e}", path.display()),
                 }
-                self.quit_confirmed = true;
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-                return;
-            }
-        }
-        shot.frames += 1;
-        if !shot.requested && shot.frames >= 90 {
-            shot.requested = true;
-            ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));
+                done.store(true, Ordering::SeqCst);
+                repaint.request_repaint();
+            });
         }
         ctx.request_repaint_after(Duration::from_millis(16));
     }

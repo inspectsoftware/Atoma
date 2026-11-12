@@ -16,7 +16,7 @@ The current architecture of what exists in this repository. Plans live in `docs/
 
 ## AtomaCode
 
-A native egui 0.36 app (eframe, wgpu). It edits Luau today, for rustudio projects. Atom support comes later through a language server. The visual design is `docs/ATOMACODE_DESIGN.md`.
+A native egui 0.37 app (eframe, wgpu). It edits Luau today, for rustudio projects. Atom support comes later through a language server. The visual design is `docs/ATOMACODE_DESIGN.md`.
 
 ### Modules (`ide/atomacode/src/`)
 

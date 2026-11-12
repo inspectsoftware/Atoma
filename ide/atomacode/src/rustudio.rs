@@ -16,23 +16,6 @@ use crate::theme;
 /// The studio's display name in the UI. One place to change it if the product is renamed.
 pub const STUDIO_NAME: &str = "rustudio";
 
-/// The first `*.project.json` directly inside `root`, sorted by name.
-pub fn find_project_file(root: &Path) -> Option<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(root)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".project.json"))
-        })
-        .collect();
-    found.sort();
-    found.into_iter().next()
-}
-
 /// Where rustudio writes the sourcemap: `[sourcemap] path = "..."` in `root/rustudio.toml`
 /// if present (a minimal line scan of that one table; no TOML crate), else
 /// `root/sourcemap.json`. The configured path goes through [`contained_path`]; an escaping
@@ -305,7 +288,7 @@ impl InstanceTree {
             expanded: HashSet::new(),
             cursor: None,
             want_focus: false,
-            id: Id::new(("instances", root)),
+            id: Id::unique(("instances", root)),
         }
     }
 
@@ -623,16 +606,6 @@ mod tests {
             d.0.join("sourcemap.json"),
             "escaping path ignored"
         );
-    }
-
-    #[test]
-    fn project_file_is_first_by_name() {
-        let d = temp("proj");
-        assert_eq!(find_project_file(&d.0), None);
-        fs::write(d.0.join("b.project.json"), "{}").unwrap();
-        fs::write(d.0.join("a.project.json"), "{}").unwrap();
-        fs::write(d.0.join("project.json"), "{}").unwrap();
-        assert_eq!(find_project_file(&d.0), Some(d.0.join("a.project.json")));
     }
 
     #[test]

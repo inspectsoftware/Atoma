@@ -128,11 +128,11 @@ pub fn tree_ui(
         .auto_shrink([false; 2]);
     if let Some(c) = cursor.filter(|_| *cursor != before) {
         // Keep the keyboard cursor in view: clamp the offset around its row.
-        let state = egui::scroll_area::State::load(ui.ctx(), ui.id().with(id.with("scroll")));
+        let state = egui::scroll_area::State::load(ui.ctx(), ui.scope_id().with(id.with("scroll")));
         let view_h = area.height();
         let top = c as f32 * ROW_H;
         if let Some(s) = state {
-            let y = s.offset.y;
+            let y = s.clamped_offset().y;
             if top < y {
                 area_scroll = area_scroll.vertical_scroll_offset(top);
             } else if top + ROW_H > y + view_h {
@@ -371,17 +371,13 @@ enum Flat<'a> {
 impl FileTree {
     pub fn new(root: PathBuf) -> Self {
         FileTree {
-            id: Id::new(("files", &root)),
+            id: Id::unique(("files", &root)),
             root,
             dirs: HashMap::new(),
             expanded: HashSet::new(),
             cursor: None,
             want_focus: false,
         }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     /// The watcher saw these paths change: re-read the loaded directories that contain them.

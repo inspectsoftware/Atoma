@@ -114,11 +114,6 @@ impl ChangeSet {
         Some(cs)
     }
 
-    /// Length in chars of the document this change applies to.
-    pub fn len_before(&self) -> usize {
-        self.len_before
-    }
-
     pub fn is_empty(&self) -> bool {
         self.ops.iter().all(|op| matches!(op, Op::Retain(_)))
     }
@@ -554,6 +549,7 @@ impl Document {
     }
 
     /// The LSP position of a char index: zero-based line, and column in UTF-16 code units.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the LSP client (roadmap M6)"))]
     pub fn position_utf16(&self, char_idx: usize) -> (usize, usize) {
         let c = char_idx.min(self.rope.len_chars());
         let line = self.rope.char_to_line(c);
@@ -565,6 +561,7 @@ impl Document {
     /// The char index of an LSP position. A column past the end of the line means the end of
     /// the line (before its line break), as LSP specifies. A column inside a surrogate pair
     /// means the start of that char. A line past the end means the end of the document.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the LSP client (roadmap M6)"))]
     pub fn char_at_utf16(&self, line: usize, col: usize) -> usize {
         if line >= self.rope.len_lines() {
             return self.rope.len_chars();
@@ -581,6 +578,7 @@ impl Document {
 }
 
 /// Chars in a line without its line break (LF, CRLF or CR).
+#[cfg_attr(not(test), expect(dead_code, reason = "the LSP client (roadmap M6)"))]
 fn content_len(line: &ropey::RopeSlice) -> usize {
     let mut n = line.len_chars();
     if n > 0 && line.char(n - 1) == '\n' {

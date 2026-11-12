@@ -904,7 +904,7 @@ mod tests {
             theme::install(&ctx);
             let mut h = Harness {
                 ctx,
-                view: CodeView::new(Id::new("code")),
+                view: CodeView::new(Id::unique("code")),
                 doc: Document::new(text),
                 t: 0.0,
                 copied: Vec::new(),
@@ -979,7 +979,7 @@ mod tests {
         }
 
         fn focused(&self) -> bool {
-            self.ctx.memory(|m| m.has_focus(Id::new("code")))
+            self.ctx.memory(|m| m.has_focus(Id::unique("code")))
         }
     }
 
@@ -1087,7 +1087,7 @@ mod tests {
     #[test]
     fn mouse_places_extends_and_selects_words() {
         let mut h = Harness::new("alpha beta\nsecond line\nthird");
-        h.ctx.memory_mut(|m| m.surrender_focus(Id::new("code")));
+        h.ctx.memory_mut(|m| m.surrender_focus(Id::unique("code")));
         h.frame(vec![]);
         assert!(!h.focused());
         // Far right of line 1 (y = 8 + 20 + 10): the end of that line.

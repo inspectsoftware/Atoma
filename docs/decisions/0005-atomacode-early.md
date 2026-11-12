@@ -13,6 +13,8 @@ The masterplan puts AtomaCode in Phase 5, because an IDE for Atom needs Atom's c
 1. **Build AtomaCode's shell now,** before Phase 5. It lives in this repo at `ide/atomacode`.
 2. **Luau first.** Atom support comes later, through Atom LSP, once the compiler exists.
 3. **egui** (0.36, the version rustudio uses) is the UI framework. The owner chose it directly, without the small GPUI/egui prototype that masterplan §7.1 asked for.
+   - **Amended 2026-11-12 (roadmap M2a):** AtomaCode is on egui/eframe **0.37**. rustudio can stay on 0.36, because the two share no crate (consequence 3 below).
+   - **Policy:** AtomaCode moves to a new egui minor release within one milestone of its release. Each upgrade re-runs the research 0006 benchmark (median and p95 no more than 10% worse) and the screenshot comparison.
 4. **The visual design** follows `docs/ATOMACODE_DESIGN.md`. It was derived from two reference videos the owner supplied, and the owner approved it.
 5. **Integrations are compiled in.** The first one is rustudio. There is no extension API yet. One is designed once a second integration exists.
 6. **rustudio integration v1:**

@@ -230,8 +230,8 @@ impl FindBar {
         view: &mut CodeView,
     ) -> FindEvent {
         let mut ev = FindEvent::default();
-        let query_id = Id::new("find-query");
-        let replace_id = Id::new("find-replace");
+        let query_id = Id::unique("find-query");
+        let replace_id = Id::unique("find-replace");
         let focused = ui.memory(|m| {
             m.focused()
                 .is_some_and(|f| f == query_id || f == replace_id)
@@ -554,8 +554,8 @@ mod tests {
     #[test]
     fn replace_one_and_all() {
         let mut doc = Document::new("let a = a + aa");
-        let mut view = CodeView::new(Id::new("v"));
-        let id = Id::new("buf");
+        let mut view = CodeView::new(Id::unique("v"));
+        let id = Id::unique("buf");
         let mut bar = FindBar {
             query: q("a", true, true),
             replacement: "bee".into(),
@@ -583,8 +583,8 @@ mod tests {
     #[test]
     fn counts_read_like_the_spec() {
         let mut doc = Document::new("x x x");
-        let mut view = CodeView::new(Id::new("v"));
-        let id = Id::new("buf");
+        let mut view = CodeView::new(Id::unique("v"));
+        let id = Id::unique("buf");
         let mut bar = FindBar {
             query: q("x", true, false),
             ..Default::default()

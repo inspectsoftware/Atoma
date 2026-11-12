@@ -120,7 +120,7 @@ impl Output {
             scroll_to: None,
             want_focus: false,
             waiting_since: None,
-            id: Id::new("output"),
+            id: Id::unique("output"),
         }
     }
 
@@ -175,10 +175,6 @@ impl Output {
             text,
             connected: connected.is_some(),
         });
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
     }
 
     pub fn request_focus(&mut self) {
@@ -451,7 +447,7 @@ impl Output {
     fn keys(&mut self, ui: &Ui, view_h: f32) {
         let state =
             egui::scroll_area::State::load(ui.ctx(), ui.make_persistent_id(self.id.with("rows")));
-        let y = state.map_or(0.0, |s| s.offset.y);
+        let y = state.map_or(0.0, |s| s.clamped_offset().y);
         let pressed = |k: Key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
         let page = (view_h - ROW_H).max(ROW_H);
         let total = self.display_rows() as f32 * ROW_H;
@@ -530,7 +526,8 @@ impl Output {
                 }
             }
         });
-        let at_bottom = out.state.offset.y + out.inner_rect.height() >= out.content_size.y - 1.0;
+        let at_bottom =
+            out.state.clamped_offset().y + out.inner_rect.height() >= out.content_size.y - 1.0;
         self.follow = at_bottom;
         if at_bottom {
             self.new_lines = 0;
