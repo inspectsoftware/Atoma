@@ -6,6 +6,7 @@
 //! every change yields its inverse for undo and the exact changed ranges ([`Edit`]) that LSP
 //! sync and tree-sitter need.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use ropey::Rope;
@@ -366,7 +367,15 @@ pub struct Document {
     /// The lowest char index changed since the last [`Document::take_changed_from`].
     changed_from: Option<usize>,
     newline: &'static str,
+    /// Every change applied, oldest first, with the revision it produced: the edit seam LSP
+    /// sync, the agent action log and the git gutter read (ADR 0009 decision 7).
+    journal: VecDeque<(u64, ChangeSet)>,
+    /// Every change after this revision is still in the journal.
+    journal_floor: u64,
 }
+
+/// Changes kept in the journal; a reader further behind resyncs from the whole text.
+const JOURNAL_CAP: usize = 1024;
 
 impl Document {
     /// A document holding `text` exactly as read, line endings included.
@@ -380,6 +389,43 @@ impl Document {
             revision: 0,
             changed_from: None,
             newline: detect_newline(text),
+            journal: VecDeque::new(),
+            journal_floor: 0,
+        }
+    }
+
+    /// The changes that turn the text at `revision` into the current text, in the order to
+    /// apply them; `None` when `revision` is older than the journal keeps (or newer than the
+    /// document), so the reader must start again from [`Document::text`].
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "LSP sync (roadmap M6), agent log (M5), git gutter (M9)"
+        )
+    )]
+    pub fn changes_since(&self, revision: u64) -> Option<impl Iterator<Item = &ChangeSet>> {
+        (self.journal_floor..=self.revision)
+            .contains(&revision)
+            .then(|| {
+                self.journal
+                    .iter()
+                    .filter(move |(r, _)| *r > revision)
+                    .map(|(_, c)| c)
+            })
+    }
+
+    fn record(&mut self, change: ChangeSet) {
+        self.journal.push_back((self.revision, change));
+        while self.journal.len() > JOURNAL_CAP {
+            // Drop a whole revision at a time: an undo can apply several changes as one.
+            let Some((r, _)) = self.journal.pop_front() else {
+                break;
+            };
+            while self.journal.front().is_some_and(|(f, _)| *f == r) {
+                self.journal.pop_front();
+            }
+            self.journal_floor = r;
         }
     }
 
@@ -486,6 +532,7 @@ impl Document {
         change.apply(&mut self.rope);
         let before = std::mem::replace(&mut self.selections, after);
         self.revision += 1;
+        self.record(change.clone());
         self.redo.clear();
         let step = Step { change, inverse };
         let sealed = std::mem::take(&mut self.sealed);
@@ -524,6 +571,9 @@ impl Document {
         self.selections = g.before.clone();
         self.note_changes(&edits);
         self.finish_history_move();
+        for s in g.steps.iter().rev() {
+            self.record(s.inverse.clone());
+        }
         self.redo.push(g);
         Some(edits)
     }
@@ -539,6 +589,9 @@ impl Document {
         self.selections = g.after.clone();
         self.note_changes(&edits);
         self.finish_history_move();
+        for s in &g.steps {
+            self.record(s.change.clone());
+        }
         self.undo.push(g);
         Some(edits)
     }
@@ -878,6 +931,45 @@ mod tests {
         d.insert("i", 0.0);
         assert_eq!(d.text(), "hio");
         assert_eq!(d.selections().primary(), Selection::caret(2));
+    }
+
+    #[test]
+    fn journal_replays_edits_undo_and_redo_or_says_resync() {
+        let mut d = Document::new("hello\nworld\n");
+        let start = (d.revision(), d.rope().clone());
+        d.insert("X", 0.0);
+        d.set_selections(Selections::single(Selection {
+            anchor: 6,
+            head: 11,
+        }));
+        d.insert("there", 5.0);
+        let mid = (d.revision(), d.rope().clone());
+        d.undo();
+        d.undo();
+        d.redo();
+        let replay = |(rev, mut rope): (u64, Rope), d: &Document| {
+            for c in d.changes_since(rev).expect("in the journal") {
+                c.apply(&mut rope);
+            }
+            rope.to_string()
+        };
+        assert_eq!(replay(start, &d), d.text(), "from the start");
+        assert_eq!(
+            replay(mid, &d),
+            d.text(),
+            "from the middle, through undo and redo"
+        );
+        assert_eq!(d.changes_since(d.revision()).unwrap().count(), 0);
+        assert!(
+            d.changes_since(d.revision() + 1).is_none(),
+            "from the future"
+        );
+        for i in 0..JOURNAL_CAP + 5 {
+            d.insert("z", i as f64 * 10.0);
+        }
+        assert!(d.changes_since(0).is_none(), "fell behind: resync");
+        let recent = d.revision() - 3;
+        assert_eq!(d.changes_since(recent).unwrap().count(), 3);
     }
 
     #[test]

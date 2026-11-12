@@ -81,6 +81,11 @@ pub struct App {
     hello: Option<Hello>,
     connected_at: Option<Instant>,
     output: Output,
+    /// The `AtomaCode` Output channel: settings problems and AtomaCode's own errors, also
+    /// written to the log file (ADR 0009 decision 6).
+    app_log: Output,
+    /// The Output channel shown: 0 rustudio, 1 AtomaCode.
+    channel: usize,
     side_tab: usize,
     show_side: bool,
     show_output: bool,
@@ -140,6 +145,8 @@ impl App {
             hello: None,
             connected_at: None,
             output: Output::new(),
+            app_log: Output::channel("AtomaCode", false),
+            channel: 0,
             side_tab: 0,
             show_side: true,
             show_output: true,
@@ -223,11 +230,52 @@ impl App {
             problems.extend(p);
         }
         // Only problems not already shown: a reload with the same mistakes adds no rows.
-        for p in problems.iter().filter(|p| !self.problems.contains(p)) {
-            let line = self.problem_line(p, root.as_deref());
-            self.output.push(line);
+        let new: Vec<output::Line> = problems
+            .iter()
+            .filter(|p| !self.problems.contains(p))
+            .map(|p| self.problem_line(p, root.as_deref()))
+            .collect();
+        if let Some(first) = new.iter().find(|l| l.level == Level::Error) {
+            let file = first.text.split(':').next().unwrap_or_default().to_owned();
+            self.set_status(
+                format!("{file} has a problem. See Output › AtomaCode."),
+                true,
+            );
+        }
+        for line in new {
+            self.log(line);
         }
         self.problems = problems;
+    }
+
+    /// The Output channel on screen (F8 and Ctrl+Shift+U act on it).
+    fn shown_channel(&mut self) -> &mut Output {
+        if self.channel == 0 {
+            &mut self.output
+        } else {
+            &mut self.app_log
+        }
+    }
+
+    /// Adds a row to the AtomaCode Output channel and the log file.
+    fn log(&mut self, line: output::Line) {
+        if let Some(state) = &self.state
+            && let Err(e) = output::append_log(state, line.level, &line.text)
+        {
+            eprintln!("atomacode: couldn't write the log: {e}");
+        }
+        self.app_log.push(line);
+    }
+
+    /// Logs a plain message (no location) to the AtomaCode channel.
+    fn log_text(&mut self, level: Level, text: String) {
+        self.log(output::Line {
+            level,
+            at: String::new(),
+            text,
+            span: None,
+            target: None,
+        });
     }
 
     /// A settings problem as an Output row that jumps to the file and line. Paths are
@@ -464,7 +512,7 @@ impl App {
             return;
         }
         if let Err(e) = self.save_session_now() {
-            eprintln!("atomacode: couldn't save the session: {e}");
+            self.log_text(Level::Error, format!("Couldn't save the session: {e}"));
         }
         while !self.editors.bufs.is_empty() {
             self.editors.close(0);
@@ -679,7 +727,7 @@ impl App {
             When::Find
         } else if editor == Some(f) {
             When::Editor
-        } else if f == self.output.id() {
+        } else if f == self.output.id() || f == self.app_log.id() {
             When::Output
         } else if tree {
             When::Tree
@@ -764,7 +812,7 @@ impl App {
             }
             Command::FocusOutput => {
                 self.show_output = true;
-                self.output.request_focus();
+                self.shown_channel().request_focus();
             }
             Command::NextLocation | Command::PrevLocation => {
                 let dir = if command == Command::NextLocation {
@@ -772,7 +820,7 @@ impl App {
                 } else {
                     -1
                 };
-                if let Some(a) = self.output.step(dir) {
+                if let Some(a) = self.shown_channel().step(dir) {
                     self.act(a);
                 }
             }
@@ -839,7 +887,7 @@ impl App {
                 self.sheet = Some(Sheet::Quit);
                 self.sheet_error = Some(format!("unsaved edits can't be kept for next time ({e})"));
             } else {
-                eprintln!("atomacode: couldn't save the session: {e}");
+                self.log_text(Level::Error, format!("Couldn't save the session: {e}"));
             }
         }
     }
@@ -1529,7 +1577,17 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     let status = self.link_status();
                     let port = self.link.port();
-                    if let Some(a) = self.output.ui(ui, &status, port) {
+                    let names = [self.output.name.clone(), self.app_log.name.clone()];
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let mut channel = self.channel;
+                    let shown = if channel == 0 {
+                        &mut self.output
+                    } else {
+                        &mut self.app_log
+                    };
+                    let action = shown.ui(ui, &status, port, &names, &mut channel);
+                    self.channel = channel;
+                    if let Some(a) = action {
                         self.act(a);
                     }
                 });

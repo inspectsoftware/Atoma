@@ -50,6 +50,21 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Files that aren't open have no undo after Replace all** (ADR 0008, by design); the confirmation says so.
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
 - **The bottom panel tabs and the agent panel slot are not built.** With only Output shipped, the header looks as before (ADR 0008 decision 4).
+
+## AtomaCode processes and foundations (ADR 0009)
+
+- **On macOS and Linux, a crash of AtomaCode can leave grandchildren running.** Children lead their own process group, which a normal stop or kill ends. But nothing kills the group when AtomaCode dies. Agents exit when their stdin closes (S1, on Windows); a shell tool they started may not. Windows is covered by the kill-on-close Job Object, tested.
+- **Killing a Unix process group after all of it has exited** could in theory signal a new group that reused the id (`proc.rs`, `shortcut:` on `kill`).
+- **The login-shell environment** (macOS and Linux GUI launches) needs `env -0`. A shell slower than 10 s is skipped, and programs then get AtomaCode's own environment. The first program started can wait up to that long.
+- **Markdown (`markdown.rs`):**
+  - Links are coloured and underlined but not clickable yet.
+  - Images show their alt text.
+  - Tables are monospace rows with `│` between cells, not aligned columns.
+  - Streaming re-parses only the last two top-level blocks. A link whose reference definition arrives later stays unresolved in earlier blocks.
+- **Line diffs (`diff.rs`)** split lines at `\n`. A file with only CR line breaks diffs as one line, which is correct but coarse.
+- **The edit journal keeps the last 1,024 changes,** including whole-file ones such as a reload. A large reloaded file is held there, as well as in undo.
+- **The shown Output channel is not remembered across restarts.** AtomaCode channel rows have no time in the panel; the log file has UTC times.
+- **`proc.rs`, `rpc.rs`, `diff.rs`, `markdown.rs` and the edit journal have no user yet.** They are the seams M5, M6 and M9 build on, tested on their own.
 - **Undo is limited:**
   - The history has no size limit.
   - Every Backspace or Delete press is its own undo step. Only typed word characters group, per ADR 0006.

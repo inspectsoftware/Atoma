@@ -1,4 +1,6 @@
-//! The Output panel (docs/ATOMACODE_DESIGN.md §4.13–§4.16 and the Output states of §5).
+//! The Output panel (docs/ATOMACODE_DESIGN.md §4.13–§4.16 and the Output states of §5). Each
+//! [`Output`] is one channel (ADR 0009 decision 6): `rustudio`, `AtomaCode`, and later one per
+//! language server or agent. The header's channel chip switches between them.
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
@@ -62,6 +64,56 @@ pub enum OutputAction {
 
 /// Rows kept before the oldest are dropped.
 const CAP: usize = 10_000;
+
+/// The log file moves to `atomacode.1.log` past this size (ADR 0009 decision 6).
+const LOG_MAX: u64 = 5 << 20;
+
+/// Appends one line to `logs/atomacode.log` in the state folder: a UTC time, the level and
+/// the text. A file over 5 MB first moves to `atomacode.1.log`, replacing the one there.
+pub fn append_log(state: &std::path::Path, level: Level, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = state.join("logs");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("atomacode.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX) {
+        let _ = std::fs::rename(&path, dir.join("atomacode.1.log"));
+    }
+    let level = match level {
+        Level::Info => "info",
+        Level::Warn => "warn",
+        Level::Error => "error",
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(f, "{} {level} {text}", utc(now))
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` for seconds since 1970 (std has no calendar; the date is Howard
+/// Hinnant's days-to-civil algorithm).
+fn utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        rem % 3_600 / 60,
+        rem % 60
+    )
+}
 const ROW_H: f32 = theme::OUTPUT_ROW;
 const HEADER_H: f32 = 28.0;
 
@@ -103,11 +155,23 @@ pub struct Output {
     /// When "waiting, no lines" began, for the orb's single turn (§6).
     waiting_since: Option<f64>,
     id: Id,
+    /// The channel's name, shown on the header chip.
+    pub name: String,
+    /// The rustudio channel: the header and empty states follow the link.
+    studio: bool,
 }
 
 impl Output {
+    /// The rustudio channel.
     pub fn new() -> Self {
+        Output::channel(STUDIO_NAME, true)
+    }
+
+    /// A channel that is not rustudio's: AtomaCode's own messages, or a program's stderr.
+    pub fn channel(name: &str, studio: bool) -> Self {
         Output {
+            name: name.to_owned(),
+            studio,
             rows: VecDeque::new(),
             next_id: 0,
             dropped: false,
@@ -120,7 +184,7 @@ impl Output {
             scroll_to: None,
             want_focus: false,
             waiting_since: None,
-            id: Id::unique("output"),
+            id: Id::unique(("output", name)),
         }
     }
 
@@ -238,10 +302,25 @@ impl Output {
     }
 
     /// Draws the whole panel body: the sheet with 16px top corners, the 28px header (micro
-    /// label, state tag, subtitle, counts), the static live edge while connected, rows, the
-    /// empty states (with the waiting orb, which turns once over 1600 ms then holds), and
-    /// the "new lines" chip. `status` and `port` drive the header and empty states.
-    pub fn ui(&mut self, ui: &mut Ui, status: &LinkStatus, port: u16) -> Option<OutputAction> {
+    /// label, channel chip, state tag, subtitle, counts), the static live edge while
+    /// connected, rows, the empty states (with the waiting orb, which turns once over
+    /// 1600 ms then holds), and the "new lines" chip. `status` and `port` drive the rustudio
+    /// channel's header and empty states. `channels` are every channel's name; picking one
+    /// in the chip's menu sets `selected`.
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        status: &LinkStatus,
+        port: u16,
+        channels: &[&str],
+        selected: &mut usize,
+    ) -> Option<OutputAction> {
+        let status = if self.studio {
+            status
+        } else {
+            // Other channels have no link state: no live edge, tag or link empty states.
+            &LinkStatus::Waiting
+        };
         let rect = ui.max_rect();
         let painter = ui.painter().clone();
         painter.rect_filled(rect, 0.0, theme::BG_CODE);
@@ -260,7 +339,7 @@ impl Output {
             live_edge(&painter, rect);
         }
         let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_H));
-        self.header(ui, header, status);
+        self.header(ui, header, status, channels, selected);
 
         let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
         let focus = ui.interact(body, self.id, Sense::focusable_noninteractive());
@@ -268,7 +347,26 @@ impl Output {
             focus.request_focus();
         }
         if self.rows.is_empty() {
-            self.empty_state(ui, body, status, port);
+            if self.studio {
+                self.empty_state(ui, body, status, port);
+            } else {
+                let p = ui.painter();
+                let c = body.center();
+                p.text(
+                    c - vec2(0.0, 10.0),
+                    Align2::CENTER_CENTER,
+                    format!("Nothing from {} yet", self.name),
+                    theme::ui_font(theme::BODY),
+                    theme::TEXT_PRIMARY,
+                );
+                p.text(
+                    c + vec2(0.0, 10.0),
+                    Align2::CENTER_CENTER,
+                    "Settings problems and messages from the programs AtomaCode runs show here.",
+                    theme::ui_font(theme::SMALL),
+                    theme::TEXT_MUTED,
+                );
+            }
             return None;
         }
         self.waiting_since = None;
@@ -288,7 +386,61 @@ impl Output {
         action
     }
 
-    fn header(&self, ui: &mut Ui, header: Rect, status: &LinkStatus) {
+    /// The channel chip: the channel's name and a down chevron; a click opens a menu of
+    /// channels. Returns its width.
+    fn channel_chip(
+        &self,
+        ui: &mut Ui,
+        x: f32,
+        header: Rect,
+        channels: &[&str],
+        selected: &mut usize,
+    ) -> f32 {
+        let mut chip_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    pos2(x, header.top()),
+                    pos2(header.right() - 160.0, header.bottom()),
+                ))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let style = ChipStyle {
+            fill: theme::BG_RAISED,
+            border: theme::LINE_STRONG,
+            text: theme::TEXT_SECONDARY,
+            hover_fill: Some(theme::BG_PILL),
+        };
+        let resp = paint::chip(
+            &mut chip_ui,
+            18.0,
+            style,
+            ChipGlyph::Chevron,
+            &self.name,
+            Sense::click(),
+            None,
+        )
+        .on_hover_text("Switch channel");
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        egui::Popup::menu(&resp).show(|ui| {
+            for (i, name) in channels.iter().enumerate() {
+                if ui.selectable_label(i == *selected, *name).clicked() {
+                    *selected = i;
+                }
+            }
+        });
+        resp.rect.width()
+    }
+
+    fn header(
+        &self,
+        ui: &mut Ui,
+        header: Rect,
+        status: &LinkStatus,
+        channels: &[&str],
+        selected: &mut usize,
+    ) {
         let p = &ui.painter().clone();
         let cy = header.center().y;
         let mut x = header.left() + 16.0;
@@ -299,8 +451,10 @@ impl Output {
             w
         };
         x += micro(p, x, "Output", theme::TEXT_MUTED) + 8.0;
+        x += self.channel_chip(ui, x, header, channels, selected) + 8.0;
         let small = theme::ui_font(theme::SMALL);
         let (tag, tag_c, sub, sub_c) = match status {
+            _ if !self.studio => ("", theme::TEXT_MUTED, String::new(), theme::TEXT_MUTED),
             LinkStatus::Connected { name } => {
                 ("Live", theme::MINT, name.clone(), theme::TEXT_SECONDARY)
             }
@@ -840,21 +994,65 @@ mod tests {
     }
 
     #[test]
+    fn log_file_has_utc_times_and_rotates() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z", "a leap day");
+        let state = std::env::temp_dir().join(format!("atomacode-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        append_log(&state, Level::Error, "settings.toml:2: bad").unwrap();
+        append_log(&state, Level::Info, "second").unwrap();
+        let log = state.join("logs").join("atomacode.log");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].ends_with("Z error settings.toml:2: bad"),
+            "{}",
+            lines[0]
+        );
+        // Over the limit, the next line starts a new file.
+        std::fs::write(&log, vec![b'x'; LOG_MAX as usize + 1]).unwrap();
+        append_log(&state, Level::Warn, "fresh").unwrap();
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .ends_with("warn fresh\n")
+        );
+        assert!(state.join("logs").join("atomacode.1.log").exists());
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
     fn panel_renders_every_state_and_clicks_jump() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let mut o = Output::new();
-        let frame = |o: &mut Output, status: &LinkStatus, events: Vec<egui::Event>| {
+        let mut selected = 0;
+        let mut frame = |o: &mut Output, status: &LinkStatus, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 200.0))),
                 events,
                 ..Default::default()
             };
             let mut action = None;
-            let mut out = ctx.run_ui(input, |ui| action = o.ui(ui, status, 47801));
+            let channels = [STUDIO_NAME, "AtomaCode"];
+            let mut out = ctx.run_ui(input, |ui| {
+                action = o.ui(ui, status, 47801, &channels, &mut selected)
+            });
             out.textures_delta.clear();
             action
         };
+        let mut app = Output::channel("AtomaCode", false);
+        frame(
+            &mut app,
+            &LinkStatus::Connected {
+                name: "Castle".into(),
+            },
+            vec![],
+        );
+        app.push(line(Level::Warn, None));
+        frame(&mut app, &LinkStatus::Waiting, vec![]);
         for s in [
             LinkStatus::Waiting,
             LinkStatus::Connected {

@@ -174,6 +174,8 @@ pub enum ChipGlyph {
     Dot(Color32),
     /// Painted folder outline, 10x8, 1.2px `TEXT_GUTTER` (§4.3).
     Folder,
+    /// A down chevron: the chip opens a menu (the Output channel chip).
+    Chevron,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -249,6 +251,7 @@ pub fn chip(
                 Stroke::new(1.2, theme::TEXT_GUTTER),
             ));
         }
+        ChipGlyph::Chevron => down_chevron(p, gc, theme::TEXT_GUTTER),
     }
     p.galley(
         pos2(

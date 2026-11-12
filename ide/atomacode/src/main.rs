@@ -12,14 +12,18 @@ mod bench;
 mod buffer;
 mod code_view;
 mod commands;
+mod diff;
 mod editor;
 mod files;
 mod find;
 mod index;
 mod link;
 mod luau;
+mod markdown;
 mod output;
 mod paint;
+mod proc;
+mod rpc;
 mod rustudio;
 mod search;
 mod session;
@@ -81,6 +85,7 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    proc::warm_up();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("AtomaCode")

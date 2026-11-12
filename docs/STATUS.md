@@ -106,6 +106,32 @@ Record each decision as an ADR in `docs/decisions/`.
   - **Visual check** of the release build on a sample project, from screenshots: the icon switch, the Search view with 6 results in 4 files (a `.gitignore`d file skipped), and Go to file ranking `srvmain` to `Main.server.luau`. One fix came from it: previews now keep 12 characters before the match instead of 24, so the match shows at the default panel width.
   - **Not built yet:** the bottom panel tabs and the agent panel slot, by ADR 0008 decision 4. The loading orb in `Searching…` and `Indexing…`.
   - **Not checked by hand yet:** typing in the Search view, Replace all, and Go to line in the running app (headless tests only).
+  - CI run for M2b (commit 23244ad): green on Windows, macOS and Ubuntu, and the xvfb window smoke test passed.
+- **M4 done (2026-11-12), ADR 0009 (accepted):**
+  - **`proc.rs`:** every child process starts here.
+    - Programs are found on `PATH`/`PATHEXT` without a shell. npm `.cmd` shims run as `node <script>`; any other batch file is refused. The format was checked against npm's `cmd-shim` 8.0.0 template.
+    - Windows: `CREATE_NO_WINDOW`, started suspended, then put in its own kill-on-close Job Object and resumed. Unix: its own process group.
+    - `stop` closes stdin, waits, then kills the tree.
+    - macOS and Linux GUI launches read the login shell's environment once.
+    - The reviewed `unsafe` is in this file only.
+  - **`rpc.rs`:** `Content-Length` framing and a `Connection` (writer thread, reader thread, stderr lines) for LSP (M6) and DAP (M12).
+  - **`diff.rs`:** imara-diff histogram line hunks, and a `ChangeSet` from one text to another.
+  - **`markdown.rs`:** pulldown-cmark blocks; only visible blocks are laid out; streaming re-parses the tail.
+  - **The edit journal on `Document`:** `changes_since(revision)`, the last 1,024 changes, or `None` meaning resync.
+  - **Output channels:** `rustudio` and `AtomaCode` behind a chip in the Output header. Settings problems and AtomaCode's errors go to the AtomaCode channel and to `logs/atomacode.log` (UTC, rotated at 5 MB).
+  - **Crates:** `imara-diff` 0.2.0 and `pulldown-cmark` 0.13.6, both without default features. `windows-sys` 0.61 and `libc` 0.2 were already in the build and are now direct dependencies.
+  - **Gates (measured 2026-11-12, Windows 10):**
+
+    | Gate | Result |
+    |---|---|
+    | A grandchild dies with its parent | Passes: `ping` started by PowerShell dies on kill; closing only the job handle (the crash case) kills the child and grandchild. Linux and macOS run the same test in CI. |
+    | Framing tests | Pass: round trip, any-case headers, missing length, cut-short input, size limit, not JSON; end to end through a real child. |
+    | npm shim reading | Passes for the current and the older shim format; other batch files are refused. |
+    | `ChangeSet(diff(a, b))` applied to `a` gives `b` | Passes for 2,000 random pairs, including CRLF, wide chars and texts without a final newline. |
+    | Markdown, 5,000 lines, under 8 ms per frame | Scrolling median 0.28 ms, max 5.2–5.5 ms; streaming median 0.15 ms, max 0.39 ms; parsing all 5,000 lines takes 2.6 ms (3 runs; every block's text unique, so egui's galley cache cannot help). |
+    | Code view, no regression from the journal | 100,000 lines with the journal on and off, A/B in one session: median 0.18 ms, p95 2.6–2.8 ms, max 36–39 ms; matches research 0006's egui 0.37 numbers. |
+  - **Tests:** 112 pass (15 new), 6 benchmarks ignored. `cargo fmt` and clippy `-D warnings` are clean on Windows. The Unix code paths are compiled and tested only in CI: no Linux target is installed here.
+  - **Visual check:** the Output channel chip, the status message pointing to the AtomaCode channel, and the log file with UTC times, on the release build.
 - AtomaCode installers (2026-11-12):
   - **Windows:** `installer/AtomaCode.iss` (Inno Setup, per user by default) and `scripts/build-installer.ps1`. The build uses the static C runtime, so no VC++ DLLs ship, and it is a GUI-subsystem release build.
   - **macOS and Linux:** `scripts/build-installer.sh` builds an unsigned `AtomaCode.app` inside a `.dmg` on macOS, and a `.deb` with a desktop entry on Linux.

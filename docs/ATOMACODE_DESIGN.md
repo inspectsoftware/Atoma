@@ -713,6 +713,14 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 | Port busy | `OFFLINE` (text.muted) | `port {port} busy` (error) |
 | Mismatch | The amber link chip from 4.4, in place of the tag and subtitle | — |
 
+**M4 (ADR 0009): channels.**
+- Output has one channel per source, each with its own rows, counts, cap and scroll: `rustudio` and `AtomaCode`. From M5 and M6 there will also be one channel per agent and per language server.
+- After the `OUTPUT` micro label and 8px comes the channel chip: 18px tall, bg.raised with a 1px `#34323A` border, a down chevron, and the channel name in 12px text.secondary. Its hover fill is bg.pill. A click opens a menu of channels.
+- Only the rustudio channel shows the link tag, the subtitle, the live edge and the link empty states.
+- **The AtomaCode channel** holds settings problems and AtomaCode's own errors. Every row is also appended to `logs/atomacode.log` in the state folder, as `{UTC time} {level} {text}`. Past 5 MB the file moves to `atomacode.1.log`.
+  - When empty, it shows `Nothing from AtomaCode yet` (13px text.primary) and, under it, `Settings problems and messages from the programs AtomaCode runs show here.` (12px text.muted).
+- F8 and Ctrl+Shift+U act on the channel that is shown.
+
 **M2b (ADR 0008): bottom tabs.**
 - The container becomes the bottom panel. The header starts with one micro label per shipped tab, 16px apart, from x = 16: `OUTPUT`, then later `PROBLEMS`, `TERMINAL` and `DEBUG`.
 - The selected tab is text.primary with a 2px mint underline (12px wide, centred, at the header's bottom edge). The others are text.muted, and text.secondary on hover.
@@ -902,7 +910,7 @@ Added 2026-11-12 (roadmap M3, ADR 0007). There is no settings UI: settings are T
 - `Open settings` (Ctrl+,) and `Open keyboard shortcuts` open `settings.toml` and `keymap.toml` in the config folder. `Open folder settings` opens the folder's `.atomacode/settings.toml`. A missing file is created from a commented template first.
 - Saving any of them applies it at once; so does an edit made outside AtomaCode.
 
-**Problems.** A mistake in one of these files adds an Output row: `{file}:{line}: {message}`.
+**Problems.** A mistake in one of these files adds a row to the AtomaCode Output channel (§4.13) and the log file: `{file}:{line}: {message}`. A new error also shows the status `{file} has a problem. See Output › AtomaCode.` in error colour.
 - Errors (bad TOML, an unknown key, a wrong type, an unknown command or key name) use the error row. Warnings (a section ignored until the folder is trusted) use the warning row.
 - `{file}` is relative to the open folder or the config folder. The location is a link that opens the file at that line, like a rustudio error, and F8 reaches it.
 - A file with an error is ignored as a whole; a bad `[[bind]]` entry is skipped on its own. A reload with the same problems adds no rows.
@@ -1011,7 +1019,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 | Quit with dirty files, hot exit on (default) | — | Quits at once. The session keeps the unsaved text for the next start (§4.22). |
 | Quit with dirty files, hot exit off | `UNSAVED` · `Save changes to {n} files?` · file list · `Cancel` · `Don't save` · `Save all` | The window close is held with `CancelClose`. |
 | Hot exit can't write the session | The quit sheet, with `Couldn't save: unsaved edits can't be kept for next time ({os error})` | The close is held, as with hot exit off. |
-| Settings or keymap problem | Output row `{file}:{line}: {message}` | Error or warning row; the location opens the file at that line (§4.22). |
+| Settings or keymap problem | Row `{file}:{line}: {message}` in the AtomaCode Output channel; for an error, status `{file} has a problem. See Output › AtomaCode.` | Error or warning row; the location opens the file at that line (§4.22). Also written to the log file. |
 | Workspace section that runs programs, folder not trusted | Output warning `{file}:{line}: [{section}] runs programs, so it is ignored until you trust this folder (command palette: Trust this folder)` | The section is ignored. |
 | Chord started | Status: `{keys} pressed. Waiting for the next key.` | 3 s. |
 | Chord not matched | Status: `{keys} then that key is not a shortcut` | Error colour, 4 s. The key is swallowed. |
