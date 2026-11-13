@@ -245,6 +245,9 @@ Record each decision as an ADR in `docs/decisions/`.
       - **Two fixes came from it:** diff paths are now relative to the folder, and an open permission is recorded as cancelled when the agent stops.
     - **Not checked by hand yet:** typing, clicking and the menus in the running app (headless tests and screenshots only), and real Claude, Codex or Gemini (M5c).
     - Not built yet: the Changes card and `Reject file` (M5c). The rest of the gaps are in `docs/KNOWN_ISSUES.md`.
+    - **Installer:** `dist\AtomaCode-Setup-0.1.0.exe` built locally (7.5 MB). The smoke script passed on the installer build's executable.
+      - M5b adds nothing the installed app needs at run time: agents are the user's own installs (ADR 0011).
+      - Not installed on this machine. CI does the install and uninstall on all 3 OSes once the commits are pushed.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.
