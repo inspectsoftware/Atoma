@@ -3,6 +3,7 @@
 //! runtime). Handlers never wait: every request from the agent goes to the UI as an event
 //! carrying its responder, and the UI answers on a later frame.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -20,6 +21,12 @@ use agent_client_protocol::v1::schema::{
     RequestPermissionResponse, SelectedPermissionOutcome, SessionModeState, SessionNotification,
     SessionUpdate, SetSessionModeRequest, StopReason, TextContent, TextResourceContents,
     ToolCallUpdate, WriteTextFileRequest, WriteTextFileResponse,
+};
+use agent_client_protocol::v1::schema::{
+    CreateTerminalRequest, CreateTerminalResponse, KillTerminalRequest, KillTerminalResponse,
+    ReleaseTerminalRequest, ReleaseTerminalResponse, TerminalExitStatus, TerminalId,
+    TerminalOutputRequest, TerminalOutputResponse, WaitForTerminalExitRequest,
+    WaitForTerminalExitResponse,
 };
 use agent_client_protocol::{self as acp, Agent, Client, ConnectTo, ErrorCode};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -192,6 +199,12 @@ enum Event {
         content: String,
         responder: Responder<WriteTextFileResponse>,
     },
+    /// ACP `terminal/*` (ADR 0013 decision 6).
+    TermCreate(CreateTerminalRequest, Responder<CreateTerminalResponse>),
+    TermOutput(String, Responder<TerminalOutputResponse>),
+    TermWait(String, Responder<WaitForTerminalExitResponse>),
+    TermKill(String, Responder<KillTerminalResponse>),
+    TermRelease(String, Responder<ReleaseTerminalResponse>),
     TurnEnded(Result<StopReason, acp::Error>),
     ModeSet(Result<String, acp::Error>),
     /// The connection ended; with the reason when it failed.
@@ -351,10 +364,176 @@ async fn client(
             },
             acp::on_receive_request!(),
         )
+        .on_receive_request(
+            {
+                let e = ev.clone();
+                async move |r: CreateTerminalRequest,
+                            responder: Responder<CreateTerminalResponse>,
+                            _cx| {
+                    e.send(Event::TermCreate(r, responder));
+                    Ok(())
+                }
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let e = ev.clone();
+                async move |r: TerminalOutputRequest,
+                            responder: Responder<TerminalOutputResponse>,
+                            _cx| {
+                    e.send(Event::TermOutput(r.terminal_id.0.to_string(), responder));
+                    Ok(())
+                }
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let e = ev.clone();
+                async move |r: WaitForTerminalExitRequest,
+                            responder: Responder<WaitForTerminalExitResponse>,
+                            _cx| {
+                    e.send(Event::TermWait(r.terminal_id.0.to_string(), responder));
+                    Ok(())
+                }
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let e = ev.clone();
+                async move |r: KillTerminalRequest,
+                            responder: Responder<KillTerminalResponse>,
+                            _cx| {
+                    e.send(Event::TermKill(r.terminal_id.0.to_string(), responder));
+                    Ok(())
+                }
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            {
+                let e = ev.clone();
+                async move |r: ReleaseTerminalRequest,
+                            responder: Responder<ReleaseTerminalResponse>,
+                            _cx| {
+                    e.send(Event::TermRelease(r.terminal_id.0.to_string(), responder));
+                    Ok(())
+                }
+            },
+            acp::on_receive_request!(),
+        )
         .connect_with(transport, async move |cx: acp::v1::ConnectionTo<Agent>| {
             session(cx, start, cmds, ev).await
         })
         .await
+}
+
+/// The output of a command an agent runs, as it comes; the oldest part goes once it passes
+/// the agent's byte limit.
+#[derive(Default)]
+pub struct TermOut {
+    pub text: String,
+    pub truncated: bool,
+    /// `exited with code {n}`, or `killed`, once it ended.
+    pub ended: Option<String>,
+    limit: Option<usize>,
+}
+
+impl TermOut {
+    fn push(&mut self, s: &str) {
+        self.text.push_str(s);
+        if let Some(limit) = self.limit
+            && self.text.len() > limit
+        {
+            let mut cut = self.text.len() - limit;
+            while !self.text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.text.drain(..cut);
+            self.truncated = true;
+        }
+    }
+}
+
+/// A command an agent runs (ADR 0013 decision 6): through `proc.rs` with pipes, so it stays
+/// in AtomaCode's Job Objects.
+struct AgentTerm {
+    proc: Option<Proc>,
+    out: Arc<Mutex<TermOut>>,
+    exit: Option<TerminalExitStatus>,
+}
+
+/// Starts an agent's command in `cwd`. A command with no args and a space in it is a
+/// command line, so it goes to the platform's shell (`sh -c`, or PowerShell or `cmd /C`).
+fn start_term(r: &CreateTerminalRequest, cwd: &Path) -> Result<AgentTerm, String> {
+    let shell_line = r.args.is_empty() && r.command.contains(' ');
+    let mut cmd = if shell_line {
+        let (program, flag) = if cfg!(windows) {
+            match ["pwsh", "powershell"]
+                .into_iter()
+                .find(|p| crate::proc::find(p).is_some())
+            {
+                Some(p) => (p, "-Command"),
+                None => ("cmd", "/C"),
+            }
+        } else {
+            ("sh", "-c")
+        };
+        let mut c = crate::proc::command(program)?;
+        if program != "cmd" && program != "sh" {
+            c.arg("-NoProfile");
+        }
+        c.arg(flag).arg(&r.command);
+        c
+    } else {
+        let mut c = crate::proc::command(&r.command)?;
+        c.args(&r.args);
+        c
+    };
+    cmd.current_dir(cwd)
+        .envs(r.env.iter().map(|e| (&e.name, &e.value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut p = Proc::spawn(cmd).map_err(|e| format!("Couldn't run {}: {e}", r.command))?;
+    let out = Arc::new(Mutex::new(TermOut {
+        limit: r.output_byte_limit.map(|l| l as usize),
+        ..Default::default()
+    }));
+    let readers: Vec<Box<dyn std::io::Read + Send>> = [
+        p.child()
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        p.child()
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for mut r in readers {
+        let out = out.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = r.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut o) = out.lock() {
+                    o.push(&String::from_utf8_lossy(&buf[..n]));
+                }
+            }
+        });
+    }
+    Ok(AgentTerm {
+        proc: Some(p),
+        out,
+        exit: None,
+    })
 }
 
 async fn session(
@@ -367,7 +546,7 @@ async fn session(
         .fs(FileSystemCapabilities::new()
             .read_text_file(true)
             .write_text_file(true))
-        .terminal(false)
+        .terminal(true)
         // Claude lists its login methods only when this is set (research 0007 §3.2).
         .auth(AuthCapabilities::new().terminal(true));
     let init = cx
@@ -668,6 +847,12 @@ fn prompt_blocks(text: &str, sel: Option<&Selection>, embedded: bool) -> Vec<Con
     blocks
 }
 
+/// Answers a terminal request whose id the session doesn't know.
+fn unknown_term<T: acp::JsonRpcResponse>(responder: Responder<T>, id: &str) {
+    let msg = format!("No terminal {id}");
+    let _ = responder.respond_with_error(acp::Error::new(ErrorCode::INVALID_PARAMS, &msg));
+}
+
 /// What a poll hands to the UI.
 pub enum Note {
     Read(ReadRequest),
@@ -694,6 +879,11 @@ pub struct Session {
     queued: Option<(String, Option<Selection>)>,
     /// `session/load` is replaying history the thread already has.
     loading: bool,
+    /// The agent's commands (ACP `terminal/*`), by terminal id.
+    terms: HashMap<String, AgentTerm>,
+    /// `terminal/wait_for_exit` calls not answered yet.
+    waits: Vec<(String, Responder<WaitForTerminalExitResponse>)>,
+    next_term: u32,
 }
 
 impl Session {
@@ -707,6 +897,55 @@ impl Session {
             pending: Vec::new(),
             queued: None,
             loading: false,
+            terms: HashMap::new(),
+            waits: Vec::new(),
+            next_term: 0,
+        }
+    }
+
+    /// The output of each command the agent runs, by terminal id, for the tool cards.
+    pub fn term_outputs(&self) -> HashMap<String, Arc<Mutex<TermOut>>> {
+        self.terms
+            .iter()
+            .map(|(id, t)| (id.clone(), t.out.clone()))
+            .collect()
+    }
+
+    /// Whether a command the agent started is still running.
+    pub fn term_running(&self) -> bool {
+        self.terms.values().any(|t| t.exit.is_none())
+    }
+
+    /// Notes exits, and answers the `wait_for_exit` calls they end.
+    fn check_terms(&mut self) {
+        for t in self.terms.values_mut() {
+            if t.exit.is_none()
+                && let Some(p) = &mut t.proc
+                && let Ok(Some(status)) = p.child().try_wait()
+            {
+                let code = status.code();
+                t.exit = Some(TerminalExitStatus::new().exit_code(code.map(|c| c as u32)));
+                if let Ok(mut o) = t.out.lock()
+                    && o.ended.is_none()
+                {
+                    o.ended = Some(match code {
+                        Some(c) => format!("exited with code {c}"),
+                        None => "exited".to_owned(),
+                    });
+                }
+            }
+        }
+        let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.waits)
+            .into_iter()
+            .partition(|(id, _)| self.terms.get(id).is_none_or(|t| t.exit.is_some()));
+        self.waits = waiting;
+        for (id, responder) in done {
+            let status = self
+                .terms
+                .get(&id)
+                .and_then(|t| t.exit.clone())
+                .unwrap_or_else(|| TerminalExitStatus::new().signal("released".to_owned()));
+            let _ = responder.respond(WaitForTerminalExitResponse::new(status));
         }
     }
 
@@ -830,8 +1069,11 @@ impl Session {
         if let Some(stderr) = self.conn.as_ref().and_then(|c| c.stderr.as_ref()) {
             notes.extend(stderr.try_iter().map(Note::Stderr));
         }
+        self.check_terms();
         if exited {
             self.conn = None;
+            // The agent is gone: so are the commands it started.
+            self.terms.clear();
         }
         if let Err(e) = self.thread.flush() {
             notes.push(Note::Log(e));
@@ -921,6 +1163,65 @@ impl Session {
                     notes.push(Note::Refused(msg));
                 }
             },
+            Event::TermCreate(r, responder) => {
+                let folder = self.thread.meta.folder.clone();
+                let cwd = r.cwd.clone().unwrap_or_else(|| folder.clone());
+                let started = confine(&folder, &cwd).and_then(|cwd| start_term(&r, &cwd));
+                match started {
+                    Ok(t) => {
+                        self.next_term += 1;
+                        let id = format!("t{}", self.next_term);
+                        self.terms.insert(id.clone(), t);
+                        let _ = responder.respond(CreateTerminalResponse::new(TerminalId::new(id)));
+                    }
+                    Err(msg) => {
+                        let _ = responder
+                            .respond_with_error(acp::Error::new(ErrorCode::INVALID_PARAMS, &msg));
+                        notes.push(Note::Refused(msg));
+                    }
+                }
+            }
+            Event::TermOutput(id, responder) => match self.terms.get(&id) {
+                Some(t) => {
+                    let (text, truncated) = t
+                        .out
+                        .lock()
+                        .map(|o| (o.text.clone(), o.truncated))
+                        .unwrap_or_default();
+                    let _ = responder.respond(
+                        TerminalOutputResponse::new(text, truncated).exit_status(t.exit.clone()),
+                    );
+                }
+                None => unknown_term(responder, &id),
+            },
+            Event::TermWait(id, responder) => {
+                if self.terms.contains_key(&id) {
+                    self.waits.push((id, responder));
+                    self.check_terms();
+                } else {
+                    unknown_term(responder, &id);
+                }
+            }
+            Event::TermKill(id, responder) => match self.terms.get_mut(&id) {
+                Some(t) => {
+                    if let Some(p) = &mut t.proc {
+                        let _ = p.kill();
+                    }
+                    if let Ok(mut o) = t.out.lock()
+                        && o.ended.is_none()
+                    {
+                        o.ended = Some("killed".to_owned());
+                    }
+                    let _ = responder.respond(KillTerminalResponse::new());
+                }
+                None => unknown_term(responder, &id),
+            },
+            Event::TermRelease(id, responder) => {
+                // Dropping the command's `Proc` kills whatever still runs.
+                self.terms.remove(&id);
+                self.check_terms();
+                let _ = responder.respond(ReleaseTerminalResponse::new());
+            }
             Event::TurnEnded(r) => {
                 // Anything still pending can no longer be answered usefully.
                 self.cancel_pending();
@@ -978,8 +1279,8 @@ pub(crate) mod tests {
     use agent_client_protocol::v1::schema::{
         AgentCapabilities, AuthMethodTerminal, ContentChunk, InitializeResponse,
         LoadSessionResponse, NewSessionResponse, PermissionOptionKind, PromptCapabilities,
-        PromptResponse, SessionMode, SetSessionModeResponse, ToolCall, ToolCallStatus,
-        ToolCallUpdateFields,
+        PromptResponse, SessionMode, SetSessionModeResponse, Terminal, ToolCall, ToolCallContent,
+        ToolCallStatus, ToolCallUpdateFields,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
@@ -1238,6 +1539,51 @@ pub(crate) mod tests {
                 }
             }
             "auth" => Err(acp::Error::auth_required()),
+            // ACP terminal/*: a command line through the client, shown in a tool card,
+            // waited for, read back with a byte limit, then released.
+            "term" => {
+                let created = cx
+                    .send_request(
+                        CreateTerminalRequest::new(sid.clone(), "echo agent-term-ok")
+                            .output_byte_limit(12u64),
+                    )
+                    .block_task()
+                    .await?;
+                let id = created.terminal_id.clone();
+                cx.send_notification(SessionNotification::new(
+                    sid.clone(),
+                    SessionUpdate::ToolCall(
+                        ToolCall::new("t7", "Run")
+                            .content(vec![ToolCallContent::Terminal(Terminal::new(id.clone()))]),
+                    ),
+                ))?;
+                let exit = cx
+                    .send_request(WaitForTerminalExitRequest::new(sid.clone(), id.clone()))
+                    .block_task()
+                    .await?;
+                let out = cx
+                    .send_request(TerminalOutputRequest::new(sid.clone(), id.clone()))
+                    .block_task()
+                    .await?;
+                say(format!(
+                    "exit {:?} out {:?} truncated {}",
+                    exit.exit_status.exit_code,
+                    out.output.trim_end(),
+                    out.truncated
+                ))?;
+                let outside = cx
+                    .send_request(
+                        CreateTerminalRequest::new(sid.clone(), "echo x")
+                            .cwd(cwd.join("..").join("..")),
+                    )
+                    .block_task()
+                    .await;
+                cx.send_request(ReleaseTerminalRequest::new(sid.clone(), id))
+                    .block_task()
+                    .await?;
+                say(format!(" outside refused {}", outside.is_err()))?;
+                Ok(StopReason::EndTurn)
+            }
             "blocks" => {
                 let resource = matches!(r.prompt.get(1), Some(ContentBlock::Resource(_)));
                 say(format!("blocks={} resource={resource}", r.prompt.len()))?;
@@ -1427,6 +1773,46 @@ pub(crate) mod tests {
                 .join("atomacode-outside.txt")
                 .exists()
         );
+    }
+
+    /// ACP terminal/* (ADR 0013 decision 6): a command line run through the platform shell
+    /// with pipes, waited for, its output cut to the agent's byte limit from the front, the
+    /// tool card's terminal visible, a cwd outside the folder refused.
+    #[test]
+    fn agent_terminals_run_wait_and_release() {
+        let folder = temp_folder("term");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        s.prompt("term", None);
+        let mut seen = false;
+        let mut refused = 0;
+        pump(&mut s, turn_done, |n| {
+            if let Note::Refused(_) = n {
+                refused += 1;
+            }
+        });
+        // The card's terminal had output before release took it away.
+        for item in &s.thread.items {
+            if let Item::Tool { call } = item
+                && call
+                    .content
+                    .iter()
+                    .any(|c| matches!(c, ToolCallContent::Terminal(_)))
+            {
+                seen = true;
+            }
+        }
+        assert!(seen, "the tool card holds the terminal");
+        let text = last_agent_text(&s);
+        // The last 12 bytes: the line break is CRLF on Windows, LF elsewhere.
+        let out = text
+            .strip_prefix("exit Some(0) out \"")
+            .and_then(|t| t.split('"').next())
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!("agent-term-ok".ends_with(out) && out.len() >= 10, "{text}");
+        assert!(text.contains("truncated true"), "12-byte limit: {text}");
+        assert!(text.ends_with("outside refused true"), "{text}");
+        assert_eq!(refused, 1);
+        assert!(s.terms.is_empty(), "released");
     }
 
     #[test]

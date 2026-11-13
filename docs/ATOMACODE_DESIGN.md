@@ -1267,7 +1267,13 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.30 Terminal (M8)
 
-**Status:** M8a built (ADR 0013). Links and agent terminals come in M8b.
+**Status:** built (M8a, M8b; ADR 0013).
+
+**Links.** Ctrl+Click on `path`, `path:line` or `path:line:col` opens the file at that place, if it exists relative to where the terminal started (or as an absolute path). Wrapping quotes, brackets and trailing punctuation are ignored, and a Windows drive's colon is part of the path.
+
+**Agents' commands** (ACP `terminal/*`) don't open a tab. Their output streams into the tool card (§4.26): the last 12 lines, or all with `Show all`, in 12px mono text.code. Below them, in text.muted: `Running…`, then `exited with code {n}` or `killed`.
+
+**`Log in`.** When an agent isn't logged in (§4.26) and has a login command, an outlined `Log in` pill under the card opens a new terminal tab with that command typed and run.
 
 **The tab.** `TERMINAL` is the bottom panel's third tab, after `OUTPUT` and `PROBLEMS`.
 - **Header:** after the tab labels, one chip per terminal: `{n} {title}`, in 12px text.muted, or text.primary on bg.raised for the active one. A dead terminal adds ` · exited`.

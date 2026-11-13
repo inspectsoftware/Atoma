@@ -55,7 +55,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 - **AtomaCode's shortcuts win over the shell's,** for example Ctrl+P and Ctrl+B. There is no list of keys to pass through yet.
 - **No mouse reporting:** programs that use the mouse (vim, htop) don't receive clicks or the wheel. The wheel scrolls the scrollback.
-- **Not built yet:** `path:line` links, agent terminals and the `Log in` button (M8b); OSC 52 clipboard; search in the scrollback.
+- **Not built:** OSC 52 clipboard; search in the scrollback.
+- **Links** open on Ctrl+Click only; nothing underlines on hover. They resolve from the folder the terminal started in, so a `cd` in the shell isn't followed.
+- **Agents' commands:**
+  - A command with no arguments and a space in it is a command line, run with `sh -c` on macOS and Linux, and with PowerShell (or `cmd /C`) on Windows. An agent writing bash syntax on Windows gets a PowerShell error.
+  - Output is decoded per read, so a character split between two reads shows as `�`.
+  - The panel repaints every 100 ms while one runs.
 - **On Windows the shell joins its Job Object right after it starts.** Anything it starts in that instant escapes (ADR 0013 decision 3).
 - **The bottom panel's default height leaves about two rows** for the terminal. Drag it taller.
 - **A changed `[terminal] shell`** applies to terminals started after the change.

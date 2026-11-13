@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -170,6 +170,8 @@ pub struct Terminal {
     want_focus: bool,
     /// The shell has written something.
     spoke: bool,
+    /// Where it started: `path:line` links resolve from here.
+    cwd: Option<PathBuf>,
     /// The shell's kill-on-close Job Object (ADR 0013 decision 3).
     #[cfg(windows)]
     _job: Option<crate::proc::Adopted>,
@@ -229,6 +231,7 @@ impl Terminal {
             id,
             want_focus: true,
             spoke: false,
+            cwd: cwd.map(Path::to_path_buf),
             #[cfg(windows)]
             _job: job,
         })
@@ -343,8 +346,40 @@ impl Terminal {
         )
     }
 
-    /// Draws the terminal in `rect` and handles its input.
-    pub fn ui(&mut self, ui: &mut Ui, rect: Rect) {
+    /// The text of screen row `row` as shown (scrollback included).
+    fn row_text(&self, row: usize) -> String {
+        let term = self.term.lock();
+        let offset = term.grid().display_offset() as i32;
+        let line = Line(row as i32 - offset);
+        if line.0 >= term.grid().screen_lines() as i32
+            || -line.0 > term.grid().history_size() as i32
+        {
+            return String::new();
+        }
+        let r = &term.grid()[line];
+        (0..self.size.cols)
+            .map(|c| r[Column(c)].c)
+            .collect::<String>()
+    }
+
+    /// Ctrl+Click on a `path:line` that exists from where the terminal started: the file
+    /// and its 1-based line and column.
+    fn link(&self, p: Pos2, origin: Pos2) -> Option<(PathBuf, usize, usize)> {
+        let col = ((p.x - origin.x) / self.cell.0).floor().max(0.0) as usize;
+        let row = ((p.y - origin.y) / self.cell.1).floor().max(0.0) as usize;
+        let (text, line, c) = link_at(&self.row_text(row), col)?;
+        let path = PathBuf::from(&text);
+        let path = match &self.cwd {
+            Some(cwd) if path.is_relative() => cwd.join(path),
+            _ => path,
+        };
+        path.is_file()
+            .then(|| (path, line.unwrap_or(1), c.unwrap_or(1)))
+    }
+
+    /// Draws the terminal in `rect` and handles its input. A Ctrl+Click on a `path:line`
+    /// comes back as the place to open.
+    pub fn ui(&mut self, ui: &mut Ui, rect: Rect) -> Option<(PathBuf, usize, usize)> {
         let font = theme::mono(theme::CODE_SIZE - 1.0);
         let cell = (
             ui.fonts_mut(|f| f.glyph_width(&font, '0')),
@@ -370,7 +405,16 @@ impl Terminal {
                 }
             }
         }
-        self.mouse(ui, &resp, origin);
+        let ctrl = ui.input(|i| i.modifiers.command);
+        let link = (resp.clicked() && ctrl)
+            .then(|| {
+                resp.interact_pointer_pos()
+                    .and_then(|p| self.link(p, origin))
+            })
+            .flatten();
+        if link.is_none() {
+            self.mouse(ui, &resp, origin);
+        }
         if focused {
             let filter = EventFilter {
                 tab: true,
@@ -382,6 +426,7 @@ impl Terminal {
             self.keyboard(ui);
         }
         self.paint(ui, rect, origin, &font, focused);
+        link
     }
 
     fn mouse(&mut self, ui: &Ui, resp: &egui::Response, origin: Pos2) {
@@ -568,6 +613,8 @@ impl Terminal {
 /// What the Terminal tab asks of the app.
 pub enum TermAction {
     Status(String, bool),
+    /// Ctrl+Click on a `path:line`: open it at that 1-based line and column.
+    Open(PathBuf, usize, usize),
 }
 
 /// The Terminal tab's terminals (§4.30).
@@ -580,6 +627,8 @@ pub struct Terminals {
     next_id: u64,
     /// The last start failure, shown in the empty tab.
     failed: Option<String>,
+    /// The UI's context, kept from `poll`, for terminals started outside a frame's UI.
+    ctx: Option<egui::Context>,
 }
 
 impl Terminals {
@@ -603,6 +652,16 @@ impl Terminals {
         Ok(())
     }
 
+    /// `Log in` (§4.26): a new terminal in `cwd` with `line` typed into it and run.
+    pub fn run_line(&mut self, cwd: Option<&Path>, line: &str) -> Result<(), String> {
+        let ctx = self.ctx.clone().ok_or("The terminal isn't ready yet.")?;
+        self.open(cwd, &ctx)?;
+        if let Some(t) = self.list.last() {
+            t.write(format!("{line}\r").into_bytes());
+        }
+        Ok(())
+    }
+
     /// `Kill terminal`: the active one, and its processes with it.
     pub fn kill_active(&mut self) {
         if self.active < self.list.len() {
@@ -619,7 +678,8 @@ impl Terminals {
     }
 
     /// Takes in every terminal's output. Returns whether any changed.
-    pub fn poll(&mut self) -> bool {
+    pub fn poll(&mut self, ctx: &egui::Context) -> bool {
+        self.ctx = Some(ctx.clone());
         self.list.iter_mut().fold(false, |any, t| t.poll() | any)
     }
 
@@ -698,7 +758,9 @@ impl Terminals {
         let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
         match self.list.get_mut(self.active) {
             Some(t) => {
-                t.ui(ui, body);
+                if let Some((path, line, col)) = t.ui(ui, body) {
+                    action = Some(TermAction::Open(path, line, col));
+                }
                 if let Some(e) = &t.exited {
                     painter.text(
                         pos2(body.right() - 12.0, body.top() + 10.0),
@@ -783,6 +845,42 @@ fn colour_of(
             }
         },
     }
+}
+
+/// The `path`, `path:line` or `path:line:col` under char `col` of a terminal row, as
+/// (path text, line, col): the run of non-space chars around it, without wrapping quotes,
+/// brackets or trailing punctuation. A Windows drive's colon is part of the path.
+pub fn link_at(row: &str, col: usize) -> Option<(String, Option<usize>, Option<usize>)> {
+    let chars: Vec<char> = row.chars().collect();
+    if col >= chars.len() || chars[col].is_whitespace() {
+        return None;
+    }
+    let mut a = col;
+    while a > 0 && !chars[a - 1].is_whitespace() {
+        a -= 1;
+    }
+    let mut b = col + 1;
+    while b < chars.len() && !chars[b].is_whitespace() {
+        b += 1;
+    }
+    let token: String = chars[a..b].iter().collect();
+    let token = token
+        .trim_start_matches(['"', '\'', '(', '[', '<'])
+        .trim_end_matches(['"', '\'', ')', ']', '>', ',', '.', ';', ':']);
+    let mut parts: Vec<&str> = token.split(':').collect();
+    let num = |s: &str| s.parse::<usize>().ok().filter(|n| *n > 0);
+    let mut nums = Vec::new();
+    while parts.len() > 1 && nums.len() < 2 {
+        match parts.last().and_then(|p| num(p)) {
+            Some(n) => {
+                nums.insert(0, n);
+                parts.pop();
+            }
+            None => break,
+        }
+    }
+    let path = parts.join(":");
+    (!path.is_empty()).then(|| (path, nums.first().copied(), nums.get(1).copied()))
 }
 
 /// Pasted text: line breaks as the shell expects (CR), inside bracketed-paste markers when
@@ -968,6 +1066,19 @@ mod tests {
             None,
             "plain letters come as text"
         );
+        assert_eq!(
+            link_at("error: src/a.luau:12:5: bad", 9),
+            Some(("src/a.luau".into(), Some(12), Some(5)))
+        );
+        assert_eq!(
+            link_at("  at C:\\x\\b.luau:3,", 6),
+            Some(("C:\\x\\b.luau".into(), Some(3), None))
+        );
+        assert_eq!(
+            link_at("(lib/c.rs)", 3),
+            Some(("lib/c.rs".into(), None, None))
+        );
+        assert_eq!(link_at("a b", 1), None, "a space");
         assert_eq!(paste_bytes("a\nb", false), b"a\rb");
         assert_eq!(paste_bytes("a\r\nb", true), b"\x1b[200~a\rb\x1b[201~");
         let t: toml::Table = toml::from_str("shell = 'bash'\nargs = ['-i']").unwrap();

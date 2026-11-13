@@ -561,6 +561,15 @@ impl App {
                     created,
                 } => self.confirm_reject = Some((item, file, name, created)),
                 PanelEvent::Status(text, error) => self.set_status(text, error),
+                PanelEvent::RunInTerminal(line) => {
+                    self.show_output = true;
+                    self.tabs.selected = output::TAB_TERMINAL;
+                    let cwd = self.folder.as_ref().map(|f| f.root.clone());
+                    match self.terminals.run_line(cwd.as_deref(), &line) {
+                        Ok(()) => self.terminals.focus(),
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
             }
         }
     }
@@ -2037,7 +2046,7 @@ impl eframe::App for App {
         self.handle_close_request(&ctx);
         self.poll_watcher(&ctx);
         self.poll_link(&ctx);
-        self.terminals.poll();
+        self.terminals.poll(&ctx);
         self.tick_lsp(&ctx);
         // The agent runs whether or not its panel is shown.
         let ev = self.agent.poll(&mut self.editors);
@@ -2093,10 +2102,15 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     if self.tabs.selected == output::TAB_TERMINAL {
                         let cwd = self.folder.as_ref().map(|f| f.root.clone());
-                        if let Some(crate::terminal::TermAction::Status(t, e)) =
-                            self.terminals.ui(ui, &mut self.tabs, cwd.as_deref())
-                        {
-                            self.set_status(t, e);
+                        match self.terminals.ui(ui, &mut self.tabs, cwd.as_deref()) {
+                            Some(crate::terminal::TermAction::Status(t, e)) => {
+                                self.set_status(t, e)
+                            }
+                            Some(crate::terminal::TermAction::Open(path, line, col)) => {
+                                self.open_file(&path);
+                                self.jump(&path, line, col);
+                            }
+                            None => {}
                         }
                         return;
                     }

@@ -479,6 +479,18 @@ Record each decision as an ADR in `docs/decisions/`.
       - **Bug found and fixed:** the prompt first wrapped at 80 columns. The size is now sent again on the shell's first output.
       - No shell process was left after quitting [checked].
     - **Not checked yet:** typing in the running app by hand; pwsh (not installed here, so the fallback to Windows PowerShell was what ran); macOS and Linux, which CI covers.
+    - CI run 43511106888 passed on all 3 OSes, with the shell round trip on each.
+  - **M8b done (2026-11-13): links, agents' commands and `Log in`.**
+    - **ACP `terminal/*`** in `acp.rs` (ADR 0013 decision 6). The client advertises `terminal: true`.
+      - `create` runs the command through `proc.rs` with pipes, in a Job Object. A command line with no args goes to the platform shell. Its working folder must be inside the thread's folder.
+      - Output is cut from the front to the agent's `outputByteLimit`.
+      - `output`, `wait_for_exit` (answered when `poll` sees the exit), `kill` and `release`. Releasing, or the agent exiting, ends the command.
+    - **Tool cards** (`agent_ui.rs`) show a command's output live, then its exit.
+    - **`Log in`:** a pill on the not-logged-in card opens a terminal tab and runs the agent's login command in it.
+    - **Terminal links:** Ctrl+Click on `path:line:col` opens it (`terminal::link_at`).
+    - **Tests:** 195 pass (2 new: link parsing joined the key test); 16 ignored. Clippy and fmt are clean.
+      - The fake agent's `term` prompt runs a command line through the client. It shows it in a tool card, waits, reads back the last 12 bytes (`truncated`), has a cwd outside the folder refused, and releases.
+    - **Not checked yet:** a real agent running a command through ACP terminals (part of the M5 exit-gate run, which needs the owner's logins); `Log in` with a real agent; Ctrl+Click in the running app.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

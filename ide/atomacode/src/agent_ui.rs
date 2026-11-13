@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::{
@@ -65,6 +65,9 @@ pub enum PanelEvent {
     },
     /// A status-bar message; `true` for an error.
     Status(String, bool),
+    /// `Log in`: open a new terminal tab and type this command line into it (§4.26, ADR 0013
+    /// decision 6).
+    RunInTerminal(String),
 }
 
 /// Per-thread drawing state, dropped when another thread is shown.
@@ -89,6 +92,8 @@ struct View {
     heights: Vec<f32>,
     /// The state cards' height as last drawn.
     cards_h: f32,
+    /// The output of the agent's commands, by terminal id (ACP `terminal/*`, §4.26).
+    terms: HashMap<String, Arc<Mutex<crate::acp::TermOut>>>,
 }
 
 /// The transcript's padding, and the space after each item that draws something.
@@ -134,6 +139,8 @@ enum Click {
     ShowAll(usize),
     Jump(PathBuf, usize),
     Restart,
+    /// `Log in` with this command line.
+    Login(String),
     SetMode(String),
     Send,
     Stop,
@@ -553,6 +560,7 @@ impl AgentPanel {
                 self.not_ready = None;
                 self.start(ctx);
             }
+            Click::Login(line) => out.push(PanelEvent::RunInTerminal(line)),
             Click::SetMode(id) => {
                 if let Some(s) = &self.session {
                     s.set_mode(&id);
@@ -790,6 +798,14 @@ impl AgentPanel {
             centered(ui, "Open a folder to start a thread.", None);
             return;
         }
+        if let Some(s) = &self.session {
+            self.view.terms = s.term_outputs();
+            // A command's output comes on its own threads: look again while one runs.
+            if s.term_running() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
         let id = self.agent_id().to_owned();
         let name = self.name(&id);
         let empty = self
@@ -939,11 +955,20 @@ impl AgentPanel {
             },
             State::NotLoggedIn => {
                 let login = spec.and_then(|spec| match s.info.login.first() {
-                    Some(args) => Some(
-                        format!("{} {}", spec.program, args.join(" "))
-                            .trim_end()
-                            .to_owned(),
-                    ),
+                    Some(args) => {
+                        // A program path with spaces needs quotes, and PowerShell's `&`.
+                        let program = if spec.program.contains(' ') {
+                            let q = format!("\"{}\"", spec.program);
+                            if cfg!(windows) { format!("& {q}") } else { q }
+                        } else {
+                            spec.program.clone()
+                        };
+                        Some(
+                            format!("{program} {}", args.join(" "))
+                                .trim_end()
+                                .to_owned(),
+                        )
+                    }
                     None => spec.login.clone(),
                 });
                 card(
@@ -953,6 +978,11 @@ impl AgentPanel {
                     Some("Run this in a terminal, then send again:"),
                     login.as_deref(),
                 );
+                if let Some(l) = login
+                    && paint::pill(ui, "Log in", PillKind::Outlined, PillSize::Inline).clicked()
+                {
+                    clicks.push(Click::Login(l));
+                }
             }
             State::Failed(m) => error_row(ui, &format!("Couldn't start {name}: {m}")),
             State::Exited(status) => {
@@ -1819,7 +1849,34 @@ fn tool_content(
                 cut |= n < lines.len();
                 diff_rows(ui, &lines[..n]);
             }
-            ToolCallContent::Terminal(_) => muted(ui, "Terminal output isn't shown yet."),
+            // The command's output as it comes, the last lines unless all are asked for.
+            ToolCallContent::Terminal(t) => match view.terms.get(t.terminal_id.0.as_ref()) {
+                Some(out) => {
+                    let (text, ended) = out
+                        .lock()
+                        .map(|o| (o.text.clone(), o.ended.clone()))
+                        .unwrap_or_default();
+                    let lines: Vec<&str> = text.lines().collect();
+                    let n = if all {
+                        lines.len()
+                    } else {
+                        lines.len().min(PREVIEW_LINES)
+                    };
+                    cut |= n < lines.len();
+                    if !lines.is_empty() {
+                        ui.add(
+                            Label::new(
+                                RichText::new(lines[lines.len() - n..].join("\n"))
+                                    .font(theme::mono(12.0))
+                                    .color(theme::TEXT_CODE),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    muted(ui, ended.as_deref().unwrap_or("Running…"));
+                }
+                None => muted(ui, "The command's output is gone."),
+            },
             _ => {}
         }
     }
