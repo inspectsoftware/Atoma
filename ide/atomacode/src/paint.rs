@@ -281,6 +281,8 @@ pub enum ViewGlyph {
     Files,
     Instances,
     Search,
+    /// A branch: two 3px dots joined by a 1.5px curve (ADR 0008, M9).
+    SourceControl,
 }
 
 /// Paints `g` centred on `c`.
@@ -318,6 +320,17 @@ pub fn view_glyph(p: &Painter, c: Pos2, g: ViewGlyph, colour: Color32) {
                 [c + vec2(1.8, 1.8), c + vec2(5.5, 5.5)],
                 Stroke::new(1.5, colour),
             );
+        }
+        ViewGlyph::SourceControl => {
+            let (a, b) = (c + vec2(-3.5, -4.5), c + vec2(3.5, 4.5));
+            p.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                [a, a + vec2(0.0, 6.0), b + vec2(0.0, -6.0), b],
+                false,
+                Color32::TRANSPARENT,
+                Stroke::new(1.5, colour),
+            ));
+            p.circle_filled(a, 1.5, colour);
+            p.circle_filled(b, 1.5, colour);
         }
     }
 }

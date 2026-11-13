@@ -491,6 +491,33 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Tests:** 195 pass (2 new: link parsing joined the key test); 16 ignored. Clippy and fmt are clean.
       - The fake agent's `term` prompt runs a command line through the client. It shows it in a tool card, waits, reads back the last 12 bytes (`truncated`), has a cwd outside the folder refused, and releases.
     - **Not checked yet:** a real agent running a command through ACP terminals (part of the M5 exit-gate run, which needs the owner's logins); `Log in` with a real agent; Ctrl+Click in the running app.
+    - CI run 43512994704 passed on all 3 OSes.
+- **M9 started (2026-11-14): git through the CLI.**
+  - **ADR 0014 accepted:** the user's git, 2.25 or later, never bundled; an installer notice that doesn't block; remotes in the background with a terminal fallback.
+  - **Design spec:** §4.31 and §7.
+  - **M9a done (2026-11-14): status, the Source control view, staging files, commits, the gutter.**
+    - **`git.rs`:**
+      - git's version and the repository (`rev-parse --show-toplevel --show-prefix`);
+      - a worker thread per folder that runs `git` through `proc.rs` with no prompts, no optional locks, `quotepath` off;
+      - `status --porcelain=v1 -z --branch` parsed, renames included;
+      - stage and unstage, falling back to `rm --cached` before the first commit, when there is no HEAD to restore from;
+      - commit and amend with the message on stdin;
+      - the index's text (`show :path`);
+      - the gutter: `diff.rs` hunks with line breaks compared as LF.
+    - **`scm.rs`:** the Source control view (§4.31).
+    - **`files.rs`:** status letters and colours in the tree.
+    - **`code_view.rs`:** gutter marks through the decorations seam.
+    - **`app.rs`:** a git per folder; refresh 300 ms after the watcher sees changes and when the window gets focus; the gutter computed on a thread; the branch chip; a `Git` Output channel; `Show source control` (Ctrl+Shift+G); the side switch's fourth segment and its glyph (`paint.rs`).
+    - **Tests:** 198 pass (3 new); 16 ignored. Clippy and fmt are clean.
+      - Version and porcelain parsing: renames, spaces, non-ASCII, conflicts, branch headers.
+      - The gutter: autocrlf gives no marks; added, changed and deleted lines.
+      - **A temp repository through the real git, with `core.autocrlf=true`:** status, stage, unstage before the first commit, commit, amend, and the index text. It runs in CI on all 3 OSes.
+    - **Visual check** of the release build on a scratch repository, from screenshots with a temporary hook (reverted):
+      - Source control showing `STAGED 1` and `CHANGES 2`;
+      - the gutter's added, changed and deleted marks;
+      - the `main` chip;
+      - the tree's amber `M`.
+    - **Not checked yet:** committing by hand in the running app; macOS and Linux (CI runs the temp-repo test).
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

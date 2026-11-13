@@ -64,6 +64,7 @@ pub enum Command {
     ShowTerminal,
     NewTerminal,
     KillTerminal,
+    ShowSourceControl,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -331,6 +332,12 @@ pub const COMMANDS: &[Entry] = &[
         id: "code_actions",
         title: "Show code actions",
         keys: &[key(CMD, Key::Period)],
+    },
+    Entry {
+        command: Command::ShowSourceControl,
+        id: "show_source_control",
+        title: "Show source control",
+        keys: &[key(CMD_SHIFT, Key::G)],
     },
     Entry {
         command: Command::ShowTerminal,

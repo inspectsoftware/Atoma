@@ -138,6 +138,8 @@ pub struct TreeRow<'a> {
     pub job: Option<&'a LayoutJob>,
     /// A count pill on the right (search results per file).
     pub badge: Option<usize>,
+    /// A git status letter on the right, in its colour; it tints the label too (ADR 0014).
+    pub git: Option<(char, Color32)>,
 }
 
 /// What the user did to a tree this frame.
@@ -312,9 +314,22 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
     let (x, size, colour) = if r.message {
         (rect.left() + pad + 12.0, theme::SMALL, theme::TEXT_MUTED)
     } else {
-        (rect.left() + pad + 32.0, theme::BODY, r.colour)
+        (
+            rect.left() + pad + 32.0,
+            theme::BODY,
+            r.git.map_or(r.colour, |(_, c)| c),
+        )
     };
     let mut right = rect.right() - if r.dirty { 20.0 } else { 8.0 };
+    if let Some((letter, c)) = r.git {
+        let g = ui.fonts_mut(|f| f.layout_no_wrap(letter.to_string(), theme::semibold(11.0), c));
+        p.galley(
+            pos2(right - g.size().x, cy - g.size().y / 2.0),
+            g.clone(),
+            c,
+        );
+        right -= g.size().x + 6.0;
+    }
     if let Some(n) = r.badge {
         let g = ui.fonts_mut(|f| {
             f.layout_no_wrap(n.to_string(), theme::ui_font(11.0), theme::TEXT_SECONDARY)
@@ -530,6 +545,7 @@ impl FileTree {
         ui: &mut Ui,
         active: Option<&Path>,
         is_dirty: &dyn Fn(&Path) -> bool,
+        git: &dyn Fn(&Path) -> Option<(char, Color32)>,
     ) -> Option<PathBuf> {
         self.load_visible();
         let mut want_focus = std::mem::take(&mut self.want_focus);
@@ -582,6 +598,7 @@ impl FileTree {
                     message: false,
                     job: None,
                     badge: None,
+                    git: if e.is_dir { None } else { git(&e.path) },
                 },
                 Flat::Message(depth, text) => TreeRow {
                     depth: *depth,
@@ -596,6 +613,7 @@ impl FileTree {
                     message: true,
                     job: None,
                     badge: None,
+                    git: None,
                 },
             })
             .collect();
@@ -768,6 +786,7 @@ mod tests {
             message: false,
             job: None,
             badge: None,
+            git: None,
         }
     }
 

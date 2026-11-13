@@ -112,6 +112,8 @@ pub struct Decorations {
     pub squiggles: Vec<(Range<usize>, egui::Color32)>,
     /// The 0-based line whose gutter shows the code-action light bulb (§4.28).
     pub bulb: Option<usize>,
+    /// Lines changed against git's index (ADR 0014 decision 4): 0-based line ranges, sorted.
+    pub git: Vec<(Range<usize>, crate::git::Mark)>,
 }
 
 /// A fold chevron centred at `c`: pointing right when folded, down when open (§4.29).
@@ -1129,6 +1131,24 @@ impl CodeView {
                     pos2(gutter.right() - CHEVRON_W / 2.0, y + LINE_H / 2.0),
                     folded,
                 );
+            }
+            // Git: a 3px bar in the lane for added and changed lines, a small wedge at the
+            // top of the line below deleted ones (ADR 0014 decision 4).
+            if let Some((_, mark)) = self.decorations.git.iter().find(|(r, _)| r.contains(&l)) {
+                let x = clip.left();
+                if *mark == crate::git::Mark::Deleted {
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![pos2(x, y - 3.0), pos2(x + 5.0, y), pos2(x, y + 3.0)],
+                        mark.colour(),
+                        egui::Stroke::NONE,
+                    ));
+                } else {
+                    painter.rect_filled(
+                        Rect::from_min_size(pos2(x, y + 1.0), vec2(3.0, LINE_H - 2.0)),
+                        0.0,
+                        mark.colour(),
+                    );
+                }
             }
             if self.decorations.bulb == Some(l) {
                 // A 6px warn dot in the lane left of the numbers.

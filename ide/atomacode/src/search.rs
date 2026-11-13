@@ -609,6 +609,7 @@ impl SearchView {
                 message: false,
                 job: Some(&s.job),
                 badge: Some(s.file.hits.len()),
+                git: None,
             });
             if open {
                 for (hi, h) in s.file.hits.iter().enumerate() {
@@ -626,6 +627,7 @@ impl SearchView {
                         message: false,
                         job: Some(&s.jobs[hi]),
                         badge: None,
+                        git: None,
                     });
                 }
             }

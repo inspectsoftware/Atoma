@@ -1307,6 +1307,43 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 | Start failed | `Couldn't start {shell}: {error}` | Same |
 | Shell ended | Chip `{n} {title} · exited`; `{title} exited with code {n}` at the body's top right | 12px text.muted. The grid stays readable. |
 
+### 4.31 Source control (M9)
+
+**Status:** M9a built (ADR 0014). Hunks, branches, remotes, blame, diff and conflicts come in M9b.
+
+**The view** is the side panel's fourth: the branch glyph, `Source control (Ctrl+Shift+G)`.
+- **Label row:** `SOURCE CONTROL · {branch}`.
+- **Message box:** 3 rows, hint `Message (Ctrl+Enter commits)`. Below it, `Commit` (primary; disabled without a message or staged changes) and `Amend` (ghost; needs a message). While git works, `Working…` in text.muted.
+- **Sections:** `CONFLICTS n`, `STAGED n`, `CHANGES n`, as micro labels. Each row is 22px:
+  - the file name in its status colour, then its folder in 11.5px text.muted;
+  - the status letter at the right, in semibold 11px;
+  - on hover, a `+` (stage) or `−` (unstage) button. The section header has one for all its files.
+  - A click opens the file.
+- **Colours:** M amber (warn), A and U mint, D and conflicts red (error), R and C blue (link).
+- **States:**
+
+| State | Exact UI text |
+|---|---|
+| Checking | `Looking for git…` |
+| No git | Micro `NO GIT`; `Git wasn't found on PATH.` `Install Git (git-scm.com), then open the folder again.` |
+| Too old | Micro `GIT TOO OLD`; `Git {v} is older than 2.25, which AtomaCode needs.` `Update Git, then open the folder again.` |
+| Not a repository | Micro `NOT A REPOSITORY`; `This folder isn't in a git repository.`; detail `git init` |
+| No changes | `No changes.` |
+
+**Files tree.** A changed file's name takes its status colour, and its letter shows at the right, before the dirty dot.
+
+**Gutter.** In the 4px lane at the gutter's left edge:
+- a 3px bar, mint for added lines and blue (glyph.local) for changed ones;
+- a red wedge at the top of the line below deleted lines.
+
+It compares against the index, line breaks as LF, redone 300 ms after the text last changed. Untracked files have none.
+
+**Branch chip.** In the status bar, after the link chip: the branch, then `↑{ahead}` and `↓{behind}` when not zero. The tooltip is `Branch {b} · tracking {upstream}` (or `· no upstream`), then `Click to show Source control.`
+
+**Refreshing:** 300 ms after files change, after each git action, and when the window gets focus.
+
+**Output:** git's own output (hooks, errors) goes to an Output channel named `Git`.
+
 ---
 
 ## 5. States
@@ -1415,6 +1452,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Agent composer, focused | **M5.** Enter sends, Shift+Enter adds a line, and Esc stops a running turn or returns to the editor (§4.26) |
 | Ctrl+Shift+M | **M6.** Show Problems (§4.27) |
 | Ctrl+\` / Ctrl+Shift+\` | **M8.** Show the terminal / start a new one (§4.30) |
+| Ctrl+Shift+G | **M9.** Show Source control (§4.31) |
 | Ctrl+Space | **M6.** Show completions (§4.28) |
 | F12 / Ctrl+Click, Shift+F12 | **M6.** Go to definition, find all references (§4.28) |
 | Ctrl+Shift+O / Ctrl+T | **M6.** Go to symbol in file / in folder (§4.28) |

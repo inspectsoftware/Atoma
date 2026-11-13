@@ -443,6 +443,7 @@ impl InstanceTree {
                     message: false,
                     job: None,
                     badge: None,
+                    git: None,
                 }
             })
             .collect();

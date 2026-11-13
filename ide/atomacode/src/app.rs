@@ -37,6 +37,9 @@ struct Folder {
     name: String,
     files: FileTree,
     instances: InstanceTree,
+    /// The folder's git (ADR 0014) and its view.
+    git: crate::git::Git,
+    scm: crate::scm::ScmView,
     watcher: Option<Watcher>,
     /// The file list for Go to file (§4.24).
     index: FileIndex,
@@ -45,12 +48,14 @@ struct Folder {
 }
 
 /// The side views in switch order (§2, Layout v2), as `side_tab` indexes them.
-const SIDE_VIEWS: [(ViewGlyph, &str); 3] = [
+const SIDE_VIEWS: [(ViewGlyph, &str); 4] = [
     (ViewGlyph::Files, "Files (Ctrl+Shift+E)"),
     (ViewGlyph::Instances, "Instances"),
     (ViewGlyph::Search, "Search (Ctrl+Shift+F)"),
+    (ViewGlyph::SourceControl, "Source control (Ctrl+Shift+G)"),
 ];
 const SEARCH_VIEW: usize = 2;
+const SCM_VIEW: usize = 3;
 /// Recent files kept for Go to file.
 const RECENT: usize = 50;
 
@@ -75,6 +80,12 @@ struct Shot {
     /// Set by the screenshot callback once the file is written.
     done: Arc<AtomicBool>,
 }
+
+/// A gutter being computed: its key and where the marks will arrive.
+type GutterJob = (
+    (PathBuf, u64, u64),
+    std::sync::mpsc::Receiver<Vec<(std::ops::Range<usize>, crate::git::Mark)>>,
+);
 
 /// A rename's or code action's edits (see [`IntelEvent::Edit`]).
 struct PendingEdit {
@@ -112,6 +123,13 @@ pub struct App {
     confirm_edit: Option<PendingEdit>,
     /// The Terminal tab's terminals (ADR 0013).
     terminals: crate::terminal::Terminals,
+    /// Whether the window had focus last frame (git refreshes when it comes back).
+    was_focused: bool,
+    /// The gutter: what it was last computed for (path, revision, git generation), when
+    /// that key was first seen, and a computation running.
+    gutter_for: Option<(PathBuf, u64, u64)>,
+    gutter_seen: Option<((PathBuf, u64, u64), std::time::Instant)>,
+    gutter_job: Option<GutterJob>,
     format: crate::format::FormatSettings,
     /// A running `Download Roblox type definitions`, reporting when it is done.
     definitions: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
@@ -193,6 +211,10 @@ impl App {
             lsp_problems: Vec::new(),
             confirm_edit: None,
             terminals: Default::default(),
+            was_focused: true,
+            gutter_for: None,
+            gutter_seen: None,
+            gutter_job: None,
             format: Default::default(),
             definitions: None,
             channel: 0,
@@ -485,6 +507,103 @@ impl App {
             && yes
         {
             self.apply_edit(edit);
+        }
+    }
+
+    /// Each frame: the folder's git results, a status refresh when the window comes back, and
+    /// the active buffer's gutter, computed off the UI thread 300 ms after it last changed
+    /// (ADR 0014 decision 4).
+    fn tick_git(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        let Some(folder) = self.folder.as_mut() else {
+            return;
+        };
+        if focused && !std::mem::replace(&mut self.was_focused, focused) {
+            folder.git.touch();
+        }
+        self.was_focused = focused;
+        let events = folder.git.poll();
+        if let Some(d) = folder.git.due_in() {
+            ctx.request_repaint_after(d);
+        }
+        for e in events {
+            match e {
+                crate::git::GitEvent::Status(text, error) => {
+                    if text == "Committed"
+                        && let Some(f) = self.folder.as_mut()
+                    {
+                        f.scm.committed();
+                    }
+                    self.set_status(text, error);
+                }
+                crate::git::GitEvent::Log(text) => {
+                    for line in text.lines() {
+                        self.program_log("Git", Level::Info, line.to_owned());
+                    }
+                }
+            }
+        }
+        // The gutter.
+        let Some(folder) = self.folder.as_mut() else {
+            return;
+        };
+        let git = &mut folder.git;
+        let Some(b) = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+        else {
+            return;
+        };
+        if !git.ready() {
+            b.view.decorations.git.clear();
+            return;
+        }
+        if let Some((key, rx)) = &self.gutter_job
+            && let Ok(marks) = rx.try_recv()
+        {
+            if key.0 == b.path && key.1 == b.text.revision() {
+                b.view.decorations.git = marks;
+            }
+            self.gutter_for = Some(key.clone());
+            self.gutter_job = None;
+        }
+        let key = (b.path.clone(), b.text.revision(), git.generation);
+        if self.gutter_for.as_ref() == Some(&key) || self.gutter_job.is_some() {
+            return;
+        }
+        let now = std::time::Instant::now();
+        match &self.gutter_seen {
+            Some((k, at)) if *k == key => {
+                let wait = std::time::Duration::from_millis(300).saturating_sub(now - *at);
+                if !wait.is_zero() {
+                    ctx.request_repaint_after(wait);
+                    return;
+                }
+            }
+            _ => {
+                self.gutter_seen = Some((key, now));
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                return;
+            }
+        }
+        match git.index_text(&b.path) {
+            Some(Some(index)) => {
+                let (index, text) = (index.to_owned(), b.text.text());
+                let (tx, rx) = std::sync::mpsc::channel();
+                let repaint = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::git::gutter(&index, &text));
+                    repaint.request_repaint();
+                });
+                self.gutter_job = Some((key, rx));
+            }
+            // Untracked or new in the index: no marks.
+            Some(None) => {
+                b.view.decorations.git.clear();
+                self.gutter_for = Some(key);
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
         }
     }
 
@@ -863,6 +982,8 @@ impl App {
         self.folder = Some(Folder {
             files: FileTree::new(root.clone()),
             instances: InstanceTree::new(&root),
+            git: crate::git::Git::open(&root, Some(ctx.clone())),
+            scm: Default::default(),
             watcher,
             name,
             index: FileIndex::new(root.clone(), ctx),
@@ -912,6 +1033,7 @@ impl App {
                 folder.instances.on_changed(&in_folder);
                 folder.index.on_changed(&in_folder, ctx);
                 folder.search.on_changed(&in_folder);
+                folder.git.touch();
                 reload |= in_folder.contains(&settings::workspace_file(&folder.root));
                 // Above all the sourcemap: luau-lsp never re-reads it otherwise (ADR 0012).
                 self.lsp.files_changed(&in_folder);
@@ -1145,6 +1267,10 @@ impl App {
                 self.terminals.focus();
             }
             Command::KillTerminal => self.terminals.kill_active(),
+            Command::ShowSourceControl => {
+                self.show_side = true;
+                self.side_tab = SCM_VIEW;
+            }
             Command::RecentTab => self.editors.mru_switch(false),
             Command::RecentTabBack => self.editors.mru_switch(true),
             Command::Find => self.editors.open_find(false),
@@ -1411,6 +1537,45 @@ impl App {
                 self.link.retry();
             }
 
+            // The branch chip (ADR 0014 decision 7): the branch, how far it is from its
+            // upstream, and a click to show Source control.
+            if let Some(f) = &self.folder
+                && f.git.ready()
+                && !f.git.status.branch.is_empty()
+            {
+                let s = &f.git.status;
+                let mut text = s.branch.clone();
+                if s.ahead > 0 {
+                    text.push_str(&format!(" ↑{}", s.ahead));
+                }
+                if s.behind > 0 {
+                    text.push_str(&format!(" ↓{}", s.behind));
+                }
+                let style = ChipStyle {
+                    fill: theme::BG_RAISED,
+                    border: theme::LINE_STRONG,
+                    text: theme::TEXT_SECONDARY,
+                    hover_fill: Some(theme::BG_PILL),
+                };
+                let tip = match &s.upstream {
+                    Some(u) => format!(
+                        "Branch {} · tracking {u}\nClick to show Source control.",
+                        s.branch
+                    ),
+                    None => format!(
+                        "Branch {} · no upstream\nClick to show Source control.",
+                        s.branch
+                    ),
+                };
+                let glyph = ChipGlyph::Dot(theme::TEXT_GUTTER);
+                if paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.show_side = true;
+                    self.side_tab = SCM_VIEW;
+                }
+            }
             // Language server chips (§4.28): a click shows the server's Output channel, or
             // restarts a server that stopped.
             for chip in self.lsp.chips() {
@@ -1578,15 +1743,45 @@ impl App {
         let active = self.editors.active_path().map(Path::to_path_buf);
         let editors = &self.editors;
         let open = match self.side_tab {
-            0 => folder
-                .files
-                .ui(ui, active.as_deref(), &|p| editors.is_dirty(p)),
+            0 => {
+                let git = &folder.git;
+                let mark = |p: &Path| {
+                    git.change_at(p)
+                        .map(|c| (c.letter(), crate::git::letter_colour(c.letter())))
+                };
+                folder
+                    .files
+                    .ui(ui, active.as_deref(), &|p| editors.is_dirty(p), &mark)
+            }
             1 => folder.instances.ui(ui, active.as_deref()),
-            _ => {
+            SEARCH_VIEW => {
                 let root = folder.root.clone();
                 let action = folder.search.ui(ui, &root, &|| editors.dirty_texts());
                 self.search_action(action);
                 None
+            }
+            _ => {
+                let root = folder
+                    .git
+                    .root
+                    .clone()
+                    .unwrap_or_else(|| folder.root.clone());
+                match folder.scm.ui(ui, &folder.git, &root) {
+                    Some(crate::scm::ScmAction::Open(p)) => Some(p),
+                    Some(crate::scm::ScmAction::Stage(paths)) => {
+                        folder.git.stage(paths);
+                        None
+                    }
+                    Some(crate::scm::ScmAction::Unstage(paths)) => {
+                        folder.git.unstage(paths);
+                        None
+                    }
+                    Some(crate::scm::ScmAction::Commit { message, amend }) => {
+                        folder.git.commit(message, amend);
+                        None
+                    }
+                    None => None,
+                }
             }
         };
         if let Some(p) = open {
@@ -2047,6 +2242,7 @@ impl eframe::App for App {
         self.poll_watcher(&ctx);
         self.poll_link(&ctx);
         self.terminals.poll(&ctx);
+        self.tick_git(&ctx);
         self.tick_lsp(&ctx);
         // The agent runs whether or not its panel is shown.
         let ev = self.agent.poll(&mut self.editors);

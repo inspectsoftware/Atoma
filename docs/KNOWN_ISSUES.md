@@ -51,6 +51,13 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
 - **The bottom panel has three of its four tabs:** Output, Problems (M6) and Terminal (M8). Debug (M12) comes later (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
 
+## AtomaCode git (ADR 0014)
+
+- **Not built yet (M9b):** staging hunks, discarding, branches, fetch/pull/push, blame, the diff against HEAD, the installers' git notice, and the 50,000-file benchmark.
+- **Folders in the Files tree aren't marked** when files under them changed. The tree also shows the `.git` folder.
+- **Every status refresh drops the index text cache,** so the active file's gutter asks git for it again (`git show :path`) after each change on disk.
+- **A folder inside a repository** shows the whole repository's changes in Source control, but marks in the tree only the files inside the folder.
+
 ## AtomaCode terminal (ADR 0013)
 
 - **AtomaCode's shortcuts win over the shell's,** for example Ctrl+P and Ctrl+B. There is no list of keys to pass through yet.

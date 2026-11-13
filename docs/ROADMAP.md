@@ -205,6 +205,10 @@ Sizes are estimates: S is small, M medium, L large.
 - **Verified by:** VT-to-grid tests; a shell round-trip in CI on each OS; a 200k-line burst with no frame over 33 ms; zero repaints when idle.
 
 ### M9: Git through the CLI (M–L)
+- **Owner decisions (2026-11-14, ADR 0014):** the user's git, 2.25 or later, never bundled; an installer notice that doesn't block; remotes in the background with a terminal fallback.
+- **Build order:**
+  - **M9a:** detection, status in the tree and the Source control view, file staging, commit and amend, the branch chip, the gutter.
+  - **M9b:** hunks, branches, remotes, blame and diff, conflicts, the installers, and the gates.
 - **Detection:** git and a minimum version. Without git, features turn off cleanly with guidance.
 - **Status and gutter:** `status --porcelain=v1 -z` in the Files tree and a Source control view; an `imara-diff` gutter computed off the UI thread.
 - **Staging and commits:**
