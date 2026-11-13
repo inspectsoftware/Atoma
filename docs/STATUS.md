@@ -378,7 +378,8 @@ Record each decision as an ADR in `docs/decisions/`.
     - **CI:** a `Real luau-lsp tests` step runs the ignored real-server tests on the luau-lsp each build downloads and checks against `installer/luau-lsp.txt`, on all 3 OSes.
     - **Visual check** of the release build with the real luau-lsp, from screenshots taken with a temporary hook (reverted): the rename field over `Util`, the code-action menu with luau-lsp's 4 actions, and `Go to symbol in file` with the fixture's 7 symbols.
       - Finding: the rename field opens with the caret after the word, not the word selected. egui 0.37 collapsed a preset selection, both before and after the field took focus (tested headless). It's in `docs/KNOWN_ISSUES.md`.
-    - **Not checked yet:** typing a rename and applying a code action by hand; format on save in the running app; the macOS and Linux runs of the new CI step.
+    - **CI run 43488574290** (after a fix to the step's binary lookup): the 3 real luau-lsp tests pass on Windows, macOS and Linux, including the full definitions download and `game:` completion. Installers built, installed and smoke-tested on all 3. **M6's exit gate is met.**
+    - **Not checked yet:** typing a rename and applying a code action by hand; format on save in the running app.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.
