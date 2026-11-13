@@ -197,7 +197,7 @@ impl Editors {
         self.bufs.push(Buffer {
             path: path.to_path_buf(),
             text: Document::new(&text),
-            view: CodeView::new(Id::unique(("code", path))),
+            view: view_for(path),
             dirty: false,
             disk: DiskState::InSync,
             save_error: None,
@@ -241,7 +241,7 @@ impl Editors {
                 self.bufs.push(Buffer {
                     path: tab.path.clone(),
                     text: Document::new(text),
-                    view: CodeView::new(Id::unique(("code", &tab.path))),
+                    view: view_for(&tab.path),
                     dirty,
                     disk,
                     save_error: None,
@@ -1105,6 +1105,23 @@ fn line_count(rope: &ropey::Rope) -> usize {
     } else {
         n
     }
+}
+
+/// A code view for `path`, with the line-comment token of its file type (§4.29).
+fn view_for(path: &Path) -> CodeView {
+    let mut view = CodeView::new(Id::unique(("code", path)));
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    view.comment = match ext.as_str() {
+        "toml" | "py" | "sh" | "yaml" | "yml" | "ps1" | "rb" => "#",
+        "rs" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "cs" | "go" | "java" | "jsonc" => {
+            "//"
+        }
+        _ => "--",
+    };
+    view
 }
 
 fn file_name(p: &Path) -> String {

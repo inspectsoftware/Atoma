@@ -8,9 +8,11 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - The custom widget does not yet expose an AccessKit text node; `TextEdit` did.
   - This is an accessibility regression the owner accepted with ADR 0006.
   - Fix: add an AccessKit node for the code view.
-- **The caret moves by character, not by grapheme.**
-  - An emoji with a skin-tone modifier takes several steps. `TextEdit` behaves the same way.
-  - Fix: use `unicode-segmentation` when it matters.
+- **Editing limits (M7a, §4.29):**
+  - Bracket matching counts brackets inside strings and comments (`editing.rs`, `shortcut:`).
+  - A dedented `end` stays out if you keep typing it into another word, such as `ending`.
+  - Delete presses aren't grouped for undo; only Backspace runs are.
+  - The editing keys are widget keys: `keymap.toml` can't rebind them.
 - **There is no bidi support.**
 - **IME composition is not shown inline.**
   - Committed text is inserted, and the candidate window is placed at the caret.
@@ -22,9 +24,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **A `\` at the end of a line does not continue a string onto the next line** for highlighting (`luau.rs`, `lex_line`).
 - **The horizontal scroll width only grows.**
   - It is the widest line laid out so far, so deleting a long line leaves extra scroll room (`code_view.rs`, `max_width`).
-- **Drag-selecting does not scroll at the edges.**
-  - Dragging past the edge of the view does not auto-scroll.
-  - Triple-click does not select a line.
+- **Drag-selecting does not scroll at the edges:** dragging past the edge of the view does not auto-scroll.
 - **The tab strip scrolls only with a horizontal wheel or Shift+wheel.** A plain vertical wheel does not scroll it (§4.9).
 - **The Output separator rows have no time.**
   - `app.rs` passes an empty `at`, because std has no local time and no date crate is in the build.

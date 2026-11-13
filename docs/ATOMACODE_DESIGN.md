@@ -1197,6 +1197,45 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 | StyLua missing | Status: `StyLua isn't installed. Install it, then try again.` | Error colour, 4 s |
 | Formatting failed | Status: `StyLua couldn't format {file}: {first line of its stderr}` | Error colour, 4 s; the buffer is unchanged |
 
+### 4.29 Editing (M7)
+
+**Status:** M7a built. Every operation here works at every caret, and each one is a single undo step. These are editor widget keys (§7), so `keymap.toml` can't rebind them.
+
+**The indent unit.** A file indents with a tab, or with 2 or 4 spaces. The unit is read from how its first 2,000 lines step in. A file with no indentation yet gets a tab, StyLua's default. Tab inserts the unit.
+
+**Enter** carries the line's indentation to the new line.
+- It adds one unit after a Luau block opener: the line's last block keyword is `function`, `then`, `do`, `else` or `repeat`, with no `end` or `until` after it. Ending the line with `(`, `[` or `{` also counts.
+- Comments and strings don't count.
+- Between a bracket pair, such as `{|}`, the closer moves to a line of its own at the outer indentation, and the caret goes on an indented line between them.
+
+**Dedent.** When a line comes to read only `end`, `else`, `until`, `}`, `)` or `]` as you type its last char, it steps out by one unit. That happens only if it is indented at least as deep as the line above.
+
+**Pairs.**
+- Typing `(`, `[`, `{`, `"`, `'` or `` ` `` adds the closer when the next char is a space, a closer, `,`, `;` or the line's end.
+- With a selection, it wraps the selection instead.
+- Quotes don't pair after a word char (`don't`) or inside a comment or string.
+- Typing a closer, or a quote, right before the same char steps over it.
+- Backspace inside an empty pair removes both.
+
+**Bracket match.** The bracket before the caret (else the one after) and its partner get a 1px text.muted outline, radius 2. The search reaches 50,000 chars.
+
+**Comments (Ctrl+/).** The token comes from the file type: `--` for Luau, `#` or `//` for others.
+- Every line the selections touch gets the token and a space at the shallowest indentation of those lines. Blank lines are skipped.
+- When every non-blank line already starts with the token, it comes off instead, with one following space.
+
+**Line commands.**
+
+| Keys | Action |
+|---|---|
+| Alt+Up / Alt+Down | Move the touched lines past the line above or below. The selections move with them. |
+| Shift+Alt+Up / Shift+Alt+Down | Copy the touched lines above or below them. The selections stay on the upper copy, or go to the lower one. |
+| Ctrl+Shift+K | Delete the touched lines. Each caret keeps its column on the line that comes up. |
+| Ctrl+L, triple-click | Select the whole lines touched, line break included. Pressed again, one more line. |
+
+**Graphemes.** Left, Right, Backspace and Delete move by grapheme, so an emoji with a skin tone is one step. CRLF counts as one.
+
+**Undo.** A run of single-char Backspaces joins one group, the same way typing does. History keeps the last 10,000 groups.
+
 ---
 
 ## 5. States
@@ -1331,7 +1370,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Banner visible on the active buffer | Alt+R: `Reload and discard`. Alt+K: `Keep mine`. Tab moves into the buttons; Enter or Space activates only the focused button. |
 | Port-busy link chip, focused | Enter or Space retries the bind |
 | Unsaved-changes sheet | Enter: Save / Save all. Alt+N: Don't save. Esc: Cancel. Tab cycles the buttons. |
-| Editor | Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Up / Down, PageUp / PageDown, Shift to select. Mouse: click, drag, double-click selects a word. Tab indents, Shift+Tab outdents (ADR 0006). |
+| Editor | Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Up / Down, PageUp / PageDown, Shift to select. Mouse: click, drag, double-click selects a word, triple-click a line. Tab indents, Shift+Tab outdents (ADR 0006). **M7:** Ctrl+/ comment, Alt+Up / Down move lines, Shift+Alt+Up / Down copy lines, Ctrl+Shift+K delete lines, Ctrl+L select line (§4.29). |
 
 **Focus ring.** Every focusable custom widget shows a 1.5px mint ring at 70% alpha, offset 2px, when focused from the keyboard. No shortcut starts motion inside the code area.
 

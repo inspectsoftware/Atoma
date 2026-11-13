@@ -380,6 +380,23 @@ Record each decision as an ADR in `docs/decisions/`.
       - Finding: the rename field opens with the caret after the word, not the word selected. egui 0.37 collapsed a preset selection, both before and after the field took focus (tested headless). It's in `docs/KNOWN_ISSUES.md`.
     - **CI run 43488574290** (after a fix to the step's binary lookup): the 3 real luau-lsp tests pass on Windows, macOS and Linux, including the full definitions download and `game:` completion. Installers built, installed and smoke-tested on all 3. **M6's exit gate is met.**
     - **Not checked yet:** typing a rename and applying a code action by hand; format on save in the running app.
+- **M7 started (2026-11-13): editing completeness.**
+  - **Owner decisions:** folding by indent and by language-server ranges (amending ADR 0006 and §4.12, in M7c); `unicode-segmentation` 1.13.3 approved and added; tree-sitter stays out of v1. Roadmap updated with the M7a/b/c order.
+  - **Design spec:** §4.29 Editing, and the §7 editor row.
+  - **M7a done (2026-11-13): typing aids and line commands.**
+    - **`editing.rs`:** pure operations on a `Document`. Each works at every caret and is one undo step:
+      - the file's indent unit;
+      - Enter with auto-indent after Luau block openers (Luau-lexer aware, so comments and strings don't count), with a bracket pair split onto three lines;
+      - dedent on `end`, `else`, `until` and closing brackets;
+      - bracket and quote pairs: wrap, step over, Backspace inside an empty pair;
+      - bracket matching;
+      - comment toggle with the file type's token;
+      - move, copy and delete lines; select line (Ctrl+L and triple-click).
+    - **`buffer.rs`:** `Document::edit_with` sets the carets for edits that mapping can't place. Backspace runs group like typing (`EditKind::Deleting`), and history keeps 10,000 groups.
+    - **`code_view.rs`:** the keys; Left, Right, Backspace and Delete by grapheme; Tab inserts the file's unit; the bracket-match outline.
+    - **Tests:** 183 pass (8 new); 12 ignored. `cargo fmt` and clippy `-D warnings` are clean. The editing tests use marked text (`|` carets, `«…»` selections), and cover CRLF files, multiple carets and single undo steps. A code-view test drives the keys end to end.
+    - **Benchmark** (release, this machine): 100k lines, keystroke median 0.21 ms, p95 3.47 ms, against 0.20 and 3.03 before M7a. No regression; the gate is 8 ms.
+    - **Not checked yet:** typing in the running app; the Japanese IME (M7b).
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

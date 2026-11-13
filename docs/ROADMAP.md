@@ -168,6 +168,11 @@ Sizes are estimates: S is small, M medium, L large.
   - 100k lines with LSP attached: median under 8 ms per keystroke.
 
 ### M7: Editing completeness (M–L)
+- **Owner decisions (2026-11-13):** folding by indent and by the language server's folding ranges, amending ADR 0006 and §4.12; `unicode-segmentation` approved; tree-sitter stays out of v1.
+- **Build order:**
+  - **M7a:** typing aids, line commands, Backspace grouping and the undo cap, graphemes.
+  - **M7b:** multi-cursor and the mouse, IME and tab-strip issues.
+  - **M7c:** folding, the lexing stall, `\` continuation, MRU Ctrl+Tab, and the status-bar items.
 - **Typing aids:** auto-indent and Luau dedent, bracket matching and auto-close, Ctrl+/ comment toggle.
 - **Line commands:** move, duplicate, delete, select line, triple-click.
 - **Multi-cursor UI:** Alt+Click, Ctrl+Alt+Up/Down, Ctrl+D, Ctrl+Shift+L, column select. `buffer::Selections` already supports it.

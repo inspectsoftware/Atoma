@@ -16,6 +16,7 @@ mod buffer;
 mod code_view;
 mod commands;
 mod diff;
+mod editing;
 mod editor;
 mod files;
 mod find;

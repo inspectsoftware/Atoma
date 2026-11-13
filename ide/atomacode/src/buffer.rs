@@ -334,12 +334,18 @@ pub enum EditKind {
     /// A typed word character: joins the previous typing group unless the caret moved or
     /// more than [`GROUP_PAUSE`] seconds passed.
     Typing,
+    /// One char deleted by Backspace with no selection: joins the previous deleting group
+    /// on the same terms as typing.
+    Deleting,
     /// Anything else (newline, paste, delete, command, reload): always its own group.
     Other,
 }
 
 /// Seconds of pause after which typing starts a new undo group.
 pub const GROUP_PAUSE: f64 = 1.0;
+
+/// Undo groups kept; the oldest go first.
+const UNDO_CAP: usize = 10_000;
 
 struct Step {
     change: ChangeSet,
@@ -532,8 +538,8 @@ impl Document {
         match self.undo.last_mut() {
             Some(g)
                 if !sealed
-                    && kind == EditKind::Typing
-                    && g.kind == EditKind::Typing
+                    && kind != EditKind::Other
+                    && g.kind == kind
                     && now - g.last <= GROUP_PAUSE
                     && g.after == before =>
             {
@@ -541,15 +547,48 @@ impl Document {
                 g.after = self.selections.clone();
                 g.last = now;
             }
-            _ => self.undo.push(Group {
-                steps: vec![step],
-                before,
-                after: self.selections.clone(),
-                kind,
-                last: now,
-            }),
+            _ => {
+                self.undo.push(Group {
+                    steps: vec![step],
+                    before,
+                    after: self.selections.clone(),
+                    kind,
+                    last: now,
+                });
+                if self.undo.len() > UNDO_CAP {
+                    self.undo.remove(0);
+                }
+            }
         }
         edits
+    }
+
+    /// Applies `change` and sets the selections that `after` gives for the new text, for
+    /// edits whose carets don't follow from mapping (a moved line, a split bracket pair).
+    /// `after` gets the change, to map positions, and the text after it. The primary stays
+    /// at its index.
+    pub fn edit_with(
+        &mut self,
+        change: ChangeSet,
+        kind: EditKind,
+        now: f64,
+        after: impl FnOnce(&ChangeSet, &Rope) -> Vec<Selection>,
+    ) -> Option<Vec<Edit>> {
+        if change.len_before != self.rope.len_chars() {
+            return None;
+        }
+        let mut next = self.rope.clone();
+        change.apply(&mut next);
+        let len = next.len_chars();
+        let ranges = after(&change, &next)
+            .into_iter()
+            .map(|s| Selection {
+                anchor: s.anchor.min(len),
+                head: s.head.min(len),
+            })
+            .collect();
+        let after = Selections::new(ranges, self.selections.primary);
+        Some(self.commit(change, after, kind, now))
     }
 
     /// Undoes the last group and restores the selections before it. The changed ranges are

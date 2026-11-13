@@ -17,8 +17,10 @@ use egui::{
     Modifiers, Pos2, Rect, Response, ScrollArea, Sense, Ui, Vec2, pos2, vec2,
 };
 use ropey::Rope;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
+use crate::editing;
 use crate::luau::{self, LexState, Tok};
 use crate::theme;
 
@@ -74,6 +76,8 @@ pub struct CodeView {
     reveal: bool,
     /// The vertical scroll offset last shown, for session restore.
     top: f32,
+    /// The line-comment token Ctrl+/ toggles (`--` for Luau), set from the file's type.
+    pub comment: &'static str,
 }
 
 /// What other parts of AtomaCode draw over the code.
@@ -128,6 +132,7 @@ impl CodeView {
             ctrl_click: None,
             reveal: false,
             top: 0.0,
+            comment: "--",
         }
     }
 
@@ -353,6 +358,12 @@ impl CodeView {
             return false;
         };
         let at = self.char_at(ui, doc.rope(), p, origin, font);
+        if r.triple_clicked() {
+            doc.set_selections(Selections::single(Selection::caret(at)));
+            crate::editing::select_lines(doc);
+            self.preferred_x = None;
+            return true;
+        }
         let sel = if r.double_clicked() {
             let w = word_at(doc.rope(), at);
             Selection {
@@ -403,7 +414,21 @@ impl CodeView {
             );
             let handled = match ev {
                 Event::Text(t) if !t.is_empty() && !t.chars().any(char::is_control) => {
-                    doc.insert(&t, now);
+                    let mut chars = t.chars();
+                    match (chars.next(), chars.next()) {
+                        (Some(c), None) => {
+                            if !editing::type_char(doc, c, now) {
+                                doc.insert(&t, now);
+                            }
+                            // The last char of `end`, `else`, `until` or a closing bracket.
+                            if "del}])".contains(c) {
+                                editing::dedent_closer(doc, now);
+                            }
+                        }
+                        _ => {
+                            doc.insert(&t, now);
+                        }
+                    }
                     true
                 }
                 Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() && t != "\n" && t != "\r" => {
@@ -426,7 +451,9 @@ impl CodeView {
                         ui.ctx().copy_text(text);
                     }
                     if matches!(ev, Event::Cut) {
-                        delete_ranges(doc, now, |_, r| (!r.is_empty()).then_some(r));
+                        delete_ranges(doc, now, EditKind::Other, |_, r| {
+                            (!r.is_empty()).then_some(r)
+                        });
                     }
                     true
                 }
@@ -475,20 +502,40 @@ impl CodeView {
             Key::Y if m.command => {
                 doc.redo();
             }
-            Key::Enter => {
-                doc.insert(doc.newline(), now);
-            }
-            Key::Tab => tab(doc, m.shift, now),
-            Key::Backspace => delete_ranges(doc, now, |rope, r| {
-                Some(if !r.is_empty() {
-                    r
-                } else if word {
-                    word_left(rope, r.start)..r.start
+            // Line commands and comments (§4.29).
+            Key::Slash if m.command => editing::toggle_comment(doc, self.comment, now),
+            Key::K if m.command && m.shift => editing::delete_lines(doc, now),
+            Key::L if m.command && !m.shift => editing::select_lines(doc),
+            Key::ArrowUp | Key::ArrowDown if m.alt && !m.command => {
+                let up = key == Key::ArrowUp;
+                if m.shift {
+                    editing::copy_lines(doc, up, now);
                 } else {
-                    prev_char(rope, r.start)..r.start
+                    editing::move_lines(doc, up, now);
+                }
+            }
+            Key::Enter => editing::newline(doc, now),
+            Key::Tab => tab(doc, m.shift, now),
+            Key::Backspace => {
+                let single = !word && doc.selections().iter().all(|s| s.range().is_empty());
+                let kind = if single {
+                    EditKind::Deleting
+                } else {
+                    EditKind::Other
+                };
+                delete_ranges(doc, now, kind, |rope, r| {
+                    Some(if !r.is_empty() {
+                        r
+                    } else if word {
+                        word_left(rope, r.start)..r.start
+                    } else if editing::in_empty_pair(rope, r.start) {
+                        r.start - 1..r.start + 1
+                    } else {
+                        prev_char(rope, r.start)..r.start
+                    })
                 })
-            }),
-            Key::Delete => delete_ranges(doc, now, |rope, r| {
+            }
+            Key::Delete => delete_ranges(doc, now, EditKind::Other, |rope, r| {
                 Some(if !r.is_empty() {
                     r
                 } else if word {
@@ -615,6 +662,9 @@ impl CodeView {
         let primary = doc.selections().primary();
         let primary_line = rope.char_to_line(primary.head);
         let jump_line = self.jump.map(|(l, _)| l);
+        let brackets = focused
+            .then(|| editing::matching_bracket(rope, primary.head))
+            .flatten();
         let tx = rect.min.x + m.text_x;
         let band = |y: f32, x: Range<f32>| Rect::from_x_y_ranges(x.start..=x.end, y..=y + LINE_H);
         let mut caret_rect = None;
@@ -657,6 +707,20 @@ impl CodeView {
                     egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.6)),
                     egui::StrokeKind::Inside,
                 );
+            }
+            // The bracket at the caret and its partner: a 1px outline (§4.29).
+            for p in brackets.into_iter().flat_map(|(a, b)| [a, b]) {
+                if (lr.start..lr.end).contains(&p) {
+                    painter.rect_stroke(
+                        Rect::from_x_y_ranges(
+                            tx + x_at(p)..=tx + x_at(p + 1),
+                            y + 1.0..=y + LINE_H - 1.0,
+                        ),
+                        2.0,
+                        egui::Stroke::new(1.0, theme::TEXT_MUTED),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             }
             painter.galley(pos2(tx, y), g.clone(), theme::SYN_DEFAULT);
             // Squiggles on this line, after the text (§4.28).
@@ -788,21 +852,53 @@ fn line_text(rope: &Rope, l: usize) -> Cow<'_, str> {
     rope.slice(line_range(rope, l)).into()
 }
 
-/// The char before `p`, treating CRLF as one.
+/// `p`'s line and its text (no line break), and `p`'s byte offset in it when `p` is inside
+/// that text (`None` when it sits in the line break).
+fn in_line(rope: &Rope, p: usize) -> (usize, Cow<'_, str>, Option<usize>) {
+    let l = rope.char_to_line(p);
+    let text = line_text(rope, l);
+    let col = p - rope.line_to_char(l);
+    let byte = text
+        .char_indices()
+        .map(|(b, _)| b)
+        .chain([text.len()])
+        .nth(col);
+    (l, text, byte)
+}
+
+/// The grapheme before `p` (an emoji with modifiers is one step), treating CRLF as one.
 fn prev_char(rope: &Rope, p: usize) -> usize {
     if p >= 2 && rope.char(p - 1) == '\n' && rope.char(p - 2) == '\r' {
-        p - 2
-    } else {
-        p.saturating_sub(1)
+        return p - 2;
+    }
+    let (l, text, byte) = in_line(rope, p);
+    match byte {
+        Some(b) if b > 0 => {
+            let start = text[..b]
+                .grapheme_indices(true)
+                .next_back()
+                .map_or(0, |(i, _)| i);
+            rope.line_to_char(l) + text[..start].chars().count()
+        }
+        _ => p.saturating_sub(1),
     }
 }
 
-/// The char after `p`, treating CRLF as one.
+/// The grapheme after `p`, treating CRLF as one.
 fn next_char(rope: &Rope, p: usize) -> usize {
     match rope.get_char(p) {
         None => p,
         Some('\r') if rope.get_char(p + 1) == Some('\n') => p + 2,
-        Some(_) => p + 1,
+        Some('\n' | '\r') => p + 1,
+        Some(_) => {
+            let (_, text, byte) = in_line(rope, p);
+            let b = byte.unwrap_or(text.len());
+            let g = text[b..]
+                .graphemes(true)
+                .next()
+                .map_or(1, |g| g.chars().count());
+            p + g.max(1)
+        }
     }
 }
 
@@ -894,6 +990,7 @@ fn move_heads(doc: &mut Document, extend: bool, mut f: impl FnMut(&Rope, &Select
 fn delete_ranges(
     doc: &mut Document,
     now: f64,
+    kind: EditKind,
     mut f: impl FnMut(&Rope, Range<usize>) -> Option<Range<usize>>,
 ) {
     let rope = doc.rope();
@@ -913,20 +1010,22 @@ fn delete_ranges(
     }
     let len = rope.len_chars();
     if let Some(cs) = ChangeSet::replace(len, merged.into_iter().map(|r| (r, ""))) {
-        doc.edit(cs, EditKind::Other, now);
+        doc.edit(cs, kind, now);
     }
 }
 
-/// Tab: inserts a tab at each caret, or indents every line a multi-line selection touches.
-/// Shift+Tab: outdents those lines by one tab or up to 4 spaces.
+/// Tab: inserts the file's indent unit (a tab, or its spaces, §4.29) at each caret, or
+/// indents every line a multi-line selection touches. Shift+Tab: outdents those lines by one
+/// tab or up to 4 spaces.
 fn tab(doc: &mut Document, outdent: bool, now: f64) {
     let rope = doc.rope();
+    let unit = editing::indent_unit(rope);
     let multi_line = doc
         .selections()
         .iter()
         .any(|s| rope.char_to_line(s.range().start) != rope.char_to_line(s.range().end));
     if !outdent && !multi_line {
-        doc.insert("\t", now);
+        doc.insert(unit, now);
         return;
     }
     let mut lines: Vec<usize> = Vec::new();
@@ -946,7 +1045,7 @@ fn tab(doc: &mut Document, outdent: bool, now: f64) {
         .filter_map(|l| {
             let start = rope.line_to_char(l);
             if !outdent {
-                return Some((start..start, "\t"));
+                return Some((start..start, unit));
             }
             let line = rope.line(l);
             let n = if line.get_char(0) == Some('\t') {
@@ -1073,6 +1172,46 @@ mod tests {
     }
 
     const NONE: Modifiers = Modifiers::NONE;
+
+    #[test]
+    fn editing_keys_graphemes_and_backspace_runs() {
+        // A Backspace run is one undo step.
+        let mut h = Harness::new("abcd");
+        h.set_caret(4);
+        for _ in 0..3 {
+            h.key(Key::Backspace, NONE);
+        }
+        assert_eq!(h.doc.text(), "a");
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.doc.text(), "abcd");
+        // 👍🏽 is two chars and one grapheme.
+        let mut h = Harness::new("a👍🏽b");
+        h.set_caret(1);
+        h.key(Key::ArrowRight, NONE);
+        assert_eq!(h.caret(), 3);
+        h.key(Key::Backspace, NONE);
+        assert_eq!(h.doc.text(), "ab");
+        // Enter indents after an opener; typing `end` steps back out.
+        let mut h = Harness::new("if x then");
+        h.set_caret(9);
+        h.key(Key::Enter, NONE);
+        h.typed("e");
+        h.typed("n");
+        h.typed("d");
+        assert_eq!(h.doc.text(), "if x then\nend");
+        // A pair, then Backspace inside it removes both.
+        h.typed("(");
+        assert_eq!(h.doc.text(), "if x then\nend()");
+        h.key(Key::Backspace, NONE);
+        assert_eq!(h.doc.text(), "if x then\nend");
+        // Ctrl+/, Alt+Up, Ctrl+Shift+K.
+        h.key(Key::Slash, Modifiers::COMMAND);
+        assert_eq!(h.doc.text(), "if x then\n-- end");
+        h.key(Key::ArrowUp, Modifiers::ALT);
+        assert_eq!(h.doc.text(), "-- end\nif x then");
+        h.key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(h.doc.text(), "if x then");
+    }
 
     #[test]
     fn typing_editing_and_undo() {
