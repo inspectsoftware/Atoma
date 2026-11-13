@@ -231,13 +231,23 @@ fn textedit_report(lines: usize) -> Report {
 /// The ADR 0006 code view, with the same sequence as the baseline. Unlike the baseline it
 /// also paints the gutter and the bands.
 fn code_view_report(lines: usize) -> Report {
+    code_view_carets_report(lines, 1)
+}
+
+/// As [`code_view_report`], typing at `carets` carets spread evenly through the file
+/// (roadmap M7: 100 carets).
+fn code_view_carets_report(lines: usize, carets: usize) -> Report {
     let ctx = Context::default();
     theme::install(&ctx);
     let text = luau_file(lines);
     let bytes = text.len();
     let mut doc = Document::new(&text);
-    let mid = doc.rope().len_chars() / 2;
-    doc.set_selections(Selections::single(Selection::caret(mid)));
+    let len = doc.rope().len_chars();
+    // One caret: the middle. More: evenly spaced, the primary in the middle.
+    let sels: Vec<Selection> = (0..carets)
+        .map(|k| Selection::caret(len * (2 * k + 1) / (2 * carets)))
+        .collect();
+    doc.set_selections(Selections::new(sels, carets / 2));
     let mut view = CodeView::new(Id::unique("code"));
     view.request_focus();
     let mut t = 0.0;
@@ -260,7 +270,7 @@ fn code_view_report(lines: usize) -> Report {
         .collect();
     assert_eq!(
         doc.rope().len_bytes(),
-        bytes + KEYSTROKES,
+        bytes + KEYSTROKES * carets,
         "keystrokes were not applied"
     );
     let idle = (0..IDLE)
@@ -412,6 +422,19 @@ mod tests {
     fn bench_code_view() {
         let reports: Vec<Report> = SIZES.iter().map(|&n| code_view_report(n)).collect();
         print("Code view (ADR 0006)", &reports);
+    }
+
+    /// Roadmap M7: 100 carets typing at once.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_code_view_100_carets() {
+        let reports: Vec<Report> = SIZES
+            .iter()
+            .map(|&n| code_view_carets_report(n, 100))
+            .collect();
+        print("Code view, 100 carets", &reports);
+        let big = reports.last().unwrap();
+        assert!(big.keystroke.median < 8.0, "{}", big.keystroke);
     }
 
     /// Roadmap M6 gate: 100k lines with a server attached, median under 8 ms per keystroke.

@@ -8,24 +8,21 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - The custom widget does not yet expose an AccessKit text node; `TextEdit` did.
   - This is an accessibility regression the owner accepted with ADR 0006.
   - Fix: add an AccessKit node for the code view.
-- **Editing limits (M7a, §4.29):**
+- **Editing limits (M7a, M7b, §4.29):**
   - Bracket matching counts brackets inside strings and comments (`editing.rs`, `shortcut:`).
   - A dedented `end` stays out if you keep typing it into another word, such as `ending`.
   - Delete presses aren't grouped for undo; only Backspace runs are.
   - The editing keys are widget keys: `keymap.toml` can't rebind them.
+  - Ctrl+Alt+Up / Down place carets by char column, so tabs and wide chars put them off visually (`editing.rs`, `shortcut:`). Shift+Alt drag uses x and is exact.
+  - Ctrl+D matches the primary's text anywhere, not whole words only.
+  - The IME's composing text is drawn over the code after the caret instead of pushing it aside.
 - **There is no bidi support.**
-- **IME composition is not shown inline.**
-  - Committed text is inserted, and the candidate window is placed at the caret.
-  - The preedit text itself is not drawn in the code view (`code_view.rs`, `keyboard`).
-- **One-off lexing stall on large files.**
-  - The first scroll or jump deep into a large file lexes every line above the viewport in one frame, as does an edit far above the viewport.
-  - That takes about 36 ms for 50k lines (research 0006).
-  - Fix: stop re-lexing once a line's end state matches the cached one (`code_view.rs`, `shortcut:` on `valid`).
+- **Lexing large files** [measured, M7b]:
+  - The first scroll or jump deep into a large file still lexes every line above the viewport in one frame: about 40 ms for the 100k-line benchmark file. Due in M7c.
+  - After an edit, an unchanged line with an unchanged start state is reused by its hash. 100 carets spread through 100k lines type at a 4.7 ms median.
+  - An edit that adds or removes lines (Enter, line commands) shifts the lines below it, which then lex again down to the viewport.
 - **A `\` at the end of a line does not continue a string onto the next line** for highlighting (`luau.rs`, `lex_line`).
-- **The horizontal scroll width only grows.**
-  - It is the widest line laid out so far, so deleting a long line leaves extra scroll room (`code_view.rs`, `max_width`).
-- **Drag-selecting does not scroll at the edges:** dragging past the edge of the view does not auto-scroll.
-- **The tab strip scrolls only with a horizontal wheel or Shift+wheel.** A plain vertical wheel does not scroll it (§4.9).
+- **The horizontal scroll width** is the widest visible line after each edit. A longer line off screen widens it again when it shows.
 - **The Output separator rows have no time.**
   - `app.rs` passes an empty `at`, because std has no local time and no date crate is in the build.
   - The rows read `RUSTUDIO CONNECTED · {PROJECT}` without `· hh:mm:ss`.

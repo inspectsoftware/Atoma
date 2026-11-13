@@ -647,6 +647,13 @@ impl Editors {
         );
         let mut activate = None;
         let mut child = ui.new_child(UiBuilder::new().max_rect(row));
+        // A plain vertical wheel over the strip scrolls it sideways (§4.9).
+        if ui.rect_contains_pointer(row) {
+            ui.ctx().input_mut(|i| {
+                i.smooth_scroll_delta.x += i.smooth_scroll_delta.y;
+                i.smooth_scroll_delta.y = 0.0;
+            });
+        }
         ScrollArea::horizontal()
             .id_salt("tab_strip")
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)

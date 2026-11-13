@@ -684,6 +684,144 @@ pub fn select_lines(doc: &mut Document) {
     doc.set_selections(crate::buffer::Selections::new(out, primary));
 }
 
+/// The selections with `added` put in, as the primary.
+fn with_primary(doc: &mut Document, added: Selection) {
+    let mut all: Vec<Selection> = doc.selections().iter().copied().collect();
+    all.push(added);
+    let n = all.len() - 1;
+    doc.set_selections(crate::buffer::Selections::new(all, n));
+}
+
+/// Alt+Click: one more caret at `at`.
+pub fn add_caret(doc: &mut Document, at: usize) {
+    with_primary(doc, Selection::caret(at));
+}
+
+/// Ctrl+Alt+Up / Down: a caret on the line above the first selection, or below the last. Its
+/// char column is that of the caret the run started from (the last one for Up, the first for
+/// Down), so a short line in between doesn't pull it in. It becomes the primary.
+/// shortcut: the column counts chars, so tabs and wide chars put it off visually; use the
+/// view's x if that bothers.
+pub fn add_caret_line(doc: &mut Document, up: bool) {
+    let rope = doc.rope();
+    let sels: Vec<&Selection> = doc.selections().iter().collect();
+    let from = if up { sels[sels.len() - 1] } else { sels[0] };
+    let (_, col) = line_col(rope, from.head);
+    let line = if up {
+        let first = rope.char_to_line(sels[0].head);
+        let Some(l) = first.checked_sub(1) else {
+            return;
+        };
+        l
+    } else {
+        let last = rope.char_to_line(sels[sels.len() - 1].head);
+        if last + 1 >= rope.len_lines() {
+            return;
+        }
+        last + 1
+    };
+    let at = at_line_col(rope, (line, col));
+    with_primary(doc, Selection::caret(at));
+}
+
+/// The word around `p` (word chars only), if `p` touches one.
+fn word_around(rope: &Rope, p: usize) -> Option<Range<usize>> {
+    let len = rope.len_chars();
+    let mut a = p;
+    while a > 0 && is_word(rope.char(a - 1)) {
+        a -= 1;
+    }
+    let mut b = p;
+    while b < len && is_word(rope.char(b)) {
+        b += 1;
+    }
+    (a < b).then_some(a..b)
+}
+
+/// Ctrl+D: a lone caret selects its word. Then each press adds the next occurrence of the
+/// primary's text after it, wrapping round, as the new primary. `false` once every
+/// occurrence is selected.
+pub fn add_next_occurrence(doc: &mut Document) -> bool {
+    let rope = doc.rope();
+    let primary = doc.selections().primary();
+    if primary.range().is_empty() {
+        let Some(w) = word_around(rope, primary.head) else {
+            return false;
+        };
+        let mut all: Vec<Selection> = doc.selections().iter().copied().collect();
+        let i = doc.selections().primary_index();
+        all[i] = Selection {
+            anchor: w.start,
+            head: w.end,
+        };
+        doc.set_selections(crate::buffer::Selections::new(all, i));
+        return true;
+    }
+    let needle = rope.slice(primary.range()).to_string();
+    let text = rope.to_string();
+    let from = rope.char_to_byte(primary.range().end);
+    let found = text[from..]
+        .find(&needle)
+        .map(|b| b + from)
+        .or_else(|| text[..from].find(&needle));
+    let Some(b) = found else { return false };
+    let start = rope.byte_to_char(b);
+    let r = start..start + needle.chars().count();
+    if doc.selections().iter().any(|s| s.range() == r) {
+        return false;
+    }
+    with_primary(
+        doc,
+        Selection {
+            anchor: r.start,
+            head: r.end,
+        },
+    );
+    true
+}
+
+/// Ctrl+Shift+L: every occurrence of the primary's text, or of the word at a lone caret.
+pub fn select_all_occurrences(doc: &mut Document) {
+    let rope = doc.rope();
+    let primary = doc.selections().primary();
+    let range = if primary.range().is_empty() {
+        match word_around(rope, primary.head) {
+            Some(w) => w,
+            None => return,
+        }
+    } else {
+        primary.range()
+    };
+    let needle = rope.slice(range.clone()).to_string();
+    let text = rope.to_string();
+    let n = needle.chars().count();
+    let mut out = Vec::new();
+    let mut primary_at = 0;
+    let mut from = 0;
+    while let Some(b) = text[from..].find(&needle) {
+        let start = rope.byte_to_char(from + b);
+        if start == range.start {
+            primary_at = out.len();
+        }
+        out.push(Selection {
+            anchor: start,
+            head: start + n,
+        });
+        from += b + needle.len().max(1);
+    }
+    doc.set_selections(crate::buffer::Selections::new(out, primary_at));
+}
+
+/// Esc with several selections: only the primary stays. `false` when there was one.
+pub fn keep_primary(doc: &mut Document) -> bool {
+    if doc.selections().iter().count() < 2 {
+        return false;
+    }
+    let p = doc.selections().primary();
+    doc.set_selections(crate::buffer::Selections::single(p));
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -881,6 +1019,93 @@ mod tests {
         let mut d = doc("a\nb|");
         delete_lines(&mut d, 0.0);
         assert_eq!(shown(&d), "a|");
+    }
+
+    #[test]
+    fn carets_and_occurrences() {
+        let mut d = doc("ab|c\nx\nlonger");
+        add_caret_line(&mut d, false);
+        add_caret_line(&mut d, false);
+        assert_eq!(shown(&d), "ab|c\nx|\nlo|nger");
+        assert_eq!(
+            d.selections().primary().head,
+            8,
+            "the new caret is the primary"
+        );
+        add_caret_line(&mut d, false);
+        assert_eq!(d.selections().iter().count(), 3, "no line below");
+        assert!(keep_primary(&mut d));
+        assert_eq!(shown(&d), "abc\nx\nlo|nger");
+        assert!(!keep_primary(&mut d));
+
+        let mut d = doc("foo bar fo|o foo");
+        assert!(add_next_occurrence(&mut d));
+        assert_eq!(shown(&d), "foo bar «foo» foo");
+        assert!(add_next_occurrence(&mut d));
+        assert_eq!(shown(&d), "foo bar «foo» «foo»");
+        assert!(add_next_occurrence(&mut d), "wraps round");
+        assert_eq!(shown(&d), "«foo» bar «foo» «foo»");
+        assert!(!add_next_occurrence(&mut d), "all of them");
+        // Typing at every one is one undo step.
+        d.insert("x", 0.0);
+        assert_eq!(d.text(), "x bar x x");
+        d.undo();
+        assert_eq!(d.text(), "foo bar foo foo");
+
+        let mut d = doc("a = a + a|");
+        select_all_occurrences(&mut d);
+        assert_eq!(shown(&d), "«a» = «a» + «a»");
+        add_caret(&mut d, 2);
+        assert_eq!(d.selections().iter().count(), 4);
+    }
+
+    /// N carets typing make the same text as N independent inserts (roadmap M7).
+    #[test]
+    fn many_carets_type_like_independent_inserts() {
+        let mut seed = 0x9e37_79b9_u64;
+        let mut rand = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..200 {
+            let len = 1 + rand(40);
+            let text: String = (0..len)
+                .map(|_| ['a', 'b', '\n', 'é', '😀'][rand(5)])
+                .collect();
+            let n = text.chars().count();
+            let mut carets: Vec<usize> = (0..1 + rand(6)).map(|_| rand(n + 1)).collect();
+            carets.sort();
+            carets.dedup();
+            let typed = ["x", "yz", "\n", "😀"][rand(4)];
+            let mut d = Document::new(&text);
+            d.set_selections(Selections::new(
+                carets.iter().map(|&c| Selection::caret(c)).collect(),
+                0,
+            ));
+            d.insert(typed, 0.0);
+            // The same inserts one at a time, last first so earlier offsets hold.
+            let mut want: Vec<char> = text.chars().collect();
+            for &c in carets.iter().rev() {
+                for (k, ch) in typed.chars().enumerate() {
+                    want.insert(c + k, ch);
+                }
+            }
+            assert_eq!(
+                d.text(),
+                want.into_iter().collect::<String>(),
+                "{text:?} {carets:?}"
+            );
+            let k = typed.chars().count();
+            let heads: Vec<usize> = d.selections().iter().map(|s| s.head).collect();
+            let want_heads: Vec<usize> = carets
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| c + k * (i + 1))
+                .collect();
+            assert_eq!(heads, want_heads);
+        }
     }
 
     #[test]

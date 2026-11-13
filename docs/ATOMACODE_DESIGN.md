@@ -1199,7 +1199,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.29 Editing (M7)
 
-**Status:** M7a built. Every operation here works at every caret, and each one is a single undo step. These are editor widget keys (§7), so `keymap.toml` can't rebind them.
+**Status:** M7a and M7b built. Every operation here works at every caret, and each one is a single undo step. These are editor widget keys (§7), so `keymap.toml` can't rebind them.
 
 **The indent unit.** A file indents with a tab, or with 2 or 4 spaces. The unit is read from how its first 2,000 lines step in. A file with no indentation yet gets a tab, StyLua's default. Tab inserts the unit.
 
@@ -1231,6 +1231,21 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 | Shift+Alt+Up / Shift+Alt+Down | Copy the touched lines above or below them. The selections stay on the upper copy, or go to the lower one. |
 | Ctrl+Shift+K | Delete the touched lines. Each caret keeps its column on the line that comes up. |
 | Ctrl+L, triple-click | Select the whole lines touched, line break included. Pressed again, one more line. |
+
+**Multi-cursor (M7b).** The newest caret is the primary: the view follows it, and the popups (§4.28) open at it.
+
+| Keys | Action |
+|---|---|
+| Alt+Click | Add a caret |
+| Shift+Alt+drag | Select a column: one selection per line, between the drag's start and end x |
+| Ctrl+Alt+Up / Ctrl+Alt+Down | Add a caret on the line above the first selection, or below the last. It takes the column of the caret the run started from. |
+| Ctrl+D | A lone caret selects its word. After that, each press adds the next occurrence of the primary's text, wrapping round. |
+| Ctrl+Shift+L | Select every occurrence of the primary's text, or of the word at a lone caret |
+| Esc | With several selections, keep only the primary. With one, Esc leaves the editor as before. |
+
+**Mouse.** Dragging past the top or bottom edge scrolls the view, and keeps scrolling while the mouse is held still. The pointer counts as at most 3 lines beyond the edge.
+
+**IME.** The text being composed shows at the caret, underlined, over the code after it, until it is committed.
 
 **Graphemes.** Left, Right, Backspace and Delete move by grapheme, so an emoji with a skin tone is one step. CRLF counts as one.
 
@@ -1370,7 +1385,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Banner visible on the active buffer | Alt+R: `Reload and discard`. Alt+K: `Keep mine`. Tab moves into the buttons; Enter or Space activates only the focused button. |
 | Port-busy link chip, focused | Enter or Space retries the bind |
 | Unsaved-changes sheet | Enter: Save / Save all. Alt+N: Don't save. Esc: Cancel. Tab cycles the buttons. |
-| Editor | Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Up / Down, PageUp / PageDown, Shift to select. Mouse: click, drag, double-click selects a word, triple-click a line. Tab indents, Shift+Tab outdents (ADR 0006). **M7:** Ctrl+/ comment, Alt+Up / Down move lines, Shift+Alt+Up / Down copy lines, Ctrl+Shift+K delete lines, Ctrl+L select line (§4.29). |
+| Editor | Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Up / Down, PageUp / PageDown, Shift to select. Mouse: click, drag, double-click selects a word, triple-click a line. Tab indents, Shift+Tab outdents (ADR 0006). **M7:** Ctrl+/ comment, Alt+Up / Down move lines, Shift+Alt+Up / Down copy lines, Ctrl+Shift+K delete lines, Ctrl+L select line; Alt+Click, Shift+Alt+drag, Ctrl+Alt+Up / Down, Ctrl+D, Ctrl+Shift+L add carets, Esc drops them (§4.29). |
 
 **Focus ring.** Every focusable custom widget shows a 1.5px mint ring at 70% alpha, offset 2px, when focused from the keyboard. No shortcut starts motion inside the code area.
 

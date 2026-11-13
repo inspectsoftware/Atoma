@@ -31,10 +31,13 @@ const MARGIN: f32 = 8.0;
 const LANE: f32 = 4.0;
 
 /// One lexed line: where each token ends (starts follow from the previous end) and the
-/// lexer state the next line starts from.
+/// lexer state the next line starts from, with what it was lexed from, so an unchanged line
+/// with the same start state is reused instead of lexed again.
 struct LexedLine {
     spans: Vec<(u32, Tok)>,
     end: LexState,
+    start: LexState,
+    hash: u64,
 }
 
 /// View state for one open document: lexing cache, scroll requests, focus and jump band.
@@ -47,8 +50,7 @@ pub struct CodeView {
     /// state-convergence (stop when a re-lexed line's end state matches the old one) if that
     /// shows up in practice.
     valid: usize,
-    /// Widest line laid out so far, in points. shortcut: never shrinks, so deleting a long
-    /// line leaves extra horizontal scroll room until the view is recreated.
+    /// Widest line laid out so far, in points; after an edit, the widest visible one.
     max_width: f32,
     /// The jump band: (zero-based line, document revision when jumped). Cleared by any edit.
     jump: Option<(usize, u64)>,
@@ -78,6 +80,12 @@ pub struct CodeView {
     top: f32,
     /// The line-comment token Ctrl+/ toggles (`--` for Luau), set from the file's type.
     pub comment: &'static str,
+    /// A Shift+Alt drag's start: (line, x from the text origin).
+    column_from: Option<(usize, f32)>,
+    /// The IME's uncommitted text, drawn at the caret.
+    preedit: Option<String>,
+    /// An edit happened: the width shrinks to the widest visible line after the next paint.
+    shrink: bool,
 }
 
 /// What other parts of AtomaCode draw over the code.
@@ -133,6 +141,9 @@ impl CodeView {
             reveal: false,
             top: 0.0,
             comment: "--",
+            column_from: None,
+            preedit: None,
+            shrink: false,
         }
     }
 
@@ -218,31 +229,58 @@ impl CodeView {
         if let Some(c) = doc.take_changed_from() {
             let rope = doc.rope();
             self.valid = self.valid.min(rope.char_to_line(c.min(rope.len_chars())));
+            self.shrink = true;
         }
         if self.jump.is_some_and(|(_, rev)| rev != doc.revision()) {
             self.jump = None;
         }
     }
 
-    /// Lexes lines up to and including `line`, from the last valid one.
+    /// Lexes lines up to and including `line`, from the last valid one. A stale entry whose
+    /// text and start state are unchanged is kept as it is: typing at many carets far apart
+    /// re-lexes only their lines (roadmap M7).
     fn lex_to(&mut self, rope: &Rope, line: usize) {
+        if self.valid > line {
+            return;
+        }
+        // Walked in order: each line costs only its hash when it can be kept.
+        let mut walk = rope.lines_at(self.valid);
         while self.valid <= line {
             let l = self.valid;
-            let mut state = match l {
+            let start = match l {
                 0 => LexState::default(),
                 _ => self.lines[l - 1].end.clone(),
             };
+            let hash = walk.next().map_or(0, |s| {
+                s.chunks().fold(0xcbf2_9ce4_8422_2325_u64, |h, c| {
+                    c.bytes()
+                        .fold(h, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+                })
+            });
+            if let Some(entry) = self.lines.get(l)
+                && entry.hash == hash
+                && entry.start == start
+            {
+                self.valid += 1;
+                continue;
+            }
+            let text = line_text(rope, l);
+            let mut state = start.clone();
             self.scratch.clear();
-            luau::lex_line(&line_text(rope, l), &mut state, &mut self.scratch);
+            luau::lex_line(&text, &mut state, &mut self.scratch);
             let spans = self.scratch.iter().map(|(r, t)| (r.end as u32, *t));
             if let Some(entry) = self.lines.get_mut(l) {
                 entry.spans.clear();
                 entry.spans.extend(spans);
                 entry.end = state;
+                entry.start = start;
+                entry.hash = hash;
             } else {
                 self.lines.push(LexedLine {
                     spans: spans.collect(),
                     end: state,
+                    start,
+                    hash,
                 });
             }
             self.valid += 1;
@@ -331,7 +369,9 @@ impl CodeView {
                 tab: true,
                 horizontal_arrows: true,
                 vertical_arrows: true,
-                escape: false,
+                // Esc is the view's only while there are extra carets to drop (§4.29);
+                // otherwise it leaves the editor.
+                escape: doc.selections().iter().nth(1).is_some(),
             };
             ui.memory_mut(|mem| mem.set_focus_lock_filter(self.id, filter));
             follow |= self.keyboard(ui, doc, filter, &m.font);
@@ -354,10 +394,56 @@ impl CodeView {
         origin: Pos2,
         font: &FontId,
     ) -> bool {
-        let Some(p) = r.interact_pointer_pos() else {
+        let Some(mut p) = r.interact_pointer_pos() else {
+            self.column_from = None;
             return false;
         };
+        let pressed = ui.input(|i| i.pointer.primary_pressed());
+        let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        // Dragging past an edge: aim at most 3 lines beyond it and keep repainting, so the
+        // view scrolls while the mouse is held still (§4.29).
+        if r.is_pointer_button_down_on() && !pressed {
+            let clip = ui.clip_rect().expand2(vec2(3.0 * LINE_H, 3.0 * LINE_H));
+            if !ui.clip_rect().contains(p) {
+                p = clip.clamp(p);
+                ui.ctx().request_repaint();
+            }
+        }
         let at = self.char_at(ui, doc.rope(), p, origin, font);
+        // Alt+Click adds a caret; Shift+Alt+drag selects a column (§4.29).
+        if pressed && alt && !shift {
+            editing::add_caret(doc, at);
+            self.preferred_x = None;
+            return true;
+        }
+        let line_of = |p: Pos2| {
+            let last = doc.rope().len_lines() - 1;
+            (((p.y - origin.y) / LINE_H).floor().max(0.0) as usize).min(last)
+        };
+        if pressed && alt && shift {
+            self.column_from = Some((line_of(p), p.x - origin.x));
+        }
+        if let Some((l0, x0)) = self.column_from
+            && r.is_pointer_button_down_on()
+        {
+            let (l1, x1) = (line_of(p), p.x - origin.x);
+            let lines: Vec<usize> = if l0 <= l1 {
+                (l0..=l1).collect()
+            } else {
+                (l1..=l0).rev().collect()
+            };
+            let sels: Vec<Selection> = lines
+                .into_iter()
+                .map(|l| Selection {
+                    anchor: self.char_at_x(ui, doc.rope(), l, x0, font),
+                    head: self.char_at_x(ui, doc.rope(), l, x1, font),
+                })
+                .collect();
+            let primary = sels.len() - 1;
+            doc.set_selections(Selections::new(sels, primary));
+            self.preferred_x = None;
+            return true;
+        }
         if r.triple_clicked() {
             doc.set_selections(Selections::single(Selection::caret(at)));
             crate::editing::select_lines(doc);
@@ -371,8 +457,6 @@ impl CodeView {
                 head: w.end,
             }
         } else if r.is_pointer_button_down_on() {
-            let pressed = ui.input(|i| i.pointer.primary_pressed());
-            let shift = ui.input(|i| i.modifiers.shift);
             if pressed {
                 r.request_focus();
             }
@@ -432,8 +516,14 @@ impl CodeView {
                     true
                 }
                 Event::Ime(ImeEvent::Commit(t)) if !t.is_empty() && t != "\n" && t != "\r" => {
+                    self.preedit = None;
                     doc.insert(&t, now);
                     true
+                }
+                // An empty preedit means the IME was dismissed.
+                Event::Ime(ImeEvent::Preedit { text, .. }) => {
+                    self.preedit = (!text.is_empty()).then_some(text);
+                    false
                 }
                 Event::Paste(t) if !t.is_empty() => {
                     let t = t.replace("\r\n", "\n");
@@ -506,6 +596,19 @@ impl CodeView {
             Key::Slash if m.command => editing::toggle_comment(doc, self.comment, now),
             Key::K if m.command && m.shift => editing::delete_lines(doc, now),
             Key::L if m.command && !m.shift => editing::select_lines(doc),
+            // Multi-cursor (§4.29).
+            Key::L if m.command && m.shift => editing::select_all_occurrences(doc),
+            Key::D if m.command && !m.shift => {
+                editing::add_next_occurrence(doc);
+            }
+            Key::ArrowUp | Key::ArrowDown if m.alt && m.command => {
+                editing::add_caret_line(doc, key == Key::ArrowUp);
+            }
+            Key::Escape => {
+                if !editing::keep_primary(doc) {
+                    return false;
+                }
+            }
             Key::ArrowUp | Key::ArrowDown if m.alt && !m.command => {
                 let up = key == Key::ArrowUp;
                 if m.shift {
@@ -668,6 +771,7 @@ impl CodeView {
         let tx = rect.min.x + m.text_x;
         let band = |y: f32, x: Range<f32>| Rect::from_x_y_ranges(x.start..=x.end, y..=y + LINE_H);
         let mut caret_rect = None;
+        let mut widest: f32 = 0.0;
 
         for l in first..end {
             let y = rect.min.y + MARGIN + l as f32 * LINE_H;
@@ -677,6 +781,7 @@ impl CodeView {
                 painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_CURRENT);
             }
             let g = self.galley(ui, rope, l, &m.font);
+            widest = widest.max(g.size().x);
             let lr = line_range(rope, l);
             let next_start = rope.line_to_char(l + 1);
             let x_at = |c: usize| g.pos_from_cursor(CCursor::new(c - lr.start)).min.x;
@@ -762,6 +867,23 @@ impl CodeView {
             }
         }
 
+        // After an edit the scroll width is the widest visible line: deleting a long line
+        // gives the room back. Lines off screen grow it again when they show.
+        if std::mem::take(&mut self.shrink) {
+            self.max_width = widest;
+        }
+        // The IME's uncommitted text at the caret, underlined, over the code after it.
+        if let (Some(t), Some(c)) = (&self.preedit, caret_rect) {
+            let g = painter.layout_no_wrap(t.clone(), m.font.clone(), theme::TEXT_PRIMARY);
+            let r = Rect::from_min_size(c.min, vec2(g.size().x + 2.0, LINE_H));
+            painter.rect_filled(r, 0.0, theme::BG_CODE);
+            painter.galley(pos2(r.min.x + 1.0, r.min.y), g, theme::TEXT_PRIMARY);
+            painter.hline(
+                r.x_range(),
+                r.bottom() - 2.0,
+                egui::Stroke::new(1.0, theme::TEXT_PRIMARY),
+            );
+        }
         // The gutter, pinned to the viewport's left edge; text scrolled sideways slides under it.
         let gutter = Rect::from_x_y_ranges(clip.left()..=clip.left() + m.gutter_w, clip.y_range());
         painter.rect_filled(gutter, 0.0, theme::BG_CODE);
@@ -1310,6 +1432,40 @@ mod tests {
         assert_eq!(h.doc.text(), "a\nb two", "pasted CRLF follows the LF file");
         h.frame(vec![Event::Ime(ImeEvent::Commit("é".into()))]);
         assert_eq!(h.doc.text(), "a\nbé two");
+    }
+
+    #[test]
+    fn multi_cursor_mouse_keys_and_ime() {
+        let mut h = Harness::new("alpha beta\nsecond line\nthird");
+        // Alt+Click on line 1's end adds a caret; the first one stays.
+        h.set_caret(0);
+        h.click(pos2(790.0, 38.0), Modifiers::ALT);
+        assert_eq!(h.doc.selections().iter().count(), 2);
+        h.typed("x");
+        assert_eq!(h.doc.text(), "xalpha beta\nsecond linex\nthird");
+        // Esc keeps the primary (the new caret) and the focus.
+        h.key(Key::Escape, NONE);
+        h.frame(vec![]);
+        assert_eq!(h.doc.selections().iter().count(), 1);
+        assert_eq!(h.caret(), 24);
+        assert!(h.focused(), "one Esc only drops the extra carets");
+        // Ctrl+D twice: the word, then the next one like it.
+        let mut h = Harness::new("ab ab");
+        h.set_caret(1);
+        h.key(Key::D, Modifiers::COMMAND);
+        h.key(Key::D, Modifiers::COMMAND);
+        h.typed("z");
+        assert_eq!(h.doc.text(), "z z");
+        // IME: the preedit text is shown, not inserted, until it is committed.
+        h.frame(vec![Event::Ime(ImeEvent::Preedit {
+            text: "にほ".into(),
+            active_range_chars: None,
+        })]);
+        assert_eq!(h.view.preedit.as_deref(), Some("にほ"));
+        assert_eq!(h.doc.text(), "z z");
+        h.frame(vec![Event::Ime(ImeEvent::Commit("日本".into()))]);
+        assert!(h.view.preedit.is_none());
+        assert_eq!(h.doc.text(), "z日本 z日本", "at both carets");
     }
 
     #[test]

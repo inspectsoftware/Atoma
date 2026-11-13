@@ -397,6 +397,33 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Tests:** 183 pass (8 new); 12 ignored. `cargo fmt` and clippy `-D warnings` are clean. The editing tests use marked text (`|` carets, `«…»` selections), and cover CRLF files, multiple carets and single undo steps. A code-view test drives the keys end to end.
     - **Benchmark** (release, this machine): 100k lines, keystroke median 0.21 ms, p95 3.47 ms, against 0.20 and 3.03 before M7a. No regression; the gate is 8 ms.
     - **Not checked yet:** typing in the running app; the Japanese IME (M7b).
+    - CI run 43499831488 passed on all 3 OSes.
+  - **M7b done (2026-11-13): multi-cursor and the code view's mouse, IME and tab-strip issues.**
+    - **`editing.rs`:**
+      - add a caret (Alt+Click) or one on the line above or below (Ctrl+Alt+Up/Down);
+      - next occurrence (Ctrl+D) and all occurrences (Ctrl+Shift+L);
+      - keep only the primary (Esc).
+    - **`code_view.rs`:**
+      - column select (Shift+Alt+drag) by x;
+      - drag auto-scroll past the top or bottom edge;
+      - Esc belongs to the view only while there are extra carets;
+      - the IME's composing text drawn at the caret;
+      - after an edit the scroll width shrinks to the widest visible line.
+    - **`editor.rs`:** a vertical wheel over the tab strip scrolls it sideways.
+    - **Lexing:** each cached line keeps its text hash and start state. An unchanged line is kept instead of lexed again, walked in order with `lines_at`. This fixed a gate miss the new benchmark found: 100 carets at 100k lines took a 42 ms median per keystroke before, 4.7 ms after.
+    - **Tests:** 186 pass (3 new); 13 ignored.
+      - A property test: N carets typing equals N independent inserts, 200 random cases with `é`, `😀` and line breaks.
+      - Carets and occurrences.
+      - Alt+Click, Esc, Ctrl+D and IME preedit through the code view.
+    - **Benchmarks** (release, this machine), CPU ms per frame:
+
+      | 100k lines | keystroke median | p95 | max |
+      |---|---|---|---|
+      | 1 caret | 0.19 | 2.98 | 48.21 |
+      | 100 carets | 4.71 | 7.30 | 57.74 |
+
+      The max is the first keystroke after the warm-up. The first deep lex is in KNOWN_ISSUES, due in M7c.
+    - **Not checked yet:** the Japanese IME by hand; Shift+Alt drag and the auto-scroll in the running app.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.
