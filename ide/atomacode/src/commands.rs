@@ -44,6 +44,7 @@ pub enum Command {
     ShowSearch,
     GoToFile,
     GoToLine,
+    ToggleAgentPanel,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -60,6 +61,7 @@ const fn key(m: Modifiers, k: Key) -> KeyboardShortcut {
 }
 const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+const CMD_ALT: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
 const NONE: Modifiers = Modifiers::NONE;
 const SHIFT: Modifiers = Modifiers::SHIFT;
 
@@ -220,6 +222,12 @@ pub const COMMANDS: &[Entry] = &[
         id: "go_to_line",
         title: "Go to line",
         keys: &[key(CMD, Key::G)],
+    },
+    Entry {
+        command: Command::ToggleAgentPanel,
+        id: "toggle_agent_panel",
+        title: "Toggle agent panel",
+        keys: &[key(CMD_ALT, Key::B)],
     },
 ];
 

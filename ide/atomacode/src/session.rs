@@ -26,6 +26,11 @@ pub struct Session {
     pub side_width: Option<f32>,
     #[serde(default)]
     pub bottom_height: Option<f32>,
+    /// The agent panel (§4.26): shown, and its width.
+    #[serde(default)]
+    pub show_agent: bool,
+    #[serde(default)]
+    pub agent_width: Option<f32>,
 }
 
 /// One open tab.
@@ -157,6 +162,8 @@ mod tests {
             recent: vec![a.join("init.luau")],
             side_width: Some(300.0),
             bottom_height: None,
+            show_agent: true,
+            agent_width: Some(480.0),
         };
         assert_eq!(load(&state, &a), None);
         let mut w = Writer::start(state.clone());

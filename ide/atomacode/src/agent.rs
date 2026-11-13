@@ -1,10 +1,6 @@
 //! The agents AtomaCode can drive (ADR 0011): the Claude, Codex and Gemini presets, custom
 //! ACP commands from settings, whether each one is installed, and the command that starts it.
 //! AtomaCode bundles no agent and never handles credentials.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired to the agent panel in M5b")
-)]
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

@@ -982,7 +982,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.26 Agent panel (M5)
 
-**Status:** proposed with ADR 0010 (architecture) and ADR 0011 (agent policy). The panel fills the right dock reserved by ADR 0008. In M5 it shows one thread at a time.
+**Status:** with ADR 0010 (architecture) and ADR 0011 (agent policy), both accepted 2026-11-13. Built in M5b, except the Changes card, which is M5c. The panel fills the right dock reserved by ADR 0008. In M5 it shows one thread at a time.
 
 **Container.**
 - Right panel `agent`: 400px default, 320–720px, Ctrl+Alt+B. Fill bg.panel, with a 1px line.hairline on its left edge.
@@ -993,7 +993,8 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **The agent chip:** 24px tall, radius 12, bg.raised, 1px line.strong.
   - Contents: a 6px status dot, the agent name in 12px text.primary, then a down chevron.
   - Dot colours: mint when running; text.muted when not started; warn when not logged in; error when not installed, when it failed to start, or when it exited.
-  - A click opens a menu of the agents (presets, then custom ones), each with its state in text.muted (`Ready`, `Not installed`, `Not logged in`). Picking one starts a new thread with it.
+  - A click opens a menu of the agents (presets, then custom ones), each with its state: `Ready`, `Not installed`, `Needs Node.js` or `Can't start`. Picking one starts a new thread with it.
+    - "Not logged in" is known only once the agent was used, so the menu doesn't show it; the chip's dot does.
   - The chip's tooltip shows the program path and the agent's own `agentInfo` name and version once known (ADR 0011 decision 1).
 - **The thread title:** 13px text.secondary, cut with `…`. A new thread reads `New thread`.
 - **On the right**, two 22px ghost icon buttons:
@@ -1015,12 +1016,14 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
     - on the right, the first location as `{file}:{line}` in link colour, which jumps there (§5).
   - A click on the header expands the card:
     - text content shows in 12px mono text.code, up to 12 lines, then a ghost `Show all`;
-    - diff content shows as a unified diff (below).
+    - diff content shows its path relative to the folder, then a unified diff (below), also cut at 12 lines;
+    - terminal content shows `Terminal output isn't shown yet.` until M8.
 - **Plan:** one row per entry, 12.5px. Pending is an outline box in text.muted, in progress a mint ring, completed the mint check with the text in text.muted.
 - **Permission card:** bg.surface, 1px warn.line, radius 10, padding 10.
   - The micro label `PERMISSION` in warn, then the tool call's title in 13px text.primary. If the tool call carries a diff, it shows the first 12 lines of it.
   - Then the agent's options, in its order, as inline pills. The first `allow_once` option is the primary pill; the other allow options are outlined; reject options are danger outlined.
-  - Once answered, the card shrinks to one line in text.muted: `Allowed once`, `Always allowed`, `Rejected`, `Always rejected` or `Cancelled`.
+  - Once answered, the card shrinks to one line in text.muted: `Allowed once`, `Always allowed`, `Rejected`, `Always rejected` or `Cancelled`, then ` · ` and the title.
+  - A request still open when the agent stops is recorded as `Cancelled`. A past thread's open request reads `The agent stopped before this was answered.`, with no buttons.
 - **Turn end:** nothing for `end_turn`. Otherwise, one row in text.muted:
   - `Stopped` for `cancelled`;
   - `Stopped: the token limit was reached` for `max_tokens`;
@@ -1049,7 +1052,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **The field:** multi-line, 3 lines tall, growing to 10 lines and then scrolling. 13px text.primary on bg.code, radius 10, 1px line.strong, and the mint focus ring.
   - Hint: `Ask {agent}…`. While a turn runs, the hint is `{agent} is working…` and Enter does nothing.
 - **A 28px row under the field:**
-  - **Selection chip:** shown while the editor has a non-empty selection, as `+ Selection · {file} {a}–{b}` (ghost style). A click attaches it, and it becomes a bg.pill chip with a ×. The attached text is the selection at the moment of sending.
+  - **Selection chip:** shown while the editor has a non-empty selection, as `+ Selection · {file} {a}–{b}` (a ghost pill). A click attaches it, and it becomes the outlined pill `{file} {a}–{b}  ×`; a click on that removes it. The attached text is the selection at the moment of sending.
   - **Mode chip:** 22px, bg.raised, the mode's name in 12px, then a chevron. A click lists the session's modes.
     - The chip is in warn colour (text and a 1px warn.line border) when the mode is not the agent's ask mode (ADR 0011 decision 7).
     - The chip is hidden when the agent offers no modes.

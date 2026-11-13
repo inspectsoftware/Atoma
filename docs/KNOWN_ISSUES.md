@@ -49,7 +49,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Replace all refuses when the results hit the 10,000 cap,** and asks you to narrow the search.
 - **Files that aren't open have no undo after Replace all** (ADR 0008, by design); the confirmation says so.
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
-- **The bottom panel tabs and the agent panel slot are not built.** With only Output shipped, the header looks as before (ADR 0008 decision 4).
+- **The bottom panel tabs are not built.** With only Output shipped, the header looks as before (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
 
 ## AtomaCode processes and foundations (ADR 0009)
 
@@ -64,10 +64,28 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Line diffs (`diff.rs`)** split lines at `\n`. A file with only CR line breaks diffs as one line, which is correct but coarse.
 - **The edit journal keeps the last 1,024 changes,** including whole-file ones such as a reload. A large reloaded file is held there, as well as in undo.
 - **The shown Output channel is not remembered across restarts.** AtomaCode channel rows have no time in the panel; the log file has UTC times.
-- **`proc.rs`, `rpc.rs`, `diff.rs`, `markdown.rs` and the edit journal have no user yet.** They are the seams M5, M6 and M9 build on, tested on their own.
+- **`rpc.rs` and the edit journal have no user yet.** They are the seams M6 and M9 build on, tested on their own. `proc.rs`, `diff.rs` and `markdown.rs` are used by the agent harness since M5.
 - **Undo is limited:**
   - The history has no size limit.
   - Every Backspace or Delete press is its own undo step. Only typed word characters group, per ADR 0006.
+
+## AtomaCode agent harness (ADR 0010, ADR 0011)
+
+- **Not run with real Claude, Codex or Gemini yet.**
+  - What has run: the in-process fake agent in tests, and the S1 spike's custom agent in the release build.
+  - The real run is M5c's manual check, which also finishes S1.
+- **No per-turn review yet.** The Changes card and `Reject file` (ADR 0010 decision 8) come in M5c.
+  - Until then, an agent that writes to disk itself is seen only through the editor's own disk handling: clean buffers reload, dirty ones show CHANGED ON DISK.
+- **The transcript lays out every item each frame.** Only Markdown blocks skip what is off screen.
+  - Not measured yet: the 2,000-item, 8 ms gate is M5c's benchmark.
+- **Thread files are appended on the UI thread** (`thread.rs`, `shortcut:` on `flush`). Writes happen only for settled items, but a large diff in a tool call is written in one go.
+- **The history menu reads every thread file of the folder when it opens**, on the UI thread. Many long threads could stall that frame.
+- **The agent menu can't show `Not logged in`** before an agent is used. Login is known only from the agent's own error.
+- **Tool cards don't show terminal output.** ACP `terminal` stays off until M8, and the card says `Terminal output isn't shown yet.`
+- **One live thread at a time** (ADR 0010 decision 2). Starting or opening another thread stops the live agent; parallel threads are M11.
+- **Agent Output channels:**
+  - They appear on an agent's first line and are not remembered across restarts.
+  - Their rows have no time, like the AtomaCode channel's.
 
 ## AtomaCode settings, keymap, sessions and saving (ADR 0007)
 

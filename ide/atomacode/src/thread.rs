@@ -1,10 +1,6 @@
 //! Agent threads (ADR 0010 decisions 5 and 6): a thread is one ACP session with one agent in
 //! one folder; its turns hold items built from ACP `session/update`s. Threads are kept as
 //! append-only JSONL files in the state folder: a header line, then one line per item state.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired to the agent panel in M5b")
-)]
 
 use std::collections::BTreeSet;
 use std::io::Write;

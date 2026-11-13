@@ -13,6 +13,7 @@ use egui::{
     Sense, Stroke, Ui, ViewportCommand, vec2,
 };
 
+use crate::agent_ui::{AgentPanel, PanelEvent};
 use crate::commands::{Command, Keymap, Mode, Palette, Pick, Sources, When};
 use crate::editor::{Editors, Status};
 use crate::files::{FileTree, Watcher};
@@ -84,8 +85,17 @@ pub struct App {
     /// The `AtomaCode` Output channel: settings problems and AtomaCode's own errors, also
     /// written to the log file (ADR 0009 decision 6).
     app_log: Output,
-    /// The Output channel shown: 0 rustudio, 1 AtomaCode.
+    /// One Output channel per agent, named after it: each agent's stderr and problems
+    /// (ADR 0009 decision 6).
+    agent_logs: Vec<Output>,
+    /// The Output channel shown: 0 rustudio, 1 AtomaCode, then the agents' channels.
     channel: usize,
+    /// The agent panel (§4.26) on the right dock, its visibility and width (ADR 0008).
+    agent: AgentPanel,
+    show_agent: bool,
+    agent_w: f32,
+    /// The `[agents]` settings problems last shown, so a reload adds no repeated rows.
+    agent_problems: Vec<String>,
     side_tab: usize,
     show_side: bool,
     show_output: bool,
@@ -146,7 +156,12 @@ impl App {
             connected_at: None,
             output: Output::new(),
             app_log: Output::channel("AtomaCode", false),
+            agent_logs: Vec::new(),
             channel: 0,
+            agent: AgentPanel::new(),
+            show_agent: false,
+            agent_w: 400.0,
+            agent_problems: Vec::new(),
             side_tab: 0,
             show_side: true,
             show_output: true,
@@ -246,14 +261,53 @@ impl App {
             self.log(line);
         }
         self.problems = problems;
+        // The agents (ADR 0011 decision 8): a bad entry is skipped and reported once.
+        let (agents, problems) = crate::agent::from_settings(self.settings.agents.as_ref());
+        self.agent.set_agents(agents);
+        let fresh: Vec<String> = problems
+            .iter()
+            .filter(|p| !self.agent_problems.contains(p))
+            .cloned()
+            .collect();
+        for p in fresh {
+            self.log_text(Level::Error, format!("Settings: {p}"));
+        }
+        self.agent_problems = problems;
     }
 
     /// The Output channel on screen (F8 and Ctrl+Shift+U act on it).
     fn shown_channel(&mut self) -> &mut Output {
-        if self.channel == 0 {
-            &mut self.output
-        } else {
-            &mut self.app_log
+        match self.channel {
+            0 => &mut self.output,
+            n if n >= 2 && n - 2 < self.agent_logs.len() => &mut self.agent_logs[n - 2],
+            _ => &mut self.app_log,
+        }
+    }
+
+    /// Handles what the agent panel asked for.
+    fn panel_events(&mut self, events: Vec<PanelEvent>) {
+        for e in events {
+            match e {
+                PanelEvent::AgentLog { agent, level, text } => {
+                    let i = match self.agent_logs.iter().position(|o| o.name == agent) {
+                        Some(i) => i,
+                        None => {
+                            self.agent_logs.push(Output::channel(&agent, false));
+                            self.agent_logs.len() - 1
+                        }
+                    };
+                    self.agent_logs[i].push(output::Line {
+                        level,
+                        at: String::new(),
+                        text,
+                        span: None,
+                        target: None,
+                    });
+                }
+                PanelEvent::Log(level, text) => self.log_text(level, text),
+                PanelEvent::Jump(path, line) => self.jump(&path, line, 1),
+                PanelEvent::FocusEditor => self.editors.focus_code(),
+            }
         }
     }
 
@@ -329,6 +383,8 @@ impl App {
             recent: self.recent.clone(),
             side_width: Some(self.side_w),
             bottom_height: Some(self.bottom_h),
+            show_agent: self.show_agent,
+            agent_width: Some(self.agent_w),
         })
     }
 
@@ -343,6 +399,8 @@ impl App {
             &self.recent,
             self.side_w as i32,
             self.bottom_h as i32,
+            self.show_agent,
+            self.agent_w as i32,
         )
             .hash(&mut h);
         h.finish()
@@ -408,6 +466,8 @@ impl App {
         // Applies as the panels' first size: at startup, not when switching folders.
         self.side_w = s.side_width.unwrap_or(self.side_w);
         self.bottom_h = s.bottom_height.unwrap_or(self.bottom_h);
+        self.show_agent = s.show_agent;
+        self.agent_w = s.agent_width.unwrap_or(self.agent_w);
         self.session_sent = (self.session_fingerprint(), Instant::now());
     }
 
@@ -532,6 +592,10 @@ impl App {
             }
         };
         self.editors.root = Some(root.clone());
+        let ev = self
+            .agent
+            .set_folder(Some(root.clone()), self.state.clone());
+        self.panel_events(ev);
         self.folder = Some(Folder {
             files: FileTree::new(root.clone()),
             instances: InstanceTree::new(&root),
@@ -727,7 +791,10 @@ impl App {
             When::Find
         } else if editor == Some(f) {
             When::Editor
-        } else if f == self.output.id() || f == self.app_log.id() {
+        } else if f == self.output.id()
+            || f == self.app_log.id()
+            || self.agent_logs.iter().any(|o| o.id() == f)
+        {
             When::Output
         } else if tree {
             When::Tree
@@ -787,6 +854,12 @@ impl App {
             Command::FindNext => self.editors.find_step(true),
             Command::FindPrev => self.editors.find_step(false),
             Command::ToggleSide => self.show_side = !self.show_side,
+            Command::ToggleAgentPanel => {
+                self.show_agent = !self.show_agent;
+                if self.show_agent {
+                    self.agent.focus_composer();
+                }
+            }
             Command::ToggleOutput => self.show_output = !self.show_output,
             Command::FocusTree => {
                 // Pressed again while the tree still has focus: switch Files <-> Instances (§7).
@@ -886,10 +959,13 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 self.sheet = Some(Sheet::Quit);
                 self.sheet_error = Some(format!("unsaved edits can't be kept for next time ({e})"));
-            } else {
-                self.log_text(Level::Error, format!("Couldn't save the session: {e}"));
+                return;
             }
+            self.log_text(Level::Error, format!("Couldn't save the session: {e}"));
         }
+        // Quitting for real: the agent stops and its thread is written out whole.
+        let ev = self.agent.shutdown();
+        self.panel_events(ev);
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -1540,6 +1616,9 @@ impl eframe::App for App {
         self.handle_close_request(&ctx);
         self.poll_watcher(&ctx);
         self.poll_link(&ctx);
+        // The agent runs whether or not its panel is shown.
+        let ev = self.agent.poll(&mut self.editors);
+        self.panel_events(ev);
         self.shortcuts(&ctx);
         self.auto_save(&ctx);
 
@@ -1566,6 +1645,20 @@ impl eframe::App for App {
             self.side_w = r.response.rect.width();
         }
 
+        if self.show_agent {
+            // ADR 0008: the right dock, after the side panel and before the bottom panel.
+            let (agent, editors) = (&mut self.agent, &self.editors);
+            let r = egui::Panel::right("agent")
+                .resizable(true)
+                .default_size(self.agent_w)
+                .size_range(320.0..=720.0)
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(theme::BG_PANEL))
+                .show(ui, |ui| agent.ui(ui, editors));
+            self.agent_w = r.response.rect.width();
+            self.panel_events(r.inner);
+        }
+
         if self.show_output {
             let max = (ctx.content_rect().height() * 0.6).max(120.0);
             let r = egui::Panel::bottom("output")
@@ -1577,13 +1670,14 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     let status = self.link_status();
                     let port = self.link.port();
-                    let names = [self.output.name.clone(), self.app_log.name.clone()];
+                    let mut names = vec![self.output.name.clone(), self.app_log.name.clone()];
+                    names.extend(self.agent_logs.iter().map(|o| o.name.clone()));
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    let mut channel = self.channel;
-                    let shown = if channel == 0 {
-                        &mut self.output
-                    } else {
-                        &mut self.app_log
+                    let mut channel = self.channel.min(names.len() - 1);
+                    let shown = match channel {
+                        0 => &mut self.output,
+                        1 => &mut self.app_log,
+                        n => &mut self.agent_logs[n - 2],
                     };
                     let action = shown.ui(ui, &status, port, &names, &mut channel);
                     self.channel = channel;

@@ -4,13 +4,6 @@
 //! table rows, rules). Each block is laid out once per width, and only blocks inside the clip
 //! rect are laid out or drawn; the rest count with an estimated height. Appending text (an
 //! agent streaming) re-parses only the last two top-level blocks.
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the agent transcript (roadmap M5) and LSP hovers (M6)"
-    )
-)]
 
 use std::sync::Arc;
 

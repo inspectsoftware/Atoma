@@ -8,6 +8,7 @@
 
 mod acp;
 mod agent;
+mod agent_ui;
 mod app;
 #[cfg(test)]
 mod bench;

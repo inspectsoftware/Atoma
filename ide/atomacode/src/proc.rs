@@ -8,10 +8,6 @@
 //!   from a terminal.
 //!
 //! The `unsafe` for Job Objects and process groups lives only in this file.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used from M5 (agents) and M6 (language servers)")
-)]
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read};

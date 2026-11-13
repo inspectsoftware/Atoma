@@ -2,10 +2,6 @@
 //! our own line transport and one connection thread running a `futures` executor (no async
 //! runtime). Handlers never wait: every request from the agent goes to the UI as an event
 //! carrying its responder, and the UI answers on a later frame.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired to the agent panel in M5b")
-)]
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -143,10 +139,12 @@ fn lines_transport(
 pub struct Start {
     /// The thread's folder: the agent's working folder and the session's `cwd`.
     pub folder: PathBuf,
-    /// A past session to re-attach with `session/load`, when the agent offers it.
+    /// A past session to re-attach with `session/load`. An agent without `loadSession`
+    /// can't continue it (`State::CantContinue`).
     pub load: Option<String>,
-    /// The mode to switch to right after the session starts (ADR 0011 decision 7).
-    pub ask_mode: Option<String>,
+    /// The mode to switch to right after the session starts: the ask mode for a new thread
+    /// on Windows (ADR 0011 decision 7), or the thread's last mode when it is reloaded.
+    pub mode: Option<String>,
 }
 
 /// What the agent said about itself in `initialize`.
@@ -175,6 +173,8 @@ enum Event {
     },
     /// `session/new` (or `session/load`) failed with `-32000`.
     NotLoggedIn(Info),
+    /// A past session was to be reloaded, but the agent has no `session/load`.
+    CantLoad(Info),
     Update(SessionUpdate),
     Permission {
         tool_call: ToolCallUpdate,
@@ -392,7 +392,11 @@ async fn session(
             })
             .collect(),
     };
-    let opened = match start.load.clone().filter(|_| info.load_session) {
+    if start.load.is_some() && !info.load_session {
+        ev.send(Event::CantLoad(info));
+        return Ok(());
+    }
+    let opened = match start.load.clone() {
         Some(id) => cx
             .send_request(LoadSessionRequest::new(id.clone(), start.folder.clone()))
             .block_task()
@@ -412,7 +416,7 @@ async fn session(
         }
         Err(e) => return Err(e),
     };
-    if let (Some(want), Some(m)) = (&start.ask_mode, modes.as_mut())
+    if let (Some(want), Some(m)) = (&start.mode, modes.as_mut())
         && *m.current_mode_id.0 != **want
         && m.available_modes.iter().any(|x| *x.id.0 == **want)
         && cx
@@ -589,6 +593,8 @@ pub enum State {
     Exited(String),
     /// The user stopped it.
     Stopped,
+    /// A past thread whose agent can't reload sessions: it stays read-only.
+    CantContinue,
 }
 
 /// An editor selection attached to a prompt.
@@ -719,7 +725,9 @@ impl Session {
         }
         self.thread
             .begin_turn(text, selection.as_ref().map(Selection::label));
-        if self.state == State::Ready {
+        // A live agent that said "not logged in" at a prompt (Claude) may be logged in now.
+        if matches!(self.state, State::Ready | State::NotLoggedIn) {
+            self.state = State::Ready;
             self.send_prompt(text, selection.as_ref());
         } else {
             self.queued = Some((text.to_owned(), selection));
@@ -778,8 +786,9 @@ impl Session {
 
     /// Ends the connection; the agent is stopped in the background.
     pub fn stop(&mut self) {
+        // Unanswered requests are recorded as cancelled before the connection goes.
+        self.cancel_pending();
         self.conn = None;
-        self.pending.clear();
         self.queued = None;
         self.finish(Ok(StopReason::Cancelled));
         self.state = State::Stopped;
@@ -848,6 +857,12 @@ impl Session {
                 self.state = State::NotLoggedIn;
                 self.queued = None;
                 self.finish(Err("Not logged in".into()));
+            }
+            Event::CantLoad(info) => {
+                self.info = info;
+                self.state = State::CantContinue;
+                self.queued = None;
+                self.finish(Err("This thread can't be continued.".into()));
             }
             Event::Update(u) => {
                 if let SessionUpdate::CurrentModeUpdate(m) = &u
@@ -924,7 +939,7 @@ impl Session {
                     .error(format!("Couldn't change the mode: {}", e.message));
             }
             Event::Closed(reason) => {
-                self.pending.clear();
+                self.cancel_pending();
                 self.queued = None;
                 let why = reason
                     .clone()
@@ -950,8 +965,9 @@ impl Session {
     }
 }
 
+/// The fake agent and its helpers are shared with the agent panel's tests.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::thread::Item;
     use agent_client_protocol::v1::schema::{
@@ -964,12 +980,12 @@ mod tests {
     use std::time::Instant;
 
     #[derive(Clone, Copy, Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         auth_at_new: bool,
         load_session: bool,
     }
 
-    type Log = Arc<Mutex<Vec<String>>>;
+    pub(crate) type Log = Arc<Mutex<Vec<String>>>;
 
     /// A fake ACP agent on the crate's agent side, over OS pipes (ADR 0010, Verification).
     /// What each prompt does depends on its first word.
@@ -1181,6 +1197,22 @@ mod tests {
                 say(format!("saw {:?}", back.content))?;
                 Ok(StopReason::EndTurn)
             }
+            "edit" => {
+                let path = cwd.join("open.luau");
+                cx.send_request(WriteTextFileRequest::new(
+                    sid.clone(),
+                    path.clone(),
+                    "local a = 2 -- by the agent\n",
+                ))
+                .block_task()
+                .await?;
+                let back = cx
+                    .send_request(ReadTextFileRequest::new(sid.clone(), path))
+                    .block_task()
+                    .await?;
+                say(format!("saw {:?}", back.content))?;
+                Ok(StopReason::EndTurn)
+            }
             "escape" => {
                 let outside = cwd.join("..").join("atomacode-outside.txt");
                 let r = cx
@@ -1213,7 +1245,7 @@ mod tests {
         }
     }
 
-    fn temp_folder(name: &str) -> PathBuf {
+    pub(crate) fn temp_folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir()
             .join(format!("atomacode-acp-{name}-{}", std::process::id()))
             .join("project");
@@ -1223,7 +1255,7 @@ mod tests {
     }
 
     /// A session connected to the fake agent.
-    fn connect(cfg: Fake, folder: &Path, start: Start, loading: bool) -> (Session, Log) {
+    pub(crate) fn connect(cfg: Fake, folder: &Path, start: Start, loading: bool) -> (Session, Log) {
         let (agent_r, client_w) = io::pipe().unwrap();
         let (client_r, agent_w) = io::pipe().unwrap();
         let log = fake_agent(cfg, agent_r, agent_w);
@@ -1234,11 +1266,11 @@ mod tests {
         (s, log)
     }
 
-    fn start(folder: &Path) -> Start {
+    pub(crate) fn start(folder: &Path) -> Start {
         Start {
             folder: folder.to_path_buf(),
             load: None,
-            ask_mode: None,
+            mode: None,
         }
     }
 
@@ -1442,7 +1474,7 @@ mod tests {
     fn switches_to_the_ask_mode() {
         let folder = temp_folder("mode");
         let st = Start {
-            ask_mode: Some("ask".into()),
+            mode: Some("ask".into()),
             ..start(&folder)
         };
         let (mut s, log) = connect(Fake::default(), &folder, st, false);
@@ -1481,6 +1513,20 @@ mod tests {
             "the replay is already in the file"
         );
         assert!(log.lock().unwrap().iter().any(|l| l == "load old-1"));
+    }
+
+    #[test]
+    fn a_past_thread_without_load_cant_continue() {
+        let folder = temp_folder("noload");
+        let st = Start {
+            load: Some("old-1".into()),
+            ..start(&folder)
+        };
+        let (mut s, log) = connect(Fake::default(), &folder, st, true);
+        s.prompt("hi", None);
+        pump(&mut s, |s| s.state == State::CantContinue, |_| {});
+        assert!(turn_done(&s));
+        assert!(!log.lock().unwrap().iter().any(|l| l.starts_with("load")));
     }
 
     #[test]
@@ -1562,9 +1608,19 @@ mod tests {
         let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
         pump(&mut s, |s| s.state == State::Ready, |_| {});
         s.prompt("wait", None);
+        pump(&mut s, |s| !s.pending.is_empty(), |_| {});
+        let index = s.pending[0].0;
         s.kill();
         assert_eq!(s.state, State::Stopped);
         assert!(!s.is_live() && turn_done(&s));
+        // The unanswered permission is recorded as cancelled.
+        assert!(matches!(
+            &s.thread.items[index],
+            Item::Permission {
+                answer: Some(Answer::Cancelled),
+                ..
+            }
+        ));
     }
 
     #[test]

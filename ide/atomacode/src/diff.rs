@@ -1,13 +1,6 @@
 //! Line diffs (ADR 0009 decision 7): `imara-diff`'s histogram diff of two texts, as hunks of
 //! lines (the agent review in M5, the git gutter in M9) and as a [`ChangeSet`] that turns the
 //! old text into the new one (an agent's write applied to a buffer as one undo step, M5).
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the agent harness (roadmap M5) and the git gutter (M9)"
-    )
-)]
 
 use std::ops::Range;
 
@@ -65,10 +58,71 @@ pub fn change_set(before: &str, after: &str) -> ChangeSet {
     ChangeSet::replace(len, edits).expect("diff hunks are sorted and do not overlap")
 }
 
+/// A unified diff for display: `('@', "@@ -a,b +c,d @@")` hunk headers, then `' '`
+/// context, `'-'` removed and `'+'` added lines (line breaks dropped), with `context` lines
+/// around each hunk.
+pub fn unified(before: &str, after: &str, context: usize) -> Vec<(char, String)> {
+    let old: Vec<&str> = before.split_inclusive('\n').collect();
+    let new: Vec<&str> = after.split_inclusive('\n').collect();
+    let line = |s: &str| s.trim_end_matches(['\n', '\r']).to_owned();
+    let mut out = Vec::new();
+    // Old lines already shown, so the context of close hunks is not repeated.
+    let mut shown = 0;
+    for h in hunks(before, after) {
+        let from = h.before.start.saturating_sub(context).max(shown);
+        let to = (h.before.end + context).min(old.len());
+        // The context lines before the hunk are the same in both texts.
+        let new_from = h.after.start - (h.before.start - from);
+        let new_len = (h.before.start - from) + h.after.len() + (to - h.before.end);
+        out.push((
+            '@',
+            format!(
+                "@@ -{},{} +{},{} @@",
+                from + 1,
+                to - from,
+                new_from + 1,
+                new_len
+            ),
+        ));
+        out.extend(old[from..h.before.start].iter().map(|l| (' ', line(l))));
+        out.extend(old[h.before.clone()].iter().map(|l| ('-', line(l))));
+        out.extend(new[h.after.clone()].iter().map(|l| ('+', line(l))));
+        out.extend(old[h.before.end..to].iter().map(|l| (' ', line(l))));
+        shown = to;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::buffer::{Document, EditKind};
+
+    #[test]
+    fn unified_diffs_read_like_git() {
+        let u = unified("a\nb\nc\nd\n", "a\nB\nc\nd\n", 1);
+        let want: Vec<(char, String)> = [
+            ('@', "@@ -1,3 +1,3 @@"),
+            (' ', "a"),
+            ('-', "b"),
+            ('+', "B"),
+            (' ', "c"),
+        ]
+        .iter()
+        .map(|(k, s)| (*k, s.to_string()))
+        .collect();
+        assert_eq!(u, want);
+        // A new file: everything added, CRLF dropped from the text.
+        assert_eq!(
+            unified("", "x\r\ny", 3),
+            [
+                ('@', "@@ -1,0 +1,2 @@".to_string()),
+                ('+', "x".to_string()),
+                ('+', "y".to_string())
+            ]
+        );
+        assert!(unified("same\n", "same\n", 3).is_empty());
+    }
 
     fn apply(before: &str, after: &str) -> String {
         let mut d = Document::new(before);

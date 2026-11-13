@@ -1,0 +1,1888 @@
+//! The agent panel (design §4.26; ADR 0010 and 0011) on the right dock: one thread at a
+//! time, with a header (agent chip, thread title, history, new thread), the transcript, the
+//! state cards and the composer. The panel owns the thread's [`Session`] and answers the
+//! agent's file requests from the editor's buffers.
+
+use std::collections::{HashMap, HashSet};
+use std::f32::consts::PI;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use agent_client_protocol::v1::schema::{
+    ContentBlock, PermissionOption, PermissionOptionKind, PlanEntry, PlanEntryStatus, StopReason,
+    ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
+};
+use egui::text::{LayoutJob, TextWrapping};
+use egui::{
+    Align, Color32, CursorIcon, FontId, Frame, Galley, Id, Key, Label, Layout, Margin, Painter,
+    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+};
+
+/// A unified diff's rows: `@` header, ` ` context, `-` removed, `+` added.
+type DiffRows = Arc<Vec<(char, String)>>;
+
+use crate::acp::{self, Connection, Note, Session, Start, State};
+use crate::agent::{self, AgentSpec, Agents, NotReady};
+use crate::editor::Editors;
+use crate::link::Level;
+use crate::markdown::Markdown;
+use crate::paint::{self, ChipGlyph, ChipStyle, PillKind, PillSize};
+use crate::theme;
+use crate::thread::{Answer, Item, Meta, Thread, threads_dir};
+
+/// Lines a tool or permission card shows before `Show all`.
+const PREVIEW_LINES: usize = 12;
+/// Context lines around each diff hunk.
+const DIFF_CONTEXT: usize = 2;
+/// The `Starting…` row waits this long, so a quick start shows nothing.
+const STARTING_DELAY: Duration = Duration::from_millis(150);
+
+/// What the panel asks the app to do.
+#[derive(Debug, PartialEq)]
+pub enum PanelEvent {
+    /// A row for the agent's own Output channel, named after the agent.
+    AgentLog {
+        agent: String,
+        level: Level,
+        text: String,
+    },
+    /// A row for the AtomaCode channel.
+    Log(Level, String),
+    /// Open a file at a 1-based line (a tool call's location).
+    Jump(PathBuf, usize),
+    /// Esc in the composer with no turn running: back to the editor.
+    FocusEditor,
+}
+
+/// Per-thread drawing state, dropped when another thread is shown.
+#[derive(Default)]
+struct View {
+    /// The thread's folder: diff paths are shown relative to it.
+    root: PathBuf,
+    /// Agent messages as Markdown, by item index.
+    md: HashMap<usize, Markdown>,
+    /// Expanded thoughts and tool cards, by item index.
+    open: HashSet<usize>,
+    /// Tool cards showing all their lines.
+    show_all: HashSet<usize>,
+    /// Unified diffs by (item, content index), with the text lengths they were made from.
+    diffs: HashMap<(usize, usize), (usize, usize, DiffRows)>,
+}
+
+/// What the user did while the panel was drawn; applied afterwards.
+enum Click {
+    Answer(usize, String),
+    Toggle(usize),
+    ShowAll(usize),
+    Jump(PathBuf, usize),
+    Restart,
+    SetMode(String),
+    Send,
+    Stop,
+    NewThread(String),
+    Open(PathBuf),
+}
+
+pub struct AgentPanel {
+    agents: Agents,
+    /// Whether each agent can start, checked when the list changes and when the menu opens.
+    ready: Vec<Result<(), NotReady>>,
+    /// The agent for new threads, by id.
+    current: String,
+    session: Option<Session>,
+    view: View,
+    folder: Option<PathBuf>,
+    state: Option<PathBuf>,
+    composer: String,
+    /// The editor selection goes with the next message.
+    attach: bool,
+    /// Why the last start failed before any process ran.
+    not_ready: Option<NotReady>,
+    /// When the agent was started, for the `Starting…` row.
+    started: Option<Instant>,
+    /// `Stop` was pressed once in this turn: the next press stops the agent.
+    stopping: bool,
+    /// The folder's threads, read when the history menu opens.
+    history: Vec<(PathBuf, Meta)>,
+    /// Focus the composer on the next frame.
+    focus: bool,
+}
+
+impl AgentPanel {
+    pub fn new() -> Self {
+        let mut panel = AgentPanel {
+            agents: Agents::default(),
+            ready: Vec::new(),
+            current: String::new(),
+            session: None,
+            view: View::default(),
+            folder: None,
+            state: None,
+            composer: String::new(),
+            attach: false,
+            not_ready: None,
+            started: None,
+            stopping: false,
+            history: Vec::new(),
+            focus: false,
+        };
+        panel.set_agents(agent::from_settings(None).0);
+        panel
+    }
+
+    /// The agents from the `[agents]` settings (ADR 0011 decision 8).
+    pub fn set_agents(&mut self, agents: Agents) {
+        if self.agents == agents && !self.ready.is_empty() {
+            return;
+        }
+        self.agents = agents;
+        self.check();
+        if !self.agents.list.iter().any(|a| a.id == self.current) {
+            self.current = self.agents.list[0].id.clone();
+        }
+    }
+
+    /// Whether each agent can start now.
+    fn check(&mut self) {
+        self.ready = self
+            .agents
+            .list
+            .iter()
+            .map(|a| agent::command(a).map(|_| ()))
+            .collect();
+    }
+
+    /// A folder was opened (or closed): the live agent stops and the panel starts empty.
+    pub fn set_folder(
+        &mut self,
+        folder: Option<PathBuf>,
+        state: Option<PathBuf>,
+    ) -> Vec<PanelEvent> {
+        let out = self.shutdown();
+        self.session = None;
+        self.view = View::default();
+        self.folder = folder;
+        self.state = state;
+        self.not_ready = None;
+        self.composer.clear();
+        self.attach = false;
+        out
+    }
+
+    /// Stops the live agent and writes the thread out (quit, another folder).
+    pub fn shutdown(&mut self) -> Vec<PanelEvent> {
+        let mut out = Vec::new();
+        if let Some(s) = &mut self.session {
+            if s.is_live() {
+                s.stop();
+            }
+            if let Err(e) = s.thread.flush() {
+                out.push(PanelEvent::Log(Level::Error, e));
+            }
+        }
+        out
+    }
+
+    /// Ctrl+Alt+B: focus the composer on the next frame.
+    pub fn focus_composer(&mut self) {
+        self.focus = true;
+    }
+
+    fn threads_dir(&self) -> Option<PathBuf> {
+        Some(threads_dir(self.state.as_ref()?, self.folder.as_ref()?))
+    }
+
+    fn spec(&self, id: &str) -> Option<&AgentSpec> {
+        self.agents.list.iter().find(|a| a.id == id)
+    }
+
+    fn name(&self, id: &str) -> String {
+        self.spec(id)
+            .map_or_else(|| id.to_owned(), |a| a.name.clone())
+    }
+
+    /// The agent the panel is about: the thread's, else the one for new threads.
+    fn agent_id(&self) -> &str {
+        self.session
+            .as_ref()
+            .map_or(&self.current, |s| &s.thread.meta.agent)
+    }
+
+    fn running(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.thread.is_turn_running())
+    }
+
+    fn new_thread(&mut self, agent: &str, out: &mut Vec<PanelEvent>) {
+        out.extend(self.shutdown());
+        self.session = None;
+        self.view = View::default();
+        self.not_ready = None;
+        self.stopping = false;
+        self.current = agent.to_owned();
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        let dir = self.threads_dir();
+        self.session = Some(Session::new(Thread::new(agent, &folder, dir.as_deref())));
+        self.view.root = folder;
+        self.focus = true;
+    }
+
+    fn open_thread(&mut self, path: &Path, out: &mut Vec<PanelEvent>) {
+        match Thread::load(path) {
+            Ok((thread, skipped)) => {
+                out.extend(self.shutdown());
+                if skipped > 0 {
+                    out.push(PanelEvent::Log(
+                        Level::Warn,
+                        format!("{}: {skipped} damaged lines were skipped", path.display()),
+                    ));
+                }
+                self.current = thread.meta.agent.clone();
+                self.view = View {
+                    root: thread.meta.folder.clone(),
+                    ..View::default()
+                };
+                self.session = Some(Session::new(thread));
+                self.not_ready = None;
+                self.stopping = false;
+            }
+            Err(e) => out.push(PanelEvent::Log(
+                Level::Error,
+                format!("Couldn't open the thread {}: {e}", path.display()),
+            )),
+        }
+    }
+
+    /// Starts the thread's agent if it isn't running: a new session, or the thread's own
+    /// one again with `session/load`. `false` when it couldn't start.
+    fn start(&mut self, ctx: &egui::Context) -> bool {
+        let Some(s) = &self.session else {
+            return false;
+        };
+        if s.is_live() {
+            return true;
+        }
+        let meta = s.thread.meta.clone();
+        let Some(spec) = self.spec(&meta.agent).cloned() else {
+            self.not_ready = Some(NotReady::Other(format!(
+                "{} is no longer in the [agents] settings",
+                meta.agent
+            )));
+            return false;
+        };
+        let cmd = match agent::command(&spec) {
+            Ok(c) => c,
+            Err(e) => {
+                self.not_ready = Some(e);
+                self.check();
+                return false;
+            }
+        };
+        self.not_ready = None;
+        let load = meta.session_id.clone();
+        // A new thread starts in the ask mode on Windows only (ADR 0011 decision 7); a
+        // reloaded one gets its own last mode back.
+        let mode = if load.is_some() {
+            meta.mode.clone()
+        } else if cfg!(windows) {
+            spec.ask_mode.clone()
+        } else {
+            None
+        };
+        let start = Start {
+            folder: meta.folder.clone(),
+            load: load.clone(),
+            mode,
+        };
+        let wire = self
+            .agents
+            .wire_log
+            .then_some(self.state.as_ref())
+            .flatten()
+            .map(|d| d.join("logs").join(format!("acp-{}.jsonl", meta.id)));
+        match Connection::spawn(cmd, start, wire.as_deref(), Some(ctx.clone())) {
+            Ok(conn) => {
+                if let Some(s) = &mut self.session {
+                    s.attach(conn, load.is_some());
+                }
+                self.started = Some(Instant::now());
+                true
+            }
+            Err(e) => {
+                self.not_ready = Some(NotReady::Other(e.to_string()));
+                false
+            }
+        }
+    }
+
+    fn send(&mut self, ctx: &egui::Context, editors: &Editors, out: &mut Vec<PanelEvent>) {
+        let text = self.composer.trim().to_owned();
+        if text.is_empty() || self.folder.is_none() || self.running() {
+            return;
+        }
+        if self.session.is_none() {
+            let id = self.current.clone();
+            self.new_thread(&id, out);
+        }
+        if !self.start(ctx) {
+            return;
+        }
+        let selection = match (
+            self.attach,
+            editors.selection_lines(),
+            editors.selected_text(),
+        ) {
+            (true, Some((path, first, last)), Some(text)) => Some(acp::Selection {
+                path: path.to_path_buf(),
+                first,
+                last,
+                text,
+            }),
+            _ => None,
+        };
+        if let Some(s) = &mut self.session
+            && s.prompt(&text, selection)
+        {
+            self.composer.clear();
+            self.attach = false;
+            self.stopping = false;
+        }
+    }
+
+    /// `Stop`, then `Stop agent` (design §4.26).
+    fn stop(&mut self) {
+        if let Some(s) = &mut self.session {
+            if self.stopping {
+                s.kill();
+            } else {
+                s.cancel();
+                self.stopping = true;
+            }
+        }
+    }
+
+    /// Takes in what the agent sent, once per frame, shown or not. File requests are
+    /// answered from open buffers, or from disk for files that aren't open.
+    pub fn poll(&mut self, editors: &mut Editors) -> Vec<PanelEvent> {
+        let mut out = Vec::new();
+        let Some(s) = self.session.as_mut() else {
+            return out;
+        };
+        let agent = self
+            .agents
+            .list
+            .iter()
+            .find(|a| a.id == s.thread.meta.agent)
+            .map_or_else(|| s.thread.meta.agent.clone(), |a| a.name.clone());
+        let log = |level, text| PanelEvent::AgentLog {
+            agent: agent.clone(),
+            level,
+            text,
+        };
+        for note in s.poll() {
+            match note {
+                Note::Read(r) => match editors.text_of(&r.path) {
+                    Some(text) => r.respond(&text),
+                    None => r.respond_from_disk(),
+                },
+                Note::Write(w) => match editors.agent_write(&w.path, &w.content) {
+                    None => w.write_to_disk(),
+                    Some(status) if status.error => {
+                        w.fail(&status.text);
+                        out.push(log(Level::Error, status.text));
+                    }
+                    Some(_) => w.done(),
+                },
+                Note::Stderr(line) => out.push(log(Level::Info, line)),
+                Note::Refused(msg) => out.push(log(Level::Warn, msg)),
+                Note::Log(msg) => out.push(PanelEvent::Log(Level::Error, msg)),
+            }
+        }
+        if !s.thread.is_turn_running() {
+            self.stopping = false;
+        }
+        out
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    pub fn ui(&mut self, ui: &mut Ui, editors: &Editors) -> Vec<PanelEvent> {
+        let mut out = Vec::new();
+        let mut clicks = Vec::new();
+        let rect = ui.max_rect();
+        ui.painter().vline(
+            rect.left() + 0.5,
+            rect.y_range(),
+            Stroke::new(1.0, theme::LINE_HAIRLINE),
+        );
+        egui::Panel::top("agent-header")
+            .exact_size(36.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE)
+            .show(ui, |ui| self.header(ui, &mut clicks));
+        egui::Panel::bottom("agent-composer")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE.inner_margin(Margin::same(12)))
+            .show(ui, |ui| self.composer(ui, editors, &mut clicks, &mut out));
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(ui, |ui| self.transcript(ui, &mut clicks));
+        let ctx = ui.ctx().clone();
+        for click in clicks {
+            self.apply(click, &ctx, editors, &mut out);
+        }
+        out
+    }
+
+    fn apply(
+        &mut self,
+        click: Click,
+        ctx: &egui::Context,
+        editors: &Editors,
+        out: &mut Vec<PanelEvent>,
+    ) {
+        match click {
+            Click::Answer(index, id) => {
+                if let Some(s) = &mut self.session {
+                    s.answer(index, &id);
+                }
+            }
+            Click::Toggle(i) => {
+                if !self.view.open.remove(&i) {
+                    self.view.open.insert(i);
+                }
+            }
+            Click::ShowAll(i) => {
+                self.view.show_all.insert(i);
+            }
+            Click::Jump(path, line) => out.push(PanelEvent::Jump(path, line)),
+            Click::Restart => {
+                self.not_ready = None;
+                self.start(ctx);
+            }
+            Click::SetMode(id) => {
+                if let Some(s) = &self.session {
+                    s.set_mode(&id);
+                }
+            }
+            Click::Send => self.send(ctx, editors, out),
+            Click::Stop => self.stop(),
+            Click::NewThread(id) => self.new_thread(&id, out),
+            Click::Open(path) => self.open_thread(&path, out),
+        }
+    }
+
+    /// The agent chip's dot (§4.26): mint running, muted not started, warn not logged in,
+    /// error when it can't start or exited.
+    fn dot(&self, id: &str) -> Color32 {
+        if self.not_ready.is_some() {
+            return theme::ERROR;
+        }
+        if let Some(s) = self.session.as_ref().filter(|s| s.thread.meta.agent == id) {
+            match &s.state {
+                State::NotLoggedIn => return theme::WARN,
+                State::Failed(_) | State::Exited(_) => return theme::ERROR,
+                _ if s.is_live() => return theme::MINT_DOT,
+                _ => {}
+            }
+        }
+        let i = self.agents.list.iter().position(|a| a.id == id);
+        match i.and_then(|i| self.ready.get(i)) {
+            Some(Err(_)) => theme::ERROR,
+            _ => theme::TEXT_MUTED,
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        let running = self.running();
+        let has_folder = self.folder.is_some();
+        let id = self.agent_id().to_owned();
+        let name = self.name(&id);
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add_space(12.0);
+            let style = ChipStyle {
+                fill: theme::BG_RAISED,
+                border: theme::LINE_STRONG,
+                text: theme::TEXT_PRIMARY,
+                hover_fill: Some(theme::BG_PILL),
+            };
+            // Spaces leave room for the chevron after the name.
+            let chip = paint::chip(
+                ui,
+                24.0,
+                style,
+                ChipGlyph::Dot(self.dot(&id)),
+                &format!("{name}    "),
+                Sense::click(),
+                None,
+            );
+            paint::down_chevron(
+                ui.painter(),
+                pos2(chip.rect.right() - 14.0, chip.rect.center().y),
+                theme::TEXT_GUTTER,
+            );
+            if chip.clicked() {
+                self.check();
+            }
+            let info = self.session.as_ref().map(|s| s.info.clone());
+            let program = self.spec(&id).map(|s| s.program.clone());
+            let chip = chip.on_hover_ui(|ui| {
+                if let Some(p) = &program {
+                    let shown =
+                        crate::proc::find(p).map_or_else(|| p.clone(), |f| f.display().to_string());
+                    ui.label(shown);
+                }
+                if let Some(i) = info.as_ref().filter(|i| i.name.is_some()) {
+                    ui.label(format!(
+                        "{} {}",
+                        i.name.as_deref().unwrap_or_default(),
+                        i.version.as_deref().unwrap_or_default()
+                    ));
+                }
+            });
+            egui::Popup::menu(&chip).show(|ui| {
+                for (a, ready) in self.agents.list.iter().zip(&self.ready) {
+                    let state = match ready {
+                        Ok(()) => "Ready",
+                        Err(NotReady::NotInstalled | NotReady::NoClaudeCli) => "Not installed",
+                        Err(NotReady::NoNode) => "Needs Node.js",
+                        Err(NotReady::Other(_)) => "Can't start",
+                    };
+                    let label = format!("{}  ·  {state}", a.name);
+                    let r = ui.add_enabled_ui(!running && has_folder, |ui| {
+                        ui.selectable_label(a.id == id, label)
+                    });
+                    if r.inner.clicked() {
+                        clicks.push(Click::NewThread(a.id.clone()));
+                    }
+                }
+            });
+            let title = self
+                .session
+                .as_ref()
+                .map(|s| s.thread.meta.title.clone())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "New thread".into());
+            let w = (ui.available_width() - 68.0).max(20.0);
+            ui.allocate_ui(vec2(w, 24.0), |ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(title)
+                            .font(theme::ui_font(theme::BODY))
+                            .color(theme::TEXT_SECONDARY),
+                    )
+                    .truncate(),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                let enabled = !running && has_folder;
+                let tip = |t: &'static str| if running { "Stop the turn first" } else { t };
+                let plus = icon_button(ui, Icon::Plus, enabled).on_hover_text(tip("New thread"));
+                if plus.clicked() {
+                    clicks.push(Click::NewThread(id.clone()));
+                }
+                let hist = icon_button(ui, Icon::Clock, enabled)
+                    .on_hover_text(tip("Threads in this folder"));
+                if hist.clicked() {
+                    self.history = self
+                        .threads_dir()
+                        .map(|d| Thread::list(&d))
+                        .unwrap_or_default();
+                }
+                let shown = self.session.as_ref().map(|s| s.thread.meta.id.clone());
+                egui::Popup::menu(&hist).show(|ui| {
+                    if self.history.is_empty() {
+                        ui.label(
+                            RichText::new("No threads in this folder yet.")
+                                .color(theme::TEXT_MUTED),
+                        );
+                    }
+                    for (path, meta) in &self.history {
+                        let title = if meta.title.is_empty() {
+                            "New thread"
+                        } else {
+                            &meta.title
+                        };
+                        let text = format!(
+                            "{title}\n{} · {}",
+                            self.name(&meta.agent),
+                            ago(meta.created)
+                        );
+                        if ui
+                            .selectable_label(shown.as_ref() == Some(&meta.id), text)
+                            .clicked()
+                        {
+                            clicks.push(Click::Open(path.clone()));
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn transcript(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        if self.folder.is_none() {
+            centered(ui, "Open a folder to start a thread.", None);
+            return;
+        }
+        let id = self.agent_id().to_owned();
+        let name = self.name(&id);
+        let empty = self
+            .session
+            .as_ref()
+            .is_none_or(|s| s.thread.items.is_empty());
+        let card = self.not_ready.is_some()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|s| !matches!(s.state, State::Idle | State::Ready));
+        if empty && !card {
+            centered(
+                ui,
+                &format!("New thread with {name}"),
+                Some(&format!(
+                    "{name} uses your own {name} settings, including its MCP servers and hooks."
+                )),
+            );
+            return;
+        }
+        ScrollArea::vertical()
+            .id_salt("agent-transcript")
+            .stick_to_bottom(true)
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    if let Some(s) = &self.session {
+                        let running = s.thread.is_turn_running();
+                        let live = s.is_live();
+                        let items = &s.thread.items;
+                        let last = items.len().saturating_sub(1);
+                        for (i, item) in items.iter().enumerate() {
+                            let streaming = running && i == last;
+                            item_ui(ui, &mut self.view, items, i, item, streaming, live, clicks);
+                            ui.add_space(8.0);
+                        }
+                    }
+                    self.cards(ui, &name, clicks);
+                });
+            });
+    }
+
+    /// The state cards and rows under the transcript (§4.26 States).
+    fn cards(&self, ui: &mut Ui, name: &str, clicks: &mut Vec<Click>) {
+        let spec = self.spec(self.agent_id());
+        if let Some(nr) = &self.not_ready {
+            match nr {
+                NotReady::NotInstalled => card(
+                    ui,
+                    false,
+                    &format!("{name} isn't installed"),
+                    Some("Install it, then send again:"),
+                    spec.and_then(|s| s.install.as_deref()),
+                ),
+                NotReady::NoClaudeCli => card(
+                    ui,
+                    false,
+                    "The Claude CLI isn't installed",
+                    Some(
+                        "The Claude agent runs on your own claude CLI. Install it, then send again.",
+                    ),
+                    None,
+                ),
+                NotReady::NoNode => card(
+                    ui,
+                    false,
+                    &format!(
+                        "{name} needs Node.js. Install it from nodejs.org, then reopen AtomaCode."
+                    ),
+                    None,
+                    None,
+                ),
+                NotReady::Other(m) => error_row(ui, &format!("Couldn't start {name}: {m}")),
+            }
+            return;
+        }
+        let Some(s) = &self.session else {
+            return;
+        };
+        match &s.state {
+            State::Starting => match self.started {
+                Some(t) if t.elapsed() >= STARTING_DELAY => {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                        spinner(ui, ui.painter(), r.center());
+                        ui.label(
+                            RichText::new(format!("Starting {name}…"))
+                                .font(theme::ui_font(theme::SMALL))
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                    });
+                }
+                Some(t) => ui
+                    .ctx()
+                    .request_repaint_after(STARTING_DELAY.saturating_sub(t.elapsed())),
+                None => {}
+            },
+            State::NotLoggedIn => {
+                let login = spec.and_then(|spec| match s.info.login.first() {
+                    Some(args) => Some(
+                        format!("{} {}", spec.program, args.join(" "))
+                            .trim_end()
+                            .to_owned(),
+                    ),
+                    None => spec.login.clone(),
+                });
+                card(
+                    ui,
+                    true,
+                    &format!("Not logged in to {name}"),
+                    Some("Run this in a terminal, then send again:"),
+                    login.as_deref(),
+                );
+            }
+            State::Failed(m) => error_row(ui, &format!("Couldn't start {name}: {m}")),
+            State::Exited(status) => {
+                error_row(
+                    ui,
+                    &format!("{name} stopped unexpectedly ({status}). See Output › {name}."),
+                );
+                if paint::pill(ui, "Restart", PillKind::Outlined, PillSize::Inline).clicked() {
+                    clicks.push(Click::Restart);
+                }
+            }
+            State::Stopped => {
+                ui.horizontal(|ui| {
+                    muted(ui, &format!("{name} was stopped."));
+                    if paint::pill(ui, "Restart", PillKind::Outlined, PillSize::Inline).clicked() {
+                        clicks.push(Click::Restart);
+                    }
+                });
+            }
+            State::CantContinue => muted(
+                ui,
+                &format!("This thread can't be continued: {name} can't reload past sessions."),
+            ),
+            State::Idle | State::Ready => {}
+        }
+    }
+
+    fn composer(
+        &mut self,
+        ui: &mut Ui,
+        editors: &Editors,
+        clicks: &mut Vec<Click>,
+        out: &mut Vec<PanelEvent>,
+    ) {
+        let r = ui.max_rect();
+        ui.painter().hline(
+            r.left() - 12.0..=r.right() + 12.0,
+            r.top() - 11.5,
+            Stroke::new(1.0, theme::LINE_HAIRLINE),
+        );
+        let agent_id = self.agent_id().to_owned();
+        let name = self.name(&agent_id);
+        let running = self.running();
+        let blocked = self.folder.is_none()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.state == State::CantContinue);
+        let id = composer_id();
+        if std::mem::take(&mut self.focus) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        if ui.memory(|m| m.has_focus(id)) {
+            // Taken before the field sees them: Enter sends (Shift+Enter adds a line), Esc
+            // stops a running turn or goes back to the editor.
+            let (enter, esc) =
+                ui.input_mut(|i| (take_bare_key(i, Key::Enter), take_bare_key(i, Key::Escape)));
+            if enter && !running {
+                clicks.push(Click::Send);
+            }
+            if esc {
+                if running {
+                    clicks.push(Click::Stop);
+                } else {
+                    ui.memory_mut(|m| m.surrender_focus(id));
+                    out.push(PanelEvent::FocusEditor);
+                }
+            }
+        }
+        let hint = if running {
+            format!("{name} is working…")
+        } else {
+            format!("Ask {name}…")
+        };
+        ScrollArea::vertical()
+            .id_salt("agent-composer-scroll")
+            .max_height(10.0 * 18.0 + 12.0)
+            .show(ui, |ui| {
+                ui.add_enabled(
+                    !blocked,
+                    TextEdit::multiline(&mut self.composer)
+                        .id(id)
+                        .hint_text(hint)
+                        .font(theme::ui_font(theme::BODY))
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            match editors.selection_lines() {
+                Some((path, a, b)) => {
+                    let file = path.file_name().unwrap_or_default().to_string_lossy();
+                    let (label, kind) = if self.attach {
+                        (format!("{file} {a}–{b}  ×"), PillKind::Outlined)
+                    } else {
+                        (format!("+ Selection · {file} {a}–{b}"), PillKind::Ghost)
+                    };
+                    let tip = if self.attach {
+                        "Attached to the next message. Click to remove it."
+                    } else {
+                        "Attach the selection to the next message"
+                    };
+                    if paint::pill(ui, &label, kind, PillSize::Inline)
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        self.attach = !self.attach;
+                    }
+                }
+                None => self.attach = false,
+            }
+            if let Some(m) = self.session.as_ref().and_then(|s| s.modes.as_ref())
+                && !m.available_modes.is_empty()
+            {
+                let current = &m.current_mode_id.0;
+                let shown = m
+                    .available_modes
+                    .iter()
+                    .find(|x| x.id.0 == *current)
+                    .map_or_else(|| current.to_string(), |x| x.name.clone());
+                let ask = self.spec(&agent_id).and_then(|s| s.ask_mode.as_deref());
+                let warn = ask.is_some_and(|a| a != &**current);
+                let style = ChipStyle {
+                    fill: theme::BG_RAISED,
+                    border: if warn {
+                        theme::WARN_LINE
+                    } else {
+                        theme::LINE_STRONG
+                    },
+                    text: if warn {
+                        theme::WARN
+                    } else {
+                        theme::TEXT_SECONDARY
+                    },
+                    hover_fill: Some(theme::BG_PILL),
+                };
+                let chip = paint::chip(
+                    ui,
+                    22.0,
+                    style,
+                    ChipGlyph::Chevron,
+                    &shown,
+                    Sense::click(),
+                    None,
+                )
+                .on_hover_text("The agent's mode");
+                egui::Popup::menu(&chip).show(|ui| {
+                    for mode in &m.available_modes {
+                        if ui
+                            .selectable_label(mode.id.0 == *current, &mode.name)
+                            .clicked()
+                        {
+                            clicks.push(Click::SetMode(mode.id.0.to_string()));
+                        }
+                    }
+                });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if running {
+                    let (label, kind) = if self.stopping {
+                        ("Stop agent", PillKind::Danger)
+                    } else {
+                        ("Stop", PillKind::Outlined)
+                    };
+                    if paint::pill(ui, label, kind, PillSize::Inline).clicked() {
+                        clicks.push(Click::Stop);
+                    }
+                } else {
+                    let ready = !blocked && !self.composer.trim().is_empty();
+                    let kind = if ready {
+                        PillKind::Primary
+                    } else {
+                        PillKind::Disabled
+                    };
+                    if paint::pill(ui, "Send", kind, PillSize::Inline).clicked() {
+                        clicks.push(Click::Send);
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// Removes a press of `key` with no modifier held and says whether there was one.
+/// (`consume_key` would also take Shift+Enter, which must add a line.)
+fn take_bare_key(i: &mut egui::InputState, key: Key) -> bool {
+    let mut hit = false;
+    i.events.retain(|e| match e {
+        egui::Event::Key {
+            key: k,
+            pressed: true,
+            modifiers,
+            ..
+        } if *k == key && modifiers.is_none() => {
+            hit = true;
+            false
+        }
+        _ => true,
+    });
+    hit
+}
+
+/// The composer's text field.
+fn composer_id() -> Id {
+    Id::unique("agent-composer")
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Plus,
+    Clock,
+}
+
+/// A 22px ghost icon button (§4.26 header).
+fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), sense);
+    let p = ui.painter();
+    if enabled && resp.hovered() {
+        p.rect_filled(rect, 6.0, theme::BG_RAISED);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let colour = if enabled {
+        theme::TEXT_SECONDARY
+    } else {
+        theme::TEXT_DISABLED
+    };
+    let s = Stroke::new(1.3, colour);
+    let m = rect.center();
+    match icon {
+        Icon::Plus => {
+            p.line_segment([m - vec2(4.5, 0.0), m + vec2(4.5, 0.0)], s);
+            p.line_segment([m - vec2(0.0, 4.5), m + vec2(0.0, 4.5)], s);
+        }
+        Icon::Clock => {
+            p.circle_stroke(m, 5.5, s);
+            p.line_segment([m, m - vec2(0.0, 3.5)], s);
+            p.line_segment([m, m + vec2(2.5, 0.0)], s);
+        }
+    }
+    if resp.has_focus() {
+        paint::focus_ring(p, rect, 6.0);
+    }
+    resp
+}
+
+/// The 14px loading orb, turning at 0.5 rev/s while it is drawn (§4.16, §6).
+fn spinner(ui: &Ui, p: &Painter, center: Pos2) {
+    let t = ui.input(|i| i.time) as f32;
+    paint::orb(
+        p,
+        center,
+        14.0,
+        24,
+        t * PI,
+        theme::TEXT_SECONDARY,
+        (0.35, 1.0),
+    );
+    ui.ctx().request_repaint_after(Duration::from_millis(33));
+}
+
+/// One line of text cut with `…` to `width`.
+fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(width.max(10.0));
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+fn muted(ui: &mut Ui, text: &str) {
+    ui.add(
+        Label::new(
+            RichText::new(text)
+                .font(theme::ui_font(theme::SMALL))
+                .color(theme::TEXT_MUTED),
+        )
+        .wrap(),
+    );
+}
+
+/// A centred empty state: 13px text, then a 12px muted line.
+fn centered(ui: &mut Ui, title: &str, body: Option<&str>) {
+    ui.with_layout(Layout::top_down(Align::Center), |ui| {
+        ui.add_space((ui.available_height() * 0.38).max(24.0));
+        let colour = if body.is_some() {
+            theme::TEXT_PRIMARY
+        } else {
+            theme::TEXT_SECONDARY
+        };
+        ui.label(
+            RichText::new(title)
+                .font(theme::ui_font(theme::BODY))
+                .color(colour),
+        );
+        if let Some(b) = body {
+            ui.add_space(4.0);
+            ui.scope(|ui| {
+                ui.set_max_width(280.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(b)
+                            .font(theme::ui_font(theme::SMALL))
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+    });
+}
+
+fn error_row(ui: &mut Ui, text: &str) {
+    Frame::NONE
+        .fill(theme::ERROR_WASH)
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
+                paint::error_glyph(ui.painter(), r.center());
+                ui.add(
+                    Label::new(
+                        RichText::new(text)
+                            .font(theme::ui_font(theme::BODY))
+                            .color(theme::ERROR),
+                    )
+                    .wrap(),
+                );
+            });
+        });
+}
+
+/// A state card: a dot and a title, a line of guidance, and a command with `Copy`.
+fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&str>) {
+    let (border, dot) = if warn {
+        (theme::WARN_LINE, theme::WARN)
+    } else {
+        (theme::LINE_STRONG, theme::ERROR)
+    };
+    Frame::NONE
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(10)
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.0, dot);
+                ui.add(
+                    Label::new(
+                        RichText::new(title)
+                            .font(theme::semibold(theme::BODY))
+                            .color(theme::TEXT_PRIMARY),
+                    )
+                    .wrap(),
+                );
+            });
+            if let Some(b) = body {
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(b)
+                            .font(theme::ui_font(theme::SMALL))
+                            .color(theme::TEXT_SECONDARY),
+                    )
+                    .wrap(),
+                );
+            }
+            if let Some(c) = code {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 64.0).max(40.0);
+                    Frame::NONE
+                        .fill(theme::BG_CODE)
+                        .corner_radius(6)
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.set_max_width(w);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(c)
+                                        .font(theme::mono(12.0))
+                                        .color(theme::TEXT_CODE),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    if paint::pill(ui, "Copy", PillKind::Ghost, PillSize::Inline).clicked() {
+                        ui.ctx().copy_text(c.to_owned());
+                    }
+                });
+            }
+        });
+}
+
+#[expect(clippy::too_many_arguments, reason = "one item's drawing inputs")]
+fn item_ui(
+    ui: &mut Ui,
+    view: &mut View,
+    items: &[Item],
+    i: usize,
+    item: &Item,
+    streaming: bool,
+    live: bool,
+    clicks: &mut Vec<Click>,
+) {
+    match item {
+        Item::User { text, selection } => {
+            Frame::NONE
+                .fill(theme::BG_RAISED)
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        Label::new(
+                            RichText::new(text)
+                                .font(theme::ui_font(theme::BODY))
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .wrap(),
+                    );
+                });
+            if let Some(sel) = selection {
+                ui.label(
+                    RichText::new(sel)
+                        .font(theme::ui_font(theme::CAPTION))
+                        .color(theme::TEXT_MUTED),
+                );
+            }
+        }
+        Item::Agent { text } => {
+            let md = view.md.entry(i).or_default();
+            match text.strip_prefix(md.text()) {
+                Some(rest) => md.push_str(rest),
+                None => *md = Markdown::new(text),
+            }
+            md.ui(ui);
+        }
+        Item::Thought { text } => thought(ui, view, i, text, streaming, clicks),
+        Item::Tool { call } => tool_card(ui, view, i, call, clicks),
+        Item::Plan { plan } => plan_ui(ui, &plan.entries),
+        Item::Permission {
+            tool_call,
+            options,
+            answer,
+        } => permission(
+            ui,
+            view,
+            items,
+            i,
+            tool_call,
+            options,
+            answer.as_ref(),
+            live,
+            clicks,
+        ),
+        Item::Error { text } => error_row(ui, text),
+        Item::TurnEnd { stop } => {
+            if let Some(t) = stop_text(stop.as_ref()) {
+                muted(ui, t);
+            }
+        }
+    }
+}
+
+/// The row under a turn that did not simply end (§4.26).
+fn stop_text(stop: Option<&StopReason>) -> Option<&'static str> {
+    match stop? {
+        StopReason::Cancelled => Some("Stopped"),
+        StopReason::MaxTokens => Some("Stopped: the token limit was reached"),
+        StopReason::MaxTurnRequests => Some("Stopped: the request limit was reached"),
+        StopReason::Refusal => Some("The agent refused this request"),
+        _ => None,
+    }
+}
+
+fn thought(
+    ui: &mut Ui,
+    view: &View,
+    i: usize,
+    text: &str,
+    streaming: bool,
+    clicks: &mut Vec<Click>,
+) {
+    let open = view.open.contains(&i);
+    let label = ui.fonts_mut(|f| {
+        f.layout_job(paint::micro_job(
+            "Thought",
+            theme::TEXT_MUTED,
+            theme::MICRO_TRACKING,
+        ))
+    });
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+    let p = ui.painter().clone();
+    paint::chevron(
+        &p,
+        pos2(rect.left() + 4.0, rect.center().y),
+        open,
+        theme::TEXT_GUTTER,
+    );
+    let x = rect.left() + 14.0;
+    let label_w = label.size().x;
+    p.galley(
+        pos2(x, rect.center().y - label.size().y / 2.0),
+        label,
+        theme::TEXT_MUTED,
+    );
+    if streaming {
+        let c = pos2(x + label_w + 16.0, rect.center().y);
+        spinner(ui, &p, c);
+        p.text(
+            c + vec2(12.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            "Thinking…",
+            theme::ui_font(theme::SMALL),
+            theme::TEXT_SECONDARY,
+        );
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        clicks.push(Click::Toggle(i));
+    }
+    if open {
+        ui.add(
+            Label::new(
+                RichText::new(text)
+                    .italics()
+                    .font(theme::ui_font(12.5))
+                    .color(theme::TEXT_MUTED),
+            )
+            .wrap(),
+        );
+    }
+}
+
+/// The unified diff for one diff content, cached until its texts change.
+fn diff_lines(view: &mut View, i: usize, content: usize, old: &str, new: &str) -> DiffRows {
+    if let Some((a, b, d)) = view.diffs.get(&(i, content))
+        && *a == old.len()
+        && *b == new.len()
+    {
+        return d.clone();
+    }
+    let d = Arc::new(crate::diff::unified(old, new, DIFF_CONTEXT));
+    view.diffs
+        .insert((i, content), (old.len(), new.len(), d.clone()));
+    d
+}
+
+/// Diff rows (§4.26): 12px mono, 18px rows, added on mint wash, removed on error wash.
+fn diff_rows(ui: &mut Ui, lines: &[(char, String)]) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (kind, text) in lines {
+            let (fill, colour, prefix) = match kind {
+                '+' => (theme::MINT_WASH, theme::TEXT_CODE, "+"),
+                '-' => (theme::ERROR_WASH, theme::TEXT_CODE, "-"),
+                '@' => (Color32::TRANSPARENT, theme::TEXT_MUTED, ""),
+                _ => (Color32::TRANSPARENT, theme::TEXT_SECONDARY, " "),
+            };
+            let w = ui.available_width();
+            let g = one_line(
+                ui,
+                &format!("{prefix}{text}"),
+                theme::mono(12.0),
+                colour,
+                w - 8.0,
+            );
+            let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            if fill != Color32::TRANSPARENT {
+                ui.painter().rect_filled(r, 0.0, fill);
+            }
+            ui.painter().galley(
+                pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0),
+                g,
+                colour,
+            );
+        }
+    });
+}
+
+fn tool_card(ui: &mut Ui, view: &mut View, i: usize, call: &ToolCall, clicks: &mut Vec<Click>) {
+    let open = view.open.contains(&i);
+    Frame::NONE
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE))
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(8, 0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let w = ui.available_width();
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+            let p = ui.painter().clone();
+            let gc = pos2(rect.left() + 5.0, rect.center().y);
+            match call.status {
+                ToolCallStatus::Pending => {
+                    p.circle_stroke(gc, 3.5, Stroke::new(1.2, theme::TEXT_MUTED));
+                }
+                ToolCallStatus::InProgress => spinner(ui, &p, gc),
+                ToolCallStatus::Completed => paint::check(&p, gc, theme::MINT, 1.0),
+                ToolCallStatus::Failed => {
+                    p.circle_filled(gc, 3.5, theme::ERROR);
+                }
+                _ => {}
+            }
+            let mut right = rect.right();
+            let mut on_location = false;
+            if let Some(loc) = call.locations.first() {
+                let line = loc.line.map_or(1, |l| l as usize);
+                let file = loc.path.file_name().unwrap_or_default().to_string_lossy();
+                let g = p.layout_no_wrap(
+                    format!("{file}:{line}"),
+                    theme::ui_font(theme::SMALL),
+                    theme::LINK,
+                );
+                let lr = Rect::from_min_size(
+                    pos2(
+                        rect.right() - g.size().x,
+                        rect.center().y - g.size().y / 2.0,
+                    ),
+                    g.size(),
+                );
+                let lresp = ui
+                    .interact(lr, Id::unique(("agent-tool-location", i)), Sense::click())
+                    .on_hover_text(format!("Open {}:{line}", loc.path.display()));
+                if lresp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    p.hline(lr.x_range(), lr.bottom(), Stroke::new(1.0, theme::LINK));
+                }
+                p.galley(lr.min, g, theme::LINK);
+                if lresp.clicked() {
+                    on_location = true;
+                    clicks.push(Click::Jump(loc.path.clone(), line));
+                }
+                right = lr.left() - 8.0;
+            }
+            let x = rect.left() + 16.0;
+            let g = one_line(
+                ui,
+                &call.title,
+                theme::ui_font(12.5),
+                theme::TEXT_PRIMARY,
+                right - x,
+            );
+            p.galley(
+                pos2(x, rect.center().y - g.size().y / 2.0),
+                g,
+                theme::TEXT_PRIMARY,
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() && !on_location {
+                clicks.push(Click::Toggle(i));
+            }
+            if open {
+                tool_content(ui, view, i, &call.content, clicks);
+                ui.add_space(8.0);
+            }
+        });
+}
+
+fn tool_content(
+    ui: &mut Ui,
+    view: &mut View,
+    i: usize,
+    content: &[ToolCallContent],
+    clicks: &mut Vec<Click>,
+) {
+    let all = view.show_all.contains(&i);
+    let mut cut = false;
+    for (ci, c) in content.iter().enumerate() {
+        match c {
+            ToolCallContent::Content(c) => {
+                if let ContentBlock::Text(t) = &c.content {
+                    let lines: Vec<&str> = t.text.lines().collect();
+                    let n = if all {
+                        lines.len()
+                    } else {
+                        lines.len().min(PREVIEW_LINES)
+                    };
+                    cut |= n < lines.len();
+                    ui.add(
+                        Label::new(
+                            RichText::new(lines[..n].join("\n"))
+                                .font(theme::mono(12.0))
+                                .color(theme::TEXT_CODE),
+                        )
+                        .wrap(),
+                    );
+                }
+            }
+            ToolCallContent::Diff(d) => {
+                let lines = diff_lines(
+                    view,
+                    i,
+                    ci,
+                    d.old_text.as_deref().unwrap_or(""),
+                    &d.new_text,
+                );
+                ui.label(
+                    RichText::new(
+                        d.path
+                            .strip_prefix(&view.root)
+                            .unwrap_or(&d.path)
+                            .display()
+                            .to_string(),
+                    )
+                    .font(theme::ui_font(theme::CAPTION))
+                    .color(theme::TEXT_MUTED),
+                );
+                let n = if all {
+                    lines.len()
+                } else {
+                    lines.len().min(PREVIEW_LINES)
+                };
+                cut |= n < lines.len();
+                diff_rows(ui, &lines[..n]);
+            }
+            ToolCallContent::Terminal(_) => muted(ui, "Terminal output isn't shown yet."),
+            _ => {}
+        }
+    }
+    if cut && paint::pill(ui, "Show all", PillKind::Ghost, PillSize::Inline).clicked() {
+        clicks.push(Click::ShowAll(i));
+    }
+}
+
+fn plan_ui(ui: &mut Ui, entries: &[PlanEntry]) {
+    for e in entries {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+            let c = r.center();
+            let p = ui.painter();
+            let done = e.status == PlanEntryStatus::Completed;
+            match e.status {
+                PlanEntryStatus::Pending => {
+                    p.rect_stroke(
+                        Rect::from_center_size(c, vec2(8.0, 8.0)),
+                        2.0,
+                        Stroke::new(1.2, theme::TEXT_MUTED),
+                        StrokeKind::Inside,
+                    );
+                }
+                PlanEntryStatus::InProgress => {
+                    p.circle_stroke(c, 4.0, Stroke::new(1.5, theme::MINT));
+                }
+                PlanEntryStatus::Completed => paint::check(p, c, theme::MINT, 1.0),
+                _ => {}
+            }
+            let colour = if done {
+                theme::TEXT_MUTED
+            } else {
+                theme::TEXT_CODE
+            };
+            ui.add(
+                Label::new(
+                    RichText::new(&e.content)
+                        .font(theme::ui_font(12.5))
+                        .color(colour),
+                )
+                .wrap(),
+            );
+        });
+    }
+}
+
+/// The text a permission card shows for its tool call.
+fn permission_title(items: &[Item], tool_call: &ToolCallUpdate) -> String {
+    if let Some(t) = &tool_call.fields.title {
+        return t.clone();
+    }
+    items
+        .iter()
+        .rev()
+        .find_map(|it| match it {
+            Item::Tool { call } if call.tool_call_id == tool_call.tool_call_id => {
+                Some(call.title.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "The agent asks to use a tool".into())
+}
+
+/// What an answered permission card shrinks to (§4.26).
+fn answer_text(options: &[PermissionOption], answer: &Answer) -> &'static str {
+    match answer {
+        Answer::Cancelled => "Cancelled",
+        Answer::Selected(id) => match options
+            .iter()
+            .find(|o| *o.option_id.0 == **id)
+            .map(|o| o.kind)
+        {
+            Some(PermissionOptionKind::AllowOnce) => "Allowed once",
+            Some(PermissionOptionKind::AllowAlways) => "Always allowed",
+            Some(PermissionOptionKind::RejectOnce) => "Rejected",
+            Some(PermissionOptionKind::RejectAlways) => "Always rejected",
+            _ => "Answered",
+        },
+    }
+}
+
+#[expect(clippy::too_many_arguments, reason = "one card's drawing inputs")]
+fn permission(
+    ui: &mut Ui,
+    view: &mut View,
+    items: &[Item],
+    i: usize,
+    tool_call: &ToolCallUpdate,
+    options: &[PermissionOption],
+    answer: Option<&Answer>,
+    live: bool,
+    clicks: &mut Vec<Click>,
+) {
+    let title = permission_title(items, tool_call);
+    if let Some(a) = answer {
+        muted(ui, &format!("{} · {title}", answer_text(options, a)));
+        return;
+    }
+    Frame::NONE
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0, theme::WARN_LINE))
+        .corner_radius(10)
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            paint::micro_label(ui, "Permission", theme::WARN);
+            ui.add_space(4.0);
+            ui.add(
+                Label::new(
+                    RichText::new(&title)
+                        .font(theme::ui_font(theme::BODY))
+                        .color(theme::TEXT_PRIMARY),
+                )
+                .wrap(),
+            );
+            for (ci, c) in tool_call.fields.content.iter().flatten().enumerate() {
+                if let ToolCallContent::Diff(d) = c {
+                    let lines = diff_lines(
+                        view,
+                        i,
+                        ci,
+                        d.old_text.as_deref().unwrap_or(""),
+                        &d.new_text,
+                    );
+                    ui.add_space(4.0);
+                    diff_rows(ui, &lines[..lines.len().min(PREVIEW_LINES)]);
+                }
+            }
+            ui.add_space(8.0);
+            if !live {
+                muted(ui, "The agent stopped before this was answered.");
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let mut primary = false;
+                for o in options {
+                    let kind = match o.kind {
+                        PermissionOptionKind::AllowOnce if !primary => {
+                            primary = true;
+                            PillKind::Primary
+                        }
+                        PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways => {
+                            PillKind::Danger
+                        }
+                        _ => PillKind::Outlined,
+                    };
+                    if paint::pill(ui, &o.name, kind, PillSize::Inline).clicked() {
+                        clicks.push(Click::Answer(i, o.option_id.0.to_string()));
+                    }
+                }
+            });
+        });
+}
+
+/// `just now`, `5 min ago`, `3 h ago`, `yesterday`, `4 days ago`.
+fn ago(created: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let d = now.saturating_sub(created);
+    match d {
+        0..60 => "just now".into(),
+        60..3_600 => format!("{} min ago", d / 60),
+        3_600..86_400 => format!("{} h ago", d / 3_600),
+        86_400..172_800 => "yesterday".into(),
+        _ => format!("{} days ago", d / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::tests::{Fake, connect, start as start_at, temp_folder};
+    use agent_client_protocol::v1::schema::{
+        Content, Diff, Plan, PlanEntryPriority, SessionUpdate, TextContent, ToolCallLocation,
+    };
+    use egui::{Context, Event, Modifiers, RawInput};
+
+    /// Polls the panel until `done`, as the app does once per frame; fails after 10 s.
+    fn pump(p: &mut AgentPanel, e: &mut Editors, done: impl Fn(&AgentPanel) -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !done(p) {
+            assert!(Instant::now() < until, "timed out");
+            p.poll(e);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn panel_with(folder: &Path, s: Session) -> AgentPanel {
+        let mut p = AgentPanel::new();
+        p.folder = Some(folder.to_path_buf());
+        p.session = Some(s);
+        p
+    }
+
+    fn turn_done(p: &AgentPanel) -> bool {
+        p.session
+            .as_ref()
+            .is_some_and(|s| !s.thread.is_turn_running())
+    }
+
+    #[test]
+    fn an_agent_write_to_an_open_file_goes_through_its_buffer() {
+        let folder = temp_folder("panel-write");
+        let file = folder.join("open.luau");
+        std::fs::write(&file, "local a = 1\n").unwrap();
+        let mut e = Editors::new();
+        e.open(&file).unwrap();
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        let mut p = panel_with(&folder, s);
+        p.session.as_mut().unwrap().prompt("edit open.luau", None);
+        pump(&mut p, &mut e, turn_done);
+        let new = "local a = 2 -- by the agent\n";
+        assert_eq!(e.text_of(&file).as_deref(), Some(new));
+        assert_eq!(std::fs::read(&file).unwrap(), new.as_bytes());
+        assert!(!e.is_dirty(&file));
+        // The agent read back the buffer it wrote.
+        let last = p
+            .session
+            .as_ref()
+            .unwrap()
+            .thread
+            .items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                Item::Agent { text } => Some(text.clone()),
+                _ => None,
+            });
+        assert_eq!(
+            last.as_deref(),
+            Some("saw \"local a = 2 -- by the agent\\n\"")
+        );
+        // One Ctrl+Z undoes the agent's whole edit.
+        let _ = e.bufs[0].text.undo();
+        assert_eq!(e.text_of(&file).as_deref(), Some("local a = 1\n"));
+    }
+
+    /// Draws the panel headlessly, with `events` as this frame's input.
+    fn frame(
+        ctx: &Context,
+        p: &mut AgentPanel,
+        e: &Editors,
+        events: Vec<Event>,
+    ) -> Vec<PanelEvent> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 800.0))),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let mut full = ctx.run_ui(input, |ui| out = p.ui(ui, e));
+        full.textures_delta.clear(); // no renderer here
+        out
+    }
+
+    #[test]
+    fn every_item_kind_and_state_draws() {
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let e = Editors::new();
+        // No folder, then an empty thread.
+        let mut p = AgentPanel::new();
+        frame(&ctx, &mut p, &e, vec![]);
+        let folder = temp_folder("panel-draw");
+        p.folder = Some(folder.clone());
+        frame(&ctx, &mut p, &e, vec![]);
+        // A streamed turn, a pending permission, a plan, an error and a stop, all opened.
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        p.session = Some(s);
+        let mut ed = Editors::new();
+        p.session.as_mut().unwrap().prompt("stream please", None);
+        pump(&mut p, &mut ed, turn_done);
+        p.session.as_mut().unwrap().prompt("write it", None);
+        pump(&mut p, &mut ed, |p| {
+            p.session
+                .as_ref()
+                .unwrap()
+                .thread
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Permission { .. }))
+        });
+        let s = p.session.as_mut().unwrap();
+        s.thread.error("Something went wrong".into());
+        s.thread.apply(SessionUpdate::Plan(Plan::new(vec![
+            PlanEntry::new("first", PlanEntryPriority::High, PlanEntryStatus::Completed),
+            PlanEntry::new(
+                "second",
+                PlanEntryPriority::Low,
+                PlanEntryStatus::InProgress,
+            ),
+            PlanEntry::new("third", PlanEntryPriority::Low, PlanEntryStatus::Pending),
+        ])));
+        let mut call = ToolCall::new("d1", "Edit a.luau with a title long enough to be cut");
+        call.status = ToolCallStatus::InProgress;
+        call.content = vec![
+            ToolCallContent::Diff(
+                Diff::new(folder.join("a.luau"), "new\n").old_text("old\n".to_string()),
+            ),
+            ToolCallContent::Content(Content::new(ContentBlock::Text(TextContent::new(
+                "line\n".repeat(20),
+            )))),
+        ];
+        call.locations = vec![ToolCallLocation::new(folder.join("a.luau")).line(3)];
+        s.thread.apply(SessionUpdate::ToolCall(call));
+        let n = s.thread.items.len();
+        p.view.open.extend(0..n);
+        for _ in 0..3 {
+            frame(&ctx, &mut p, &e, vec![]);
+        }
+        // Each state card.
+        for state in [
+            State::Starting,
+            State::NotLoggedIn,
+            State::Failed("boom".into()),
+            State::Exited("exit code: 1".into()),
+            State::Stopped,
+            State::CantContinue,
+        ] {
+            p.session.as_mut().unwrap().state = state;
+            frame(&ctx, &mut p, &e, vec![]);
+        }
+        for nr in [
+            NotReady::NotInstalled,
+            NotReady::NoClaudeCli,
+            NotReady::NoNode,
+            NotReady::Other("x".into()),
+        ] {
+            p.not_ready = Some(nr);
+            frame(&ctx, &mut p, &e, vec![]);
+        }
+    }
+
+    #[test]
+    fn enter_in_the_composer_sends_and_shift_enter_does_not() {
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let folder = temp_folder("panel-enter");
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        let mut p = panel_with(&folder, s);
+        let mut e = Editors::new();
+        pump(&mut p, &mut e, |p| {
+            p.session.as_ref().unwrap().state == State::Ready
+        });
+        p.focus_composer();
+        frame(&ctx, &mut p, &e, vec![]);
+        let key = |key, shift| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: if shift {
+                Modifiers::SHIFT
+            } else {
+                Modifiers::NONE
+            },
+        };
+        frame(
+            &ctx,
+            &mut p,
+            &e,
+            vec![Event::Text("stream".into()), key(Key::Enter, true)],
+        );
+        assert_eq!(p.composer, "stream\n", "Shift+Enter adds a line");
+        assert!(p.session.as_ref().unwrap().thread.items.is_empty());
+        frame(
+            &ctx,
+            &mut p,
+            &e,
+            vec![key(Key::Backspace, false), key(Key::Enter, false)],
+        );
+        assert!(p.composer.is_empty(), "sent: {:?}", p.composer);
+        pump(&mut p, &mut e, turn_done);
+        assert!(matches!(
+            &p.session.as_ref().unwrap().thread.items[0],
+            Item::User { text, .. } if text == "stream"
+        ));
+    }
+
+    #[test]
+    fn small_texts() {
+        assert_eq!(stop_text(Some(&StopReason::EndTurn)), None);
+        assert_eq!(stop_text(Some(&StopReason::Cancelled)), Some("Stopped"));
+        assert_eq!(stop_text(None), None);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(ago(now), "just now");
+        assert_eq!(ago(now - 300), "5 min ago");
+        assert_eq!(ago(now - 90_000), "yesterday");
+        let opts = vec![PermissionOption::new(
+            "a",
+            "Allow",
+            PermissionOptionKind::AllowAlways,
+        )];
+        assert_eq!(
+            answer_text(&opts, &Answer::Selected("a".into())),
+            "Always allowed"
+        );
+        assert_eq!(answer_text(&opts, &Answer::Cancelled), "Cancelled");
+    }
+}

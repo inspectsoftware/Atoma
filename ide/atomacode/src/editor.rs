@@ -528,6 +528,45 @@ impl Editors {
         Some(ranges.len())
     }
 
+    /// An open buffer's text, unsaved edits included: what an agent's `fs/read_text_file`
+    /// gets (ADR 0010 decision 7). `None` when `path` is not open.
+    pub fn text_of(&self, path: &Path) -> Option<String> {
+        self.find(path).map(|i| self.bufs[i].text.text())
+    }
+
+    /// An agent's `fs/write_text_file` on an open file (ADR 0010 decision 7): the new text
+    /// goes into the buffer as one undo step, then the buffer is saved with the crash-safe
+    /// save. `None` when `path` is not open; otherwise the save's status (a failed save
+    /// leaves the buffer dirty with its NOT SAVED banner).
+    pub fn agent_write(&mut self, path: &Path, text: &str) -> Option<Status> {
+        let i = self.find(path)?;
+        let b = &mut self.bufs[i];
+        let before = b.text.text();
+        if before != text {
+            b.text
+                .edit(crate::diff::change_set(&before, text), EditKind::Other, 0.0);
+            b.edited_at = Some(Instant::now());
+        }
+        b.dirty = true;
+        Some(self.save(i))
+    }
+
+    /// The active buffer's selection as (path, first line, last line), 1-based, for the
+    /// agent composer's selection chip (§4.26). `None` without a selection. The text itself
+    /// is [`Editors::selected_text`].
+    pub fn selection_lines(&self) -> Option<(&Path, usize, usize)> {
+        let b = self.bufs.get(self.active?)?;
+        let sel = b.text.selections().primary().range();
+        if sel.is_empty() {
+            return None;
+        }
+        let rope = b.text.rope();
+        let first = rope.char_to_line(sel.start) + 1;
+        // A selection ending at the start of a line does not include that line.
+        let last = rope.char_to_line(sel.end.saturating_sub(1).max(sel.start)) + 1;
+        Some((&b.path, first, last))
+    }
+
     /// Requests keyboard focus for the code view on the next frame (Esc from panels).
     pub fn focus_code(&mut self) {
         if let Some(b) = self.active.and_then(|i| self.bufs.get_mut(i)) {
@@ -1118,6 +1157,44 @@ mod tests {
         // The watcher seeing our own save changes nothing.
         assert!(e.on_disk_changed(std::slice::from_ref(&p)).is_empty());
         assert_eq!(e.bufs[0].disk, DiskState::InSync);
+    }
+
+    #[test]
+    fn agent_writes_are_one_undo_step_and_saved() {
+        let d = TempDir::new("agent");
+        let p = d.file("m.luau", b"local a = 1\r\nreturn a\r\n");
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        type_into(&mut e, "--");
+        // The agent read the unsaved text and writes its version of it.
+        let read = e.text_of(&p).unwrap();
+        assert!(read.starts_with("--"));
+        let new = "-- edited\r\nlocal a = 2\r\nreturn a\r\n";
+        let s = e.agent_write(&p, new).unwrap();
+        assert!(!s.error, "{}", s.text);
+        assert_eq!(fs::read(&p).unwrap(), new.as_bytes());
+        assert!(!e.is_dirty(&p));
+        // One Ctrl+Z gives back the text from before the agent's write.
+        let _ = e.bufs[0].text.undo();
+        assert_eq!(e.text_of(&p).unwrap(), read);
+        // A file that isn't open is left to the caller.
+        assert!(e.agent_write(&d.0.join("other.luau"), "x").is_none());
+        assert!(e.text_of(&d.0.join("other.luau")).is_none());
+    }
+
+    #[test]
+    fn selection_lines_are_one_based_and_inclusive() {
+        let d = TempDir::new("sel");
+        let p = d.file("s.luau", b"a\nbb\ncc\nd\n");
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        assert!(e.selection_lines().is_none());
+        // From line 2 to the start of line 4: lines 2-3.
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection { anchor: 2, head: 8 }));
+        assert_eq!(e.selection_lines(), Some((p.as_path(), 2, 3)));
+        assert_eq!(e.selected_text().as_deref(), Some("bb\ncc\n"));
     }
 
     #[test]

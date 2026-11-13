@@ -210,6 +210,41 @@ Record each decision as an ADR in `docs/decisions/`.
       - The new tests passed 10 runs in a row.
     - `cargo tree` shows no tokio.
     - **Not done yet:** none of this is wired to the UI (M5b), so the modules carry `expect(dead_code)` until then. The Unix-only test paths (`sleep`, `symlink`) are compiled and run only in CI.
+  - **M5b done (2026-11-13): the agent panel (design §4.26).**
+    - **`agent_ui.rs`:** the right dock (Ctrl+Alt+B, `toggle_agent_panel`).
+      - **Header:** the agent chip with its state dot, a menu to start a thread with another agent, the thread title, history (this folder's threads) and new thread.
+      - **Transcript:** user messages with the attached selection, Markdown agent messages, collapsible thoughts, tool cards (status, location link, text and unified diffs), plans, permission cards with the agent's options, error rows and stop rows.
+      - **State cards:** not installed, no Claude CLI, no Node.js, starting, not logged in (with the login command and `Copy`), failed, exited and stopped (with `Restart`), and can't continue.
+      - **Composer:** Enter sends and Shift+Enter adds a line. Esc stops a turn or returns to the editor. It has the selection chip, the mode chip (warn colour off the ask mode) and Send / Stop / Stop agent.
+    - **Wiring:**
+      - The agent's file reads get the open buffer's text. Its writes to an open file go in as one undo step and are saved (`Editors::agent_write`); other files are written with the crash-safe save.
+      - Each agent's stderr goes to its own Output channel.
+      - The session remembers the panel and its width.
+      - Quitting stops the agent and writes the thread out.
+      - A new thread starts in the ask mode on Windows, and a reloaded one gets its own mode back.
+      - A past thread whose agent has no `session/load` shows that it can't be continued.
+    - **`diff.rs`:** `unified`, the display diff with hunk headers.
+    - **A bug found by a test:** egui's `consume_key` also takes Shift+Enter, which would have sent the message. The composer now takes the key only with no modifier.
+    - **Tests:** 149 pass (8 new); 6 benchmarks stay ignored. `cargo fmt` and clippy `-D warnings` are clean, and the release build works, on Windows. The agent tests passed 10 runs in a row. The new tests are:
+      - an agent's write to an open file going through the buffer (exact bytes, saved, one undo);
+      - a headless draw of every item kind and every state card;
+      - Enter versus Shift+Enter in the composer;
+      - the display diff;
+      - the can't-continue state;
+      - selection lines;
+      - a stop recording an open permission as cancelled.
+    - **Visual check** of the release build, from screenshots taken with a temporary hook that was reverted afterwards:
+      - **A prepared thread:** the header, the user message with its selection, an open thought, Markdown with a code block, a plan, a tool card with its diff and location link, a running tool with the orb, a permission card on a past thread, an error row, `Stopped` and the composer.
+      - **The empty thread** (`New thread with Claude`).
+      - **A live run against the S1 spike's custom agent:**
+        - the agent process starts and its first message streams in;
+        - the live permission card shows `Allow` and `Reject`;
+        - the mode chip shows `Ask`, and `Stop` replaces `Send`;
+        - the thread file is written;
+        - the agent's `ping` grandchild is gone after quitting.
+      - **Two fixes came from it:** diff paths are now relative to the folder, and an open permission is recorded as cancelled when the agent stops.
+    - **Not checked by hand yet:** typing, clicking and the menus in the running app (headless tests and screenshots only), and real Claude, Codex or Gemini (M5c).
+    - Not built yet: the Changes card and `Reject file` (M5c). The rest of the gaps are in `docs/KNOWN_ISSUES.md`.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.
