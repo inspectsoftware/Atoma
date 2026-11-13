@@ -526,6 +526,7 @@ impl Server {
                     "definition": {"linkSupport": true},
                     "references": {},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                    "foldingRange": {"lineFoldingOnly": true},
                     "rename": {},
                     "codeAction": {
                         "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
@@ -1393,6 +1394,7 @@ pub(crate) mod tests {
                                     "documentSymbolProvider": true,
                                     "workspaceSymbolProvider": true,
                                     "renameProvider": true,
+                                    "foldingRangeProvider": true,
                                     "codeActionProvider": {"resolveProvider": true},
                                     "executeCommandProvider": {"commands": ["fake.cmd"]}
                                 },
@@ -1516,6 +1518,12 @@ pub(crate) mod tests {
                             json!({"jsonrpc": "2.0", "id": msg["id"], "result": a}),
                         );
                     }
+                    "textDocument/foldingRange" => out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                            {"startLine": 0, "endLine": 1}, {"startLine": 2, "endLine": 2}
+                        ]}),
+                    ),
                     "workspace/executeCommand" => out(
                         &mut write,
                         json!({"jsonrpc": "2.0", "id": msg["id"], "result": null}),
@@ -2129,6 +2137,18 @@ pub(crate) mod tests {
         // M6c: the file's symbols, the folder's, renaming a local, and an Extract action that
         // has its edit only once resolved.
         let file = json!({"textDocument": {"uri": path_to_uri(&main)}});
+        let folds = ask(
+            &mut lsp,
+            &e,
+            "textDocument/foldingRange",
+            file.clone(),
+            &mut out,
+        );
+        assert!(
+            serde_json::from_value::<Vec<lsp_types::FoldingRange>>(folds.clone())
+                .is_ok_and(|f| !f.is_empty()),
+            "{folds}"
+        );
         let syms = ask(
             &mut lsp,
             &e,

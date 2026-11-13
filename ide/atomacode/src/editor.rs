@@ -74,6 +74,10 @@ impl Status {
 pub struct Editors {
     pub bufs: Vec<Buffer>,
     pub active: Option<usize>,
+    /// Open tabs' paths, most recently used first (Ctrl+Tab).
+    mru: Vec<PathBuf>,
+    /// A Ctrl+Tab run in progress: where in `mru` it is.
+    mru_run: Option<usize>,
     /// A dirty tab the banner's `Close tab` asked to close; the next `tab_strip_ui` returns it
     /// so the app shows the unsaved-changes sheet.
     close_request: Option<usize>,
@@ -97,6 +101,8 @@ impl Editors {
         Editors {
             bufs: Vec::new(),
             active: None,
+            mru: Vec::new(),
+            mru_run: None,
             close_request: None,
             shown_active: None,
             find: FindBar::default(),
@@ -404,7 +410,49 @@ impl Editors {
         None
     }
 
-    /// Ctrl+Tab (+1) / Ctrl+Shift+Tab (-1), wrapping.
+    /// Ctrl+Tab / Ctrl+Shift+Tab: steps through the tabs most recently used first, while
+    /// Ctrl is held. [`Editors::track_mru`] makes the one it lands on the most recent once
+    /// Ctrl is released (§4.29).
+    pub fn mru_switch(&mut self, back: bool) {
+        self.track_mru(true);
+        let n = self.mru.len() as isize;
+        if n < 2 {
+            return;
+        }
+        let at = self.mru_run.map_or(0, |i| i as isize);
+        let i = (at + if back { -1 } else { 1 }).rem_euclid(n) as usize;
+        self.mru_run = Some(i);
+        let path = self.mru[i].clone();
+        self.active = self.find(&path);
+    }
+
+    /// Each frame: keeps the most-recently-used order. With no Ctrl+Tab run, the active tab
+    /// goes first; when Ctrl is let go, the run ends where it landed.
+    pub fn track_mru(&mut self, ctrl_held: bool) {
+        let open: Vec<&PathBuf> = self.bufs.iter().map(|b| &b.path).collect();
+        self.mru.retain(|p| open.contains(&p));
+        for p in open {
+            if !self.mru.contains(p) {
+                self.mru.push(p.clone());
+            }
+        }
+        if self.mru_run.is_some() && ctrl_held {
+            return;
+        }
+        self.mru_run = None;
+        if let Some(p) = self
+            .active
+            .and_then(|i| self.bufs.get(i))
+            .map(|b| b.path.clone())
+            && let Some(i) = self.mru.iter().position(|m| *m == p)
+            && i > 0
+        {
+            let p = self.mru.remove(i);
+            self.mru.insert(0, p);
+        }
+    }
+
+    /// Ctrl+PageDown (+1) / Ctrl+PageUp (-1): the next tab in the strip, wrapping.
     pub fn cycle(&mut self, dir: i32) {
         let (Some(a), n) = (self.active, self.bufs.len() as i32) else {
             return;
@@ -1257,6 +1305,36 @@ mod tests {
             .set_selections(Selections::single(Selection { anchor: 2, head: 8 }));
         assert_eq!(e.selection_lines(), Some((p.as_path(), 2, 3)));
         assert_eq!(e.selected_text().as_deref(), Some("bb\ncc\n"));
+    }
+
+    #[test]
+    fn ctrl_tab_goes_by_most_recent_use() {
+        let d = TempDir::new("mru");
+        let (a, b, c) = (
+            d.file("a.luau", b"a"),
+            d.file("b.luau", b"b"),
+            d.file("c.luau", b"c"),
+        );
+        let mut e = Editors::new();
+        for p in [&a, &b, &c] {
+            e.open(p).unwrap();
+            e.track_mru(false);
+        }
+        let active = |e: &Editors| e.bufs[e.active.unwrap()].path.clone();
+        // c is the most recent; Ctrl+Tab with Ctrl held goes to b, then a.
+        e.mru_switch(false);
+        assert_eq!(active(&e), b);
+        e.track_mru(true);
+        e.mru_switch(false);
+        assert_eq!(active(&e), a);
+        // Letting go of Ctrl makes a the most recent: one Ctrl+Tab goes back to c.
+        e.track_mru(false);
+        e.mru_switch(false);
+        assert_eq!(active(&e), c);
+        e.track_mru(false);
+        // Ctrl+Shift+Tab steps the other way: to the least recent.
+        e.mru_switch(true);
+        assert_eq!(active(&e), b);
     }
 
     #[test]

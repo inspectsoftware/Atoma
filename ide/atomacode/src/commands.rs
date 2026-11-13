@@ -57,6 +57,10 @@ pub enum Command {
     GoToWorkspaceSymbol,
     Rename,
     CodeActions,
+    FoldAll,
+    UnfoldAll,
+    RecentTab,
+    RecentTabBack,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -113,13 +117,25 @@ pub const COMMANDS: &[Entry] = &[
         command: Command::NextTab,
         id: "next_tab",
         title: "Next tab",
-        keys: &[key(CMD, Key::Tab), key(CMD, Key::PageDown)],
+        keys: &[key(CMD, Key::PageDown)],
+    },
+    Entry {
+        command: Command::RecentTab,
+        id: "recent_tab",
+        title: "Recently used tab",
+        keys: &[key(CMD, Key::Tab)],
+    },
+    Entry {
+        command: Command::RecentTabBack,
+        id: "recent_tab_back",
+        title: "Recently used tab, back",
+        keys: &[key(CMD_SHIFT, Key::Tab)],
     },
     Entry {
         command: Command::PrevTab,
         id: "prev_tab",
         title: "Previous tab",
-        keys: &[key(CMD_SHIFT, Key::Tab), key(CMD, Key::PageUp)],
+        keys: &[key(CMD, Key::PageUp)],
     },
     Entry {
         command: Command::Find,
@@ -312,6 +328,18 @@ pub const COMMANDS: &[Entry] = &[
         id: "code_actions",
         title: "Show code actions",
         keys: &[key(CMD, Key::Period)],
+    },
+    Entry {
+        command: Command::FoldAll,
+        id: "fold_all",
+        title: "Fold all",
+        keys: &[],
+    },
+    Entry {
+        command: Command::UnfoldAll,
+        id: "unfold_all",
+        title: "Unfold all",
+        keys: &[],
     },
 ];
 
@@ -1218,7 +1246,7 @@ when = \"editor\"
                 When::Always,
                 vec![press(Key::Tab, shift_ctrl)]
             ),
-            Ok(Some(Command::PrevTab)),
+            Ok(Some(Command::RecentTabBack)),
             "Ctrl+Shift+Tab is not taken for Ctrl+Tab"
         );
         assert_eq!(

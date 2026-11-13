@@ -237,6 +237,16 @@ fn code_view_report(lines: usize) -> Report {
 /// As [`code_view_report`], typing at `carets` carets spread evenly through the file
 /// (roadmap M7: 100 carets).
 fn code_view_carets_report(lines: usize, carets: usize) -> Report {
+    code_view_full_report(lines, carets, false)
+}
+
+/// As [`code_view_report`], with every top-level indentation range folded (roadmap M7: many
+/// folds). It prints how many lines that hides.
+fn code_view_folded_report(lines: usize) -> Report {
+    code_view_full_report(lines, 1, true)
+}
+
+fn code_view_full_report(lines: usize, carets: usize, folded: bool) -> Report {
     let ctx = Context::default();
     theme::install(&ctx);
     let text = luau_file(lines);
@@ -249,6 +259,15 @@ fn code_view_carets_report(lines: usize, carets: usize) -> Report {
         .collect();
     doc.set_selections(Selections::new(sels, carets / 2));
     let mut view = CodeView::new(Id::unique("code"));
+    if folded {
+        view.fold_all(&mut doc);
+        let shown = view.folds.rows(doc.rope().len_lines());
+        println!(
+            "  {lines} lines: {} folds, {shown} rows ({} lines hidden)",
+            view.folds.count(),
+            doc.rope().len_lines() - shown
+        );
+    }
     view.request_focus();
     let mut t = 0.0;
     for _ in 0..5 {
@@ -422,6 +441,55 @@ mod tests {
     fn bench_code_view() {
         let reports: Vec<Report> = SIZES.iter().map(|&n| code_view_report(n)).collect();
         print("Code view (ADR 0006)", &reports);
+    }
+
+    /// Roadmap M7 gate: the first jump deep into a fresh 100k-line file, every frame until
+    /// the viewport is lexed, max under 16 ms.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_first_deep_jump() {
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let mut doc = Document::new(&luau_file(100_000));
+        let mut view = CodeView::new(Id::unique("code"));
+        view.request_focus();
+        let mut t = 0.0;
+        for _ in 0..3 {
+            frame(&ctx, &mut t, vec![], &mut |ui| {
+                view.show(ui, &mut doc);
+            });
+        }
+        view.jump(&mut doc, 60_000, 1);
+        let mut ms = Vec::new();
+        // Until the highlighting has caught up, then two more.
+        let mut settled = 0;
+        while settled < 2 && ms.len() < 500 {
+            let f = frame(&ctx, &mut t, vec![], &mut |ui| {
+                view.show(ui, &mut doc);
+            });
+            ms.push(f);
+            if !ctx.has_requested_repaint() {
+                settled += 1;
+            }
+        }
+        let s = Stats::of(ms.clone());
+        println!(
+            "\nFirst jump to line 60,000 of 100k: {} frames, CPU ms median {:.2} max {:.2}",
+            ms.len(),
+            s.median,
+            s.max
+        );
+        assert!(s.max < 16.0, "{s}");
+    }
+
+    /// Roadmap M7: typing with the whole file folded.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_code_view_folded() {
+        let reports: Vec<Report> = SIZES.iter().map(|&n| code_view_folded_report(n)).collect();
+        print("Code view, all folded", &reports);
+        let big = reports.last().unwrap();
+        assert!(big.keystroke.median < 8.0, "{}", big.keystroke);
     }
 
     /// Roadmap M7: 100 carets typing at once.

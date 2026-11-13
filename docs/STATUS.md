@@ -424,6 +424,39 @@ Record each decision as an ADR in `docs/decisions/`.
 
       The max is the first keystroke after the warm-up. The first deep lex is in KNOWN_ISSUES, due in M7c.
     - **Not checked yet:** the Japanese IME by hand; Shift+Alt drag and the auto-scroll in the running app.
+  - **M7c done (2026-11-13): folding, the lexing budget, and the rest of M7.**
+    - **ADR 0006 amended** (folding, approved by the owner): one row per visible line, through a row map. Design spec §4.12 rule 4 and §4.29 updated.
+    - **`folds.rs`:**
+      - closed folds as hidden char ranges, mapped through the edit journal, opening when an edit touches them;
+      - top-level line intervals with prefix sums, so rows and lines convert both ways in O(log f);
+      - indentation ranges.
+    - **`code_view.rs`:**
+      - painting, the gutter, hit-testing, Up/Down/PageUp/PageDown, jumps and following the caret go through rows;
+      - a chevron column and the `⋯` marker; Ctrl+Shift+[ and ];
+      - carets a fold hides go to its header, and a caret landing in a fold opens it.
+    - **`intel.rs` and `lsp.rs`:** the client advertises `foldingRange` and asks for it once the text rests. luau-lsp 1.70.1 answers [measured; asserted in the real-server test].
+    - **Palette:** `Fold all`, `Unfold all`.
+    - **Lexing budget:** 4 ms per frame, with lines not reached yet drawn plain, checked on entry to `lex_to` too. The first deep jump went from about 40 ms in one frame to 18 frames of at most 6.6 ms.
+    - **`luau.rs`:** a `"` or `'` string ending its line with `\` or `\z` goes on to the next line.
+    - **Ctrl+Tab** by most recent use while Ctrl is held (`recent_tab`, `recent_tab_back`). Ctrl+PageDown and Ctrl+PageUp keep `next_tab` and `prev_tab` in strip order.
+    - **Status bar:** encoding, line ending and indentation.
+    - **Tests:** 191 pass (5 new); 15 ignored. `cargo fmt` and clippy `-D warnings` are clean. 5 runs in a row passed.
+      - Folds: indentation ranges, the row/line round trip, mapping through edits.
+      - Folding through the code view: keys, Down, typing on a header, Fold all, a jump opening a fold.
+      - String continuation, MRU switching, and folding ranges from the fake server.
+    - **Benchmarks** (release, this machine), CPU ms per frame at 100k lines:
+
+      | Case | keystroke median | p95 | max |
+      |---|---|---|---|
+      | 1 caret | 0.23 | 5.71 | 7.95 |
+      | 100 carets | 4.99 | 8.54 | 9.23 |
+      | all folded (7,693 folds) | 4.54 | 6.78 | 8.80 |
+      | with a server (fake) | 0.26 | 4.76 | 7.49 |
+      | first jump to line 60,000 | 4.37 (18 frames) | | 6.60 |
+
+      Gates: medians under 8 ms and the first jump's max under 16 ms are all met. The 100-caret and folded keystroke frames also carry the lexing that catches up after the 5-frame warm-up, up to 4 ms each.
+    - **Visual check** of the release build from a screenshot with a temporary hook (reverted): `Fold all` on a Luau file, with chevrons and `⋯` markers on three headers and the line numbers skipping the hidden lines; the status bar reading `UTF-8 · LF · Tabs · Ln 1, Col 1`.
+    - **M7's exit gate:** met except the manual check with the Japanese IME, which needs the owner.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

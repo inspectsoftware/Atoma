@@ -14,7 +14,7 @@ use egui::{
 };
 use lsp_types::{
     CodeActionOrCommand, CodeActionResponse, DocumentChangeOperation, DocumentChanges,
-    WorkspaceEdit,
+    FoldingRange, WorkspaceEdit,
 };
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, DocumentSymbol,
@@ -449,6 +449,9 @@ pub struct Intel {
     rest: (f64, bool),
     /// Events from key handling, given out by the next [`Intel::frame`].
     pending: Vec<IntelEvent>,
+    /// Folding ranges (§4.29): the question out, and the file and revision last asked about.
+    fold_asked: Option<(ReqId, PathBuf)>,
+    fold_for: Option<(PathBuf, u64)>,
 }
 
 /// The colour of a symbol kind's glyph, as for completion kinds (§4.28).
@@ -1075,6 +1078,39 @@ impl Intel {
                 self.bulb_asked = lsp
                     .request(b, "textDocument/codeAction", params)
                     .map(|id| (id, path.clone(), line));
+            }
+        }
+        // Folding ranges, once the text has rested 300 ms since it last changed.
+        if now - self.rest.0 >= 0.3
+            && self.fold_asked.is_none()
+            && self.fold_for.as_ref() != Some(&(path.clone(), rev))
+            && lsp
+                .capabilities(&path)
+                .and_then(|c| c.folding_range_provider.as_ref())
+                .is_some()
+        {
+            self.fold_for = Some((path.clone(), rev));
+            let params = json!({"textDocument": {"uri": path_to_uri(&path)}});
+            self.fold_asked = lsp
+                .request(b, "textDocument/foldingRange", params)
+                .map(|id| (id, path.clone()));
+        }
+        if let Some((id, p)) = self.fold_asked.clone()
+            && let Some(answer) = lsp.answer(&id)
+        {
+            self.fold_asked = None;
+            let ranges: Option<Vec<(usize, usize)>> = answer
+                .ok()
+                .and_then(|v| serde_json::from_value::<Option<Vec<FoldingRange>>>(v).ok())
+                .flatten()
+                .map(|rs| {
+                    rs.into_iter()
+                        .map(|r| (r.start_line as usize, r.end_line as usize))
+                        .filter(|(a, b)| b > a)
+                        .collect()
+                });
+            if let Some(b) = editors.bufs.iter_mut().find(|b| b.path == p) {
+                b.view.fold_ranges = ranges;
             }
         }
         self.answers(lsp, editors, &mut out);
@@ -2317,6 +2353,12 @@ mod tests {
         });
         // The caret's line: the resolved edit inserted one above it.
         assert_eq!(intel.bulb, Some((path.clone(), 1)));
+        // Folding ranges reach the view, one-line ranges left out.
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            e.bufs[0].view.fold_ranges.is_some()
+        });
+        assert_eq!(e.bufs[0].view.fold_ranges, Some(vec![(0, 1)]));
     }
 
     #[test]

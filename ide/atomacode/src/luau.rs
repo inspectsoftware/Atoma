@@ -89,6 +89,42 @@ pub struct LexState {
     interp: Vec<u32>,
     alias: Alias,
     after_function: bool,
+    /// Inside a `"` or `'` string that a `\` (or `\z`) carried past the line break.
+    quote: Option<u8>,
+}
+
+/// Scans a short string's body from `from` for its closing `quote`, skipping escapes.
+/// Returns the index after the quote and `true`, or the line's end and `false`.
+fn short_string(b: &[u8], from: usize, quote: u8) -> (usize, bool) {
+    let mut i = from;
+    while i < b.len() && b[i] != quote {
+        i += if b[i] == b'\\' { 2 } else { 1 };
+    }
+    if i < b.len() {
+        (i + 1, true)
+    } else {
+        (b.len(), false)
+    }
+}
+
+/// Whether an unclosed string body goes on to the next line: it ends with an escaping `\`,
+/// or with `\z` and spaces (Luau skips the line break then).
+fn continues(body: &[u8]) -> bool {
+    let odd_before = |end: usize| {
+        body[..end]
+            .iter()
+            .rev()
+            .take_while(|&&c| c == b'\\')
+            .count()
+            % 2
+            == 1
+    };
+    let n = body.len();
+    if n > 0 && odd_before(n) {
+        return true;
+    }
+    let t = body.trim_ascii_end();
+    t.len() >= 2 && t.ends_with(b"z") && odd_before(t.len() - 1)
 }
 
 /// Appends a token, merging it into the previous one when the kind is the same.
@@ -160,11 +196,23 @@ fn backtick_text(
 /// byte ranges covering the whole line, in order and never splitting a UTF-8 character, to
 /// `out`, and leaves in `state` what the next line starts from. Never panics.
 ///
-/// Strings and backtick strings end at the end of their line. shortcut: a `\` before the
-/// line break does not continue a string onto the next line; handle it if real code needs it.
+/// Strings and backtick strings end at the end of their line, unless a `"` or `'` string
+/// ends it with an escaping `\` or `\z`: then it goes on.
 pub fn lex_line(src: &str, state: &mut LexState, out: &mut Vec<(Range<usize>, Tok)>) {
     let b = src.as_bytes();
     let mut i = 0;
+    if let Some(q) = state.quote {
+        let (end, closed) = short_string(b, 0, q);
+        push(out, 0..end, Tok::Str);
+        if !closed {
+            if !continues(b) {
+                state.quote = None;
+            }
+            return;
+        }
+        state.quote = None;
+        i = end;
+    }
     if let Some((comment, level)) = state.long {
         let kind = if comment { Tok::Comment } else { Tok::Str };
         match long_close(src, 0, level) {
@@ -205,14 +253,11 @@ pub fn lex_line(src: &str, state: &mut LexState, out: &mut Vec<(Range<usize>, To
 
         let mut was_function_kw = false;
         if c == b'"' || c == b'\'' {
-            i += 1;
-            while i < b.len() && b[i] != c {
-                i += if b[i] == b'\\' { 2 } else { 1 };
+            let (end, closed) = short_string(b, i + 1, c);
+            if !closed && continues(&b[i + 1..]) {
+                state.quote = Some(c);
             }
-            i = i.min(b.len());
-            if b.get(i) == Some(&c) {
-                i += 1;
-            }
+            i = end;
             push(out, start..i, Tok::Str);
             state.alias = Alias::None;
         } else if c == b'`' {
@@ -555,6 +600,21 @@ mod tests {
         // An unterminated string stops at the end of its line.
         assert_eq!(kind("\"abc\nlocal", "local"), Tok::Keyword);
         assert_eq!(kind("'it\\'s' x", "'it\\'s'"), Tok::Str);
+        // A `\` or `\z` at the line's end carries the string on; without one it ends there.
+        let cont = "s = \"a\\\nb\" x";
+        assert_eq!(kind(cont, "b\""), Tok::Str);
+        assert_ne!(kind(cont, "x"), Tok::Str);
+        let z = "s = 'a\\z  \n   b' y";
+        assert_eq!(kind(z, "   b'"), Tok::Str);
+        assert_ne!(kind(z, "y"), Tok::Str);
+        let plain = "s = \"a\nb\" x";
+        assert_ne!(kind(plain, "b"), Tok::Str, "no `\\`: the string ended");
+        let even = "s = \"a\\\\\nb\" x";
+        assert_ne!(
+            kind(even, "b"),
+            Tok::Str,
+            "an escaped `\\` doesn't carry on"
+        );
     }
 
     #[test]

@@ -20,6 +20,7 @@ mod editing;
 mod editor;
 mod files;
 mod find;
+mod folds;
 mod format;
 mod index;
 mod intel;

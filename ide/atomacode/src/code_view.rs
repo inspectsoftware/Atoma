@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use egui::output::IMEOutput;
 use egui::text::{CCursor, LayoutJob};
@@ -29,6 +30,10 @@ const LINE_H: f32 = theme::CODE_LINE;
 const MARGIN: f32 = 8.0;
 /// The jump-marker lane at the gutter's left edge.
 const LANE: f32 = 4.0;
+/// The fold chevrons' column, between the line numbers and the text (§4.29).
+const CHEVRON_W: f32 = 12.0;
+/// Lexing time per frame; lines past it are drawn plain until later frames lex them.
+const LEX_BUDGET: Duration = Duration::from_millis(4);
 
 /// One lexed line: where each token ends (starts follow from the previous end) and the
 /// lexer state the next line starts from, with what it was lexed from, so an unchanged line
@@ -82,6 +87,17 @@ pub struct CodeView {
     pub comment: &'static str,
     /// A Shift+Alt drag's start: (line, x from the text origin).
     column_from: Option<(usize, f32)>,
+    /// The folded ranges and the row map (§4.29).
+    pub folds: crate::folds::Folds,
+    /// The language server's folding ranges as (header, last line); `None` folds by
+    /// indentation.
+    pub fold_ranges: Option<Vec<(usize, usize)>>,
+    /// The `⋯` markers drawn last frame and their header lines: a click opens the fold.
+    markers: Vec<(Rect, usize)>,
+    /// The gutter's width last frame, for clicks on its chevrons.
+    gutter_w: f32,
+    /// When this frame's lexing stops (`lex_to`).
+    lex_deadline: Option<Instant>,
     /// The IME's uncommitted text, drawn at the caret.
     preedit: Option<String>,
     /// An edit happened: the width shrinks to the widest visible line after the next paint.
@@ -96,6 +112,25 @@ pub struct Decorations {
     pub squiggles: Vec<(Range<usize>, egui::Color32)>,
     /// The 0-based line whose gutter shows the code-action light bulb (§4.28).
     pub bulb: Option<usize>,
+}
+
+/// A fold chevron centred at `c`: pointing right when folded, down when open (§4.29).
+fn chevron(painter: &egui::Painter, c: Pos2, folded: bool) {
+    let stroke = egui::Stroke::new(1.2, theme::TEXT_GUTTER);
+    let pts = if folded {
+        vec![
+            c + vec2(-1.5, -3.5),
+            c + vec2(2.0, 0.0),
+            c + vec2(-1.5, 3.5),
+        ]
+    } else {
+        vec![
+            c + vec2(-3.5, -1.5),
+            c + vec2(0.0, 2.0),
+            c + vec2(3.5, -1.5),
+        ]
+    };
+    painter.add(egui::Shape::line(pts, stroke));
 }
 
 /// A wavy underline from `x0` to `x1` at `y`: 2px amplitude, 4px period.
@@ -142,6 +177,11 @@ impl CodeView {
             top: 0.0,
             comment: "--",
             column_from: None,
+            folds: Default::default(),
+            fold_ranges: None,
+            markers: Vec::new(),
+            gutter_w: 0.0,
+            lex_deadline: None,
             preedit: None,
             shrink: false,
         }
@@ -157,6 +197,82 @@ impl CodeView {
         if !(ranges.is_empty() && self.highlights.is_empty()) {
             self.highlights = ranges;
         }
+    }
+
+    /// Whether line `l` starts a fold range: the server's, else the next non-blank line is
+    /// indented deeper.
+    fn starts_fold(&self, rope: &Rope, l: usize) -> bool {
+        match &self.fold_ranges {
+            Some(rs) => rs.iter().any(|&(a, b)| a == l && b > a),
+            None => crate::folds::starts_indent_fold(rope, l),
+        }
+    }
+
+    /// Folds the range that starts at line `l`, or opens it when it is folded.
+    fn toggle_fold(&mut self, doc: &mut Document, l: usize) {
+        if self.folds.is_folded_header(l) {
+            self.folds.unfold(doc, l);
+            return;
+        }
+        let last = match &self.fold_ranges {
+            Some(rs) => rs.iter().find(|&&(a, _)| a == l).map(|&(_, b)| b),
+            None => crate::folds::indent_range(doc.rope(), l),
+        };
+        if let Some(last) = last {
+            self.folds.fold(doc, l, last);
+            self.hide_carets(doc);
+        }
+    }
+
+    /// Carets a fold just hid go to the end of its header line.
+    fn hide_carets(&mut self, doc: &mut Document) {
+        let rope = doc.rope();
+        let mut sels: Vec<Selection> = doc.selections().iter().copied().collect();
+        let mut moved = false;
+        for s in &mut sels {
+            let mut l = rope.char_to_line(s.head);
+            if self.folds.is_hidden(l) {
+                while l > 0 && self.folds.is_hidden(l) {
+                    l -= 1;
+                }
+                *s = Selection::caret(line_range(rope, l).end);
+                moved = true;
+            }
+        }
+        if moved {
+            let primary = doc.selections().primary_index();
+            doc.set_selections(Selections::new(sels, primary));
+        }
+    }
+
+    /// Ctrl+Shift+[: folds the innermost range around the primary caret's line.
+    pub fn fold_at_caret(&mut self, doc: &mut Document) {
+        self.folds.sync(doc);
+        let rope = doc.rope();
+        let l = rope.char_to_line(doc.selections().primary().head);
+        if let Some((h, last)) = crate::folds::innermost(rope, l, self.fold_ranges.as_deref()) {
+            self.folds.fold(doc, h, last);
+            self.hide_carets(doc);
+        }
+    }
+
+    /// Ctrl+Shift+]: opens the fold at the primary caret's line.
+    pub fn unfold_at_caret(&mut self, doc: &mut Document) {
+        self.folds.sync(doc);
+        let l = doc.rope().char_to_line(doc.selections().primary().head);
+        self.folds.unfold(doc, l);
+    }
+
+    /// `Fold all`: every top-level range.
+    pub fn fold_all(&mut self, doc: &mut Document) {
+        let ranges = crate::folds::top_level(doc.rope(), self.fold_ranges.as_deref());
+        self.folds.fold_many(doc, &ranges);
+        self.hide_carets(doc);
+    }
+
+    /// `Unfold all`.
+    pub fn unfold_all(&mut self, doc: &Document) {
+        self.folds.clear(doc.rope());
     }
 
     /// Scrolls the primary caret into view on the next frame.
@@ -178,11 +294,14 @@ impl CodeView {
         let lr = line_range(rope, l);
         let at = (lr.start + col.saturating_sub(1)).min(lr.end);
         doc.set_selections(Selections::single(Selection::caret(at)));
+        self.folds.sync(doc);
+        self.folds.reveal(doc.rope(), at);
         self.jump = Some((l, doc.revision()));
         self.want_focus = true;
         self.preferred_x = None;
+        let row = self.folds.row_of(l);
         self.scroll.1 =
-            Some((l as f32 * LINE_H + MARGIN - (self.view_size.y - LINE_H) / 2.0).max(0.0));
+            Some((row as f32 * LINE_H + MARGIN - (self.view_size.y - LINE_H) / 2.0).max(0.0));
         l + 1
     }
 
@@ -203,7 +322,7 @@ impl CodeView {
         let font = theme::mono(theme::CODE_SIZE);
         let advance = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let digits = (doc.rope().len_lines().ilog10() + 1).max(3) as f32;
-        let gutter_w = LANE + 8.0 + digits * advance + 8.0;
+        let gutter_w = LANE + 8.0 + digits * advance + 8.0 + CHEVRON_W;
         let mut area = ScrollArea::both().id_salt(self.id).auto_shrink([false; 2]);
         if let Some(x) = self.scroll.0.take() {
             area = area.horizontal_scroll_offset(x);
@@ -211,6 +330,8 @@ impl CodeView {
         if let Some(y) = self.scroll.1.take() {
             area = area.vertical_scroll_offset(y);
         }
+        self.gutter_w = gutter_w;
+        self.lex_deadline = Some(Instant::now() + LEX_BUDGET);
         area.show_viewport(ui, |ui, viewport| {
             self.top = viewport.min.y;
             let m = Metrics {
@@ -231,6 +352,7 @@ impl CodeView {
             self.valid = self.valid.min(rope.char_to_line(c.min(rope.len_chars())));
             self.shrink = true;
         }
+        self.folds.sync(doc);
         if self.jump.is_some_and(|(_, rev)| rev != doc.revision()) {
             self.jump = None;
         }
@@ -239,13 +361,26 @@ impl CodeView {
     /// Lexes lines up to and including `line`, from the last valid one. A stale entry whose
     /// text and start state are unchanged is kept as it is: typing at many carets far apart
     /// re-lexes only their lines (roadmap M7).
-    fn lex_to(&mut self, rope: &Rope, line: usize) {
+    ///
+    /// Lexing stops at this frame's deadline (§4.29, roadmap M7: a first jump deep into a
+    /// big file stays under 16 ms). Returns whether `line` is lexed; if not, it is drawn
+    /// plain and the next frames go on.
+    fn lex_to(&mut self, rope: &Rope, line: usize) -> bool {
         if self.valid > line {
-            return;
+            return true;
         }
         // Walked in order: each line costs only its hash when it can be kept.
         let mut walk = rope.lines_at(self.valid);
+        let mut n = 0u32;
         while self.valid <= line {
+            // On entry too: once the deadline passed, the other visible lines this frame
+            // must not each lex another batch.
+            if (n == 0 || n.is_multiple_of(256))
+                && self.lex_deadline.is_some_and(|d| Instant::now() > d)
+            {
+                return false;
+            }
+            n += 1;
             let l = self.valid;
             let start = match l {
                 0 => LexState::default(),
@@ -285,19 +420,26 @@ impl CodeView {
             }
             self.valid += 1;
         }
+        true
     }
 
     /// The laid-out galley of one line (without its line break).
     fn galley(&mut self, ui: &Ui, rope: &Rope, l: usize, font: &FontId) -> Arc<Galley> {
-        self.lex_to(rope, l);
+        let lexed = self.lex_to(rope, l);
         let text = line_text(rope, l);
         let mut job = LayoutJob::default();
         job.wrap.max_width = f32::INFINITY;
-        let mut start = 0;
-        for &(end, t) in &self.lines[l].spans {
-            let end = end as usize;
-            job.append(&text[start..end], 0.0, luau::text_format(t, font));
-            start = end;
+        if lexed {
+            let mut start = 0;
+            for &(end, t) in &self.lines[l].spans {
+                let end = end as usize;
+                job.append(&text[start..end], 0.0, luau::text_format(t, font));
+                start = end;
+            }
+        } else {
+            // Not lexed yet this frame: plain until the next frames get there.
+            job.append(&text, 0.0, luau::text_format(Tok::Plain, font));
+            ui.ctx().request_repaint();
         }
         if text.is_empty() {
             job.append("", 0.0, luau::text_format(Tok::Plain, font));
@@ -323,9 +465,15 @@ impl CodeView {
 
     /// The char index under a screen position, given the screen position of the text origin.
     fn char_at(&mut self, ui: &Ui, rope: &Rope, p: Pos2, origin: Pos2, font: &FontId) -> usize {
-        let last = rope.len_lines() - 1;
-        let l = (((p.y - origin.y) / LINE_H).floor().max(0.0) as usize).min(last);
+        let l = self.line_at_y(rope, p.y - origin.y);
         self.char_at_x(ui, rope, l, p.x - origin.x, font)
+    }
+
+    /// The line on the row at `y` from the text origin.
+    fn line_at_y(&self, rope: &Rope, y: f32) -> usize {
+        let last = self.folds.rows(rope.len_lines()) - 1;
+        let row = ((y / LINE_H).floor().max(0.0) as usize).min(last);
+        self.folds.line_of(row)
     }
 
     fn contents(
@@ -336,10 +484,10 @@ impl CodeView {
         m: &Metrics,
     ) -> Response {
         self.view_size = viewport.size();
-        let n_lines = doc.rope().len_lines();
+        let n_rows = self.folds.rows(doc.rope().len_lines());
         let size = vec2(
             (m.text_x + self.max_width + m.advance + MARGIN).max(viewport.width()),
-            (n_lines as f32 * LINE_H + 2.0 * MARGIN).max(viewport.height()),
+            (n_rows as f32 * LINE_H + 2.0 * MARGIN).max(viewport.height()),
         );
         let (_, rect) = ui.allocate_space(size);
         let response = ui.interact(rect, self.id, Sense::click_and_drag());
@@ -377,6 +525,15 @@ impl CodeView {
             follow |= self.keyboard(ui, doc, filter, &m.font);
         }
         self.sync(doc);
+        // A caret that lands on a folded line (find, a jump, an agent) opens that fold.
+        if !self.folds.is_empty() {
+            let heads: Vec<usize> = doc.selections().iter().map(|s| s.head).collect();
+            for h in heads {
+                if self.folds.is_hidden(doc.rope().char_to_line(h)) {
+                    self.folds.reveal(doc.rope(), h);
+                }
+            }
+        }
         if follow {
             self.follow_caret(ui, doc, viewport, m);
         }
@@ -416,17 +573,28 @@ impl CodeView {
             self.preferred_x = None;
             return true;
         }
-        let line_of = |p: Pos2| {
-            let last = doc.rope().len_lines() - 1;
-            (((p.y - origin.y) / LINE_H).floor().max(0.0) as usize).min(last)
-        };
+        // A click on a `⋯` marker, or on a chevron in the gutter, opens or closes a fold.
+        if pressed {
+            let marker = self
+                .markers
+                .iter()
+                .find(|(r, _)| r.contains(p))
+                .map(|&(_, l)| l);
+            let gutter_right = ui.clip_rect().left() + self.gutter_w;
+            let in_chevrons = p.x < gutter_right && p.x >= gutter_right - CHEVRON_W;
+            let line = self.line_at_y(doc.rope(), p.y - origin.y);
+            if let Some(l) = marker.or(in_chevrons.then_some(line)) {
+                self.toggle_fold(doc, l);
+                return false;
+            }
+        }
         if pressed && alt && shift {
-            self.column_from = Some((line_of(p), p.x - origin.x));
+            self.column_from = Some((self.line_at_y(doc.rope(), p.y - origin.y), p.x - origin.x));
         }
         if let Some((l0, x0)) = self.column_from
             && r.is_pointer_button_down_on()
         {
-            let (l1, x1) = (line_of(p), p.x - origin.x);
+            let (l1, x1) = (self.line_at_y(doc.rope(), p.y - origin.y), p.x - origin.x);
             let lines: Vec<usize> = if l0 <= l1 {
                 (l0..=l1).collect()
             } else {
@@ -596,6 +764,13 @@ impl CodeView {
             Key::Slash if m.command => editing::toggle_comment(doc, self.comment, now),
             Key::K if m.command && m.shift => editing::delete_lines(doc, now),
             Key::L if m.command && !m.shift => editing::select_lines(doc),
+            // Folding (§4.29).
+            Key::OpenBracket | Key::OpenCurlyBracket if m.command && m.shift => {
+                self.fold_at_caret(doc);
+            }
+            Key::CloseBracket | Key::CloseCurlyBracket if m.command && m.shift => {
+                self.unfold_at_caret(doc);
+            }
             // Multi-cursor (§4.29).
             Key::L if m.command && m.shift => editing::select_all_occurrences(doc),
             Key::D if m.command && !m.shift => {
@@ -692,7 +867,8 @@ impl CodeView {
         let primary = doc.selections().primary_index();
         let sels: Vec<Selection> = doc.selections().iter().copied().collect();
         let rope = doc.rope().clone();
-        let last = rope.len_lines() as isize - 1;
+        // Rows, not lines: folded lines are stepped over (§4.29).
+        let last = self.folds.rows(rope.len_lines()) as isize - 1;
         let mut out = Vec::with_capacity(sels.len());
         for (i, s) in sels.iter().enumerate() {
             let l = rope.char_to_line(s.head);
@@ -704,13 +880,14 @@ impl CodeView {
             if i == primary {
                 self.preferred_x = Some(x);
             }
-            let target = l as isize + lines;
+            let target = self.folds.row_of(l) as isize + lines;
             let head = if target < 0 {
                 0
             } else if target > last {
                 rope.len_chars()
             } else {
-                self.char_at_x(ui, &rope, target as usize, x, font)
+                let line = self.folds.line_of(target as usize);
+                self.char_at_x(ui, &rope, line, x, font)
             };
             out.push(if extend {
                 Selection {
@@ -731,7 +908,7 @@ impl CodeView {
         let l = rope.char_to_line(head);
         let col = head.min(line_range(rope, l).end) - rope.line_to_char(l);
         let x = m.text_x + self.x_of(ui, rope, l, col, &m.font);
-        let y = MARGIN + l as f32 * LINE_H;
+        let y = MARGIN + self.folds.row_of(l) as f32 * LINE_H;
         if y < viewport.min.y {
             self.scroll.1 = Some((y - MARGIN).max(0.0));
         } else if y + LINE_H > viewport.max.y {
@@ -759,9 +936,11 @@ impl CodeView {
         let painter = ui.painter().clone();
         let clip = ui.clip_rect();
         let rope = doc.rope();
-        let n_lines = rope.len_lines();
+        // Rows on screen, each showing one unfolded line (§4.29).
+        let n_rows = self.folds.rows(rope.len_lines());
         let first = ((viewport.min.y - MARGIN) / LINE_H).floor().max(0.0) as usize;
-        let end = (((viewport.max.y - MARGIN) / LINE_H).ceil().max(0.0) as usize).min(n_lines);
+        let end = (((viewport.max.y - MARGIN) / LINE_H).ceil().max(0.0) as usize).min(n_rows);
+        self.markers.clear();
         let primary = doc.selections().primary();
         let primary_line = rope.char_to_line(primary.head);
         let jump_line = self.jump.map(|(l, _)| l);
@@ -773,8 +952,9 @@ impl CodeView {
         let mut caret_rect = None;
         let mut widest: f32 = 0.0;
 
-        for l in first..end {
-            let y = rect.min.y + MARGIN + l as f32 * LINE_H;
+        for row in first..end {
+            let l = self.folds.line_of(row);
+            let y = rect.min.y + MARGIN + row as f32 * LINE_H;
             if jump_line == Some(l) {
                 painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_JUMP);
             } else if focused && l == primary_line {
@@ -828,6 +1008,22 @@ impl CodeView {
                 }
             }
             painter.galley(pos2(tx, y), g.clone(), theme::SYN_DEFAULT);
+            // A folded header: the `⋯` marker after its text; a click opens it (§4.29).
+            if self.folds.is_folded_header(l) {
+                let r = Rect::from_min_size(
+                    pos2(tx + g.size().x + 6.0, y + 3.0),
+                    vec2(22.0, LINE_H - 6.0),
+                );
+                painter.rect_filled(r, 4.0, theme::BG_RAISED);
+                painter.text(
+                    r.center(),
+                    Align2::CENTER_CENTER,
+                    "⋯",
+                    m.font.clone(),
+                    theme::TEXT_MUTED,
+                );
+                self.markers.push((r, l));
+            }
             // Squiggles on this line, after the text (§4.28).
             // Ranges can overlap, so only their sorted starts bound the scan.
             let on_line = self
@@ -887,8 +1083,12 @@ impl CodeView {
         // The gutter, pinned to the viewport's left edge; text scrolled sideways slides under it.
         let gutter = Rect::from_x_y_ranges(clip.left()..=clip.left() + m.gutter_w, clip.y_range());
         painter.rect_filled(gutter, 0.0, theme::BG_CODE);
-        for l in first..end {
-            let y = rect.min.y + MARGIN + l as f32 * LINE_H;
+        let over_gutter = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| gutter.contains(p));
+        for row in first..end {
+            let l = self.folds.line_of(row);
+            let y = rect.min.y + MARGIN + row as f32 * LINE_H;
             let colour = if jump_line == Some(l) {
                 painter.rect_filled(
                     band(y, gutter.x_range().min..gutter.x_range().max),
@@ -914,12 +1114,22 @@ impl CodeView {
                 theme::TEXT_GUTTER
             };
             painter.text(
-                pos2(gutter.right() - 8.0, y + LINE_H / 2.0),
+                pos2(gutter.right() - CHEVRON_W - 8.0, y + LINE_H / 2.0),
                 Align2::RIGHT_CENTER,
                 (l + 1).to_string(),
                 m.font.clone(),
                 colour,
             );
+            // Fold chevrons: always on a folded header, on the others while the mouse is over
+            // the gutter.
+            let folded = self.folds.is_folded_header(l);
+            if folded || (over_gutter && self.starts_fold(rope, l)) {
+                chevron(
+                    &painter,
+                    pos2(gutter.right() - CHEVRON_W / 2.0, y + LINE_H / 2.0),
+                    folded,
+                );
+            }
             if self.decorations.bulb == Some(l) {
                 // A 6px warn dot in the lane left of the numbers.
                 painter.circle_filled(
@@ -1435,6 +1645,40 @@ mod tests {
     }
 
     #[test]
+    fn folding_hides_lines_and_follows_edits() {
+        let src = "if a then\n\tone()\n\ttwo()\nend\nlast()";
+        let mut h = Harness::new(src);
+        h.set_caret(12); // inside `one()`
+        let fold = Modifiers::COMMAND | Modifiers::SHIFT;
+        h.key(Key::OpenBracket, fold);
+        h.frame(vec![]);
+        assert!(h.view.folds.is_folded_header(0));
+        assert_eq!(h.view.folds.rows(5), 3, "two lines hidden");
+        assert_eq!(h.caret(), 9, "the caret moved to the header's end");
+        // Down steps over the hidden lines to `end`.
+        h.key(Key::ArrowDown, NONE);
+        assert_eq!(h.doc.rope().char_to_line(h.caret()), 3);
+        // Typing on the header keeps the fold; the hidden lines keep their place.
+        h.set_caret(9);
+        h.typed(" ");
+        h.frame(vec![]);
+        assert!(h.view.folds.is_folded_header(0));
+        // A click on the gutter row 1 lands on `end`, the next shown line.
+        let l = h.view.line_at_y(h.doc.rope(), LINE_H + 1.0);
+        assert_eq!(l, 3);
+        // Ctrl+Shift+] on the header opens it.
+        h.set_caret(0);
+        h.key(Key::CloseBracket, fold);
+        assert!(h.view.folds.is_empty());
+        // Fold all, then a jump into the body opens it again.
+        h.view.fold_all(&mut h.doc);
+        assert!(!h.view.folds.is_empty());
+        h.view.jump(&mut h.doc, 2, 2);
+        h.frame(vec![]);
+        assert!(h.view.folds.is_empty(), "a jump into a fold opens it");
+    }
+
+    #[test]
     fn multi_cursor_mouse_keys_and_ime() {
         let mut h = Harness::new("alpha beta\nsecond line\nthird");
         // Alt+Click on line 1's end adds a caret; the first one stays.
@@ -1507,11 +1751,16 @@ mod tests {
             h.view.valid
         );
         h.view.jump(&mut h.doc, 60_000, 1);
-        h.frame(vec![]);
-        h.frame(vec![]);
+        // Lexing down to the viewport spreads over frames, within each frame's budget.
+        let mut frames = 0;
+        while h.view.valid <= 60_000 {
+            h.frame(vec![]);
+            frames += 1;
+            assert!(frames < 2_000, "lexing never reached the viewport");
+        }
         assert!(
-            h.view.valid > 60_000,
-            "scrolling lexes down to the viewport"
+            frames > 1,
+            "60,000 lines in one frame: the budget didn't hold"
         );
         // Typing there keeps every earlier line and re-lexes only the visible ones after it.
         h.typed("x");

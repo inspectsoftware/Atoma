@@ -64,6 +64,17 @@
 
    `editor.rs` keeps its public `Editors` interface. `Buffer.text` changes type inside the binary crate.
 
+## Amendment 2026-11-13: folding (roadmap M7c)
+
+Approved by the owner on 2026-11-13: folding by indentation and by the language server's folding ranges.
+
+1. **Rows, not lines.** Decision 5's "one row per line" becomes "one row per visible line". Wrap stays off. A fold hides the lines after its header line, up to its last line. Every place that turned a line into a y (painting, the gutter, hit-testing, following the caret, jumps, Up and Down, PageUp and PageDown) goes through a row map instead.
+2. **The row map.** The folded ranges are merged into sorted top-level intervals of hidden lines, with a prefix sum of hidden lines. Line to row and row to line are a binary search: O(log f) for f folds. Nested folds inside a folded one stay folded, but only the outer one hides lines.
+3. **Folds follow edits.** A fold is stored as the char range of its hidden lines and mapped through each change in the edit journal (`Document::changes_since`, `ChangeSet::map_pos`). An edit inside a hidden range unfolds that fold. So does a caret or a jump landing in it. If the journal has moved on, every fold opens.
+4. **Where folds come from.** The language server's `textDocument/foldingRange` when it offers it. Otherwise, indentation: a line is a fold header when the next non-blank line is indented deeper, and the fold runs to the last line indented deeper than the header.
+5. **Module.** `folds.rs` holds the fold set, the row map and the indentation ranges. It has no egui dependency and is unit-tested on its own. `code_view.rs` draws the chevrons and the `⋯` marker and handles the keys.
+6. **Gate** (roadmap M7): a benchmark with 5,000 folds in the 100k-line file, keystroke median under 8 ms; row/line round-trip tests; fold mapping through edits.
+
 ## Verification gate
 
 **Result (2026-11-12, research 0006):** items 1 and 3 hold. Item 2 holds on the median (0.16 ms at 100k lines) and the p95 (2.7 ms). The max misses at 100k lines: 36 ms, once, when the view first scrolls past 50k unlexed lines. That is listed in `docs/KNOWN_ISSUES.md`.

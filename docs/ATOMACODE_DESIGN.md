@@ -685,7 +685,7 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
    - Focus: the widget allocates its rect with `Sense::click_and_drag()`. While focused it keeps Tab, the arrow keys and Esc handling, as `TextEdit::lock_focus(true)` did, through `Memory::set_focus_lock_filter`.
 2. **Pinned gutter.** Paint the gutter after the lines, pinned to the viewport's left edge: an opaque `#0C0B0E` rect over `[clip.left, clip.left + gutter_w]`, then the numbers for the visible lines. Text scrolled sideways slides under the gutter. Do not lay the gutter out beside the text inside the scroll area, or it scrolls away horizontally.
 3. **Bands.** Paint the current-line, selection and jump bands before each visible line's text. They come from the model's selections and jump line. The widget paints in order, so no `Shape::Noop` reservation is needed.
-4. **One row per line.** Wrap must stay off, so there is exactly one row per line. The gutter, the bands and hit-testing depend on this.
+4. **One row per visible line.** Wrap must stay off, so there is exactly one row per line that isn't folded away. The gutter, the bands and hit-testing go through the row map (ADR 0006, amendment 2026-11-13; folding in §4.29).
 5. **Highlighting and layout.**
    - `luau::lex_line` lexes one line at a time, carrying a `LexState` to the next line. The view caches lexed lines and drops the cache from the first changed line (`Document::take_changed_from`). It re-lexes lazily, only up to the last visible line (ADR 0006, amended decision 7).
    - Each visible line gets a `LayoutJob` built from its rope slice and its cached spans, with `line_height = Some(20.0)` and `italics` for comments.
@@ -1199,7 +1199,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.29 Editing (M7)
 
-**Status:** M7a and M7b built. Every operation here works at every caret, and each one is a single undo step. These are editor widget keys (§7), so `keymap.toml` can't rebind them.
+**Status:** built (M7a to M7c). Every operation here works at every caret, and each one is a single undo step. These are editor widget keys (§7), so `keymap.toml` can't rebind them.
 
 **The indent unit.** A file indents with a tab, or with 2 or 4 spaces. The unit is read from how its first 2,000 lines step in. A file with no indentation yet gets a tab, StyLua's default. Tab inserts the unit.
 
@@ -1246,6 +1246,20 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 **Mouse.** Dragging past the top or bottom edge scrolls the view, and keeps scrolling while the mouse is held still. The pointer counts as at most 3 lines beyond the edge.
 
 **IME.** The text being composed shows at the caret, underlined, over the code after it, until it is committed.
+
+**Folding (M7c, ADR 0006 amendment).**
+- **Ranges** come from the language server's folding ranges when it offers them. They are asked for once the text has rested 300 ms. Otherwise they come from indentation: a header line whose next non-blank line is deeper folds down to the last line deeper than it. The closing `end` stays visible.
+- **Gutter:** a 12px chevron column between the numbers and the text, 1.2px text.gutter strokes. A folded header always shows `›`. Other headers show `⌄` while the mouse is over the gutter. A click on a chevron folds or opens.
+- **The folded header** shows a `⋯` marker 6px after its text: 22 × 14px, bg.raised, radius 4, text.muted. A click opens it. The hidden lines' numbers are skipped.
+- **Keys:** Ctrl+Shift+[ folds the innermost range around the caret, and Ctrl+Shift+] opens it. The palette has `Fold all` and `Unfold all`. A caret a fold hides goes to its header's end.
+- **Up, Down, PageUp and PageDown** step over hidden lines.
+- **A fold opens** when an edit touches its hidden lines, or when a caret, a jump, a find match or an agent's edit lands in them.
+
+**Highlighting budget.** Lexing gets 4 ms per frame. Lines it hasn't reached yet show plain and colour in over the next frames, so a first jump deep into a large file doesn't stall a frame.
+
+**Ctrl+Tab** steps through the tabs most recently used first, while Ctrl is held. The tab it lands on becomes the most recent when Ctrl is let go. Ctrl+Shift+Tab steps the other way. Ctrl+PageDown and Ctrl+PageUp keep the strip order.
+
+**Status bar.** Left of `Ln {l}, Col {c}`, 12px apart in 12px text.secondary: the encoding (`UTF-8`, or `UTF-8 with BOM`), the line ending (`LF` or `CRLF`) and the indentation (`Tabs` or `Spaces: {n}`).
 
 **Graphemes.** Left, Right, Backspace and Delete move by grapheme, so an emoji with a skin tone is one step. CRLF counts as one.
 
@@ -1371,7 +1385,9 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Ctrl+S | Save the active file. Does nothing when clean. Retries after a failed save. |
 | Ctrl+W | Close the active tab. Opens the unsaved-changes sheet if dirty. |
 | Middle-click a tab | Close that tab (same rules as Ctrl+W) |
-| Ctrl+Tab / Ctrl+Shift+Tab, Ctrl+PageDown / Ctrl+PageUp | Next / previous tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | **M7.** Most recently used tab, while Ctrl is held (§4.29) |
+| Ctrl+PageDown / Ctrl+PageUp | Next / previous tab in the strip |
+| Ctrl+Shift+[ / Ctrl+Shift+] | **M7.** Fold / unfold at the caret (§4.29) |
 | Ctrl+B | Show or hide the side panel |
 | Ctrl+J | Show or hide Output |
 | Ctrl+Shift+E | Focus the side-panel tree, showing the panel if hidden. Pressed again: switch between Files and Instances. |

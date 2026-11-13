@@ -1118,6 +1118,8 @@ impl App {
             }
             Command::NextTab => self.editors.cycle(1),
             Command::PrevTab => self.editors.cycle(-1),
+            Command::RecentTab => self.editors.mru_switch(false),
+            Command::RecentTabBack => self.editors.mru_switch(true),
             Command::Find => self.editors.open_find(false),
             Command::Replace => self.editors.open_find(true),
             Command::FindNext => self.editors.find_step(true),
@@ -1201,6 +1203,19 @@ impl App {
             Command::CodeActions => {
                 let ev = self.intel.code_actions(&mut self.lsp, &self.editors);
                 self.intel_events(ev);
+            }
+            Command::FoldAll | Command::UnfoldAll => {
+                if let Some(b) = self
+                    .editors
+                    .active
+                    .and_then(|i| self.editors.bufs.get_mut(i))
+                {
+                    if command == Command::FoldAll {
+                        b.view.fold_all(&mut b.text);
+                    } else {
+                        b.view.unfold_all(&b.text);
+                    }
+                }
             }
             Command::GoToSymbol => {
                 self.palette.show(Mode::Symbols);
@@ -1460,13 +1475,35 @@ impl App {
             }
 
             if let Some((l, c)) = self.caret.filter(|_| self.editors.active.is_some()) {
+                // Right to left: Ln/Col, then the file's indentation, line ending and
+                // encoding (§4.29).
+                let doc = self
+                    .editors
+                    .active
+                    .and_then(|i| self.editors.bufs.get(i))
+                    .map(|b| &b.text);
+                let facts = doc.map(|d| {
+                    let indent = match crate::editing::indent_unit(d.rope()) {
+                        "\t" => "Tabs".to_owned(),
+                        u => format!("Spaces: {}", u.len()),
+                    };
+                    let eol = if d.newline() == "\r\n" { "CRLF" } else { "LF" };
+                    let bom = d.rope().get_char(0) == Some('\u{feff}');
+                    let enc = if bom { "UTF-8 with BOM" } else { "UTF-8" };
+                    [enc.to_owned(), eol.to_owned(), indent]
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!("Ln {l}, Col {c}"))
+                    let small = |t: String| {
+                        RichText::new(t)
                             .font(theme::ui_font(theme::SMALL))
-                            .color(theme::TEXT_SECONDARY),
-                    );
+                            .color(theme::TEXT_SECONDARY)
+                    };
+                    ui.label(small(format!("Ln {l}, Col {c}")));
+                    for f in facts.into_iter().flatten().rev() {
+                        ui.add_space(12.0);
+                        ui.label(small(f));
+                    }
                 });
             }
         });
@@ -2130,6 +2167,8 @@ impl eframe::App for App {
             None => {}
         }
         self.track_recent();
+        let ctrl = ctx.input(|i| i.modifiers.command);
+        self.editors.track_mru(ctrl);
         self.update_title(&ctx);
         self.tick_session(&ctx);
         self.screenshot(&ctx);

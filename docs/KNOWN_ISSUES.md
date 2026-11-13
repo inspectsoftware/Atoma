@@ -17,11 +17,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Ctrl+D matches the primary's text anywhere, not whole words only.
   - The IME's composing text is drawn over the code after the caret instead of pushing it aside.
 - **There is no bidi support.**
-- **Lexing large files** [measured, M7b]:
-  - The first scroll or jump deep into a large file still lexes every line above the viewport in one frame: about 40 ms for the 100k-line benchmark file. Due in M7c.
-  - After an edit, an unchanged line with an unchanged start state is reused by its hash. 100 carets spread through 100k lines type at a 4.7 ms median.
-  - An edit that adds or removes lines (Enter, line commands) shifts the lines below it, which then lex again down to the viewport.
-- **A `\` at the end of a line does not continue a string onto the next line** for highlighting (`luau.rs`, `lex_line`).
+- **Lexing large files** [measured, M7c]:
+  - A first jump deep into a large file shows plain text for a few frames while lexing catches up (4 ms per frame). 27 frames reach line 60,000 of the 100k-line benchmark file.
+  - An edit that adds or removes lines (Enter, line commands) shifts the lines below it, which then lex again down to the viewport, at 4 ms per frame.
+- **Folding limits (M7c):**
+  - Folds are not kept across restarts.
+  - With the server's folding ranges in use, indentation is not used, even where the server offers no range.
+  - Every edit maps every closed fold and rebuilds the row map: with 7,693 folds in 100k lines that costs about 2.5 ms per keystroke [measured].
+- **The status bar works out the indentation each frame** from the first 2,000 lines (`app.rs`).
 - **The horizontal scroll width** is the widest visible line after each edit. A longer line off screen widens it again when it shows.
 - **The Output separator rows have no time.**
   - `app.rs` passes an empty `at`, because std has no local time and no date crate is in the build.
