@@ -65,7 +65,11 @@ jobs:
       - name: Real luau-lsp tests
         shell: bash
         run: |
-          exe=$(ls target/installer/luau-lsp-*/luau-lsp.exe target/luau-lsp-*/luau-lsp 2>/dev/null | head -1)
+          # Windows: target/installer/luau-lsp-<v>/luau-lsp.exe; macOS, Linux: target/luau-lsp-<v>/luau-lsp.
+          for exe in target/installer/luau-lsp-*/luau-lsp.exe target/luau-lsp-*/luau-lsp; do
+            [ -f "$exe" ] && break
+          done
+          [ -f "$exe" ] || { echo "the build left no luau-lsp"; exit 1; }
           exe="$PWD/$exe"
           if command -v cygpath >/dev/null; then exe=$(cygpath -w "$exe"); fi
           ATOMACODE_LUAU_LSP="$exe" cargo test -p atomacode real_luau -- --ignored
