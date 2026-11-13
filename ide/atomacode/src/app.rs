@@ -76,6 +76,14 @@ struct Shot {
     done: Arc<AtomicBool>,
 }
 
+/// A rename's or code action's edits (see [`IntelEvent::Edit`]).
+struct PendingEdit {
+    confirm: String,
+    done: String,
+    files: Vec<crate::intel::FileEdits>,
+    then: Option<lsp_types::Command>,
+}
+
 pub struct App {
     folder: Option<Folder>,
     editors: Editors,
@@ -98,8 +106,11 @@ pub struct App {
     problems_view: ProblemsView,
     /// The bottom panel's tabs (ADR 0008 decision 3).
     tabs: BottomTabs,
-    /// The `[lsp]` settings problems last shown.
+    /// The `[lsp]` and `[format]` settings problems last shown.
     lsp_problems: Vec<String>,
+    /// A rename or code action waiting for its confirmation.
+    confirm_edit: Option<PendingEdit>,
+    format: crate::format::FormatSettings,
     /// A running `Download Roblox type definitions`, reporting when it is done.
     definitions: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// The Output channel shown: 0 rustudio, 1 AtomaCode, then the agents' channels.
@@ -178,6 +189,8 @@ impl App {
             problems_view: ProblemsView::default(),
             tabs: BottomTabs::default(),
             lsp_problems: Vec::new(),
+            confirm_edit: None,
+            format: Default::default(),
             definitions: None,
             channel: 0,
             agent: AgentPanel::new(),
@@ -296,10 +309,14 @@ impl App {
             self.log_text(Level::Error, format!("Settings: {p}"));
         }
         self.agent_problems = problems;
-        // The language servers (ADR 0012): a changed server restarts when next needed.
-        let (lsp, problems) =
+        // The language servers and the formatter (ADR 0012): a changed server restarts when
+        // next needed.
+        let (lsp, mut problems) =
             crate::lsp::from_settings(self.settings.lsp.as_ref(), self.state.as_deref());
         self.lsp.set_settings(lsp);
+        let (format, more) = crate::format::from_settings(self.settings.format.as_ref());
+        self.format = format;
+        problems.extend(more);
         let fresh: Vec<String> = problems
             .iter()
             .filter(|p| !self.lsp_problems.contains(p))
@@ -404,6 +421,90 @@ impl App {
                         self.side_tab = SEARCH_VIEW;
                     }
                 }
+                IntelEvent::Edit {
+                    confirm,
+                    done,
+                    files,
+                    then,
+                } => {
+                    // One open file applies at once; anything else asks first (§4.28).
+                    let edit = PendingEdit {
+                        confirm,
+                        done,
+                        files,
+                        then,
+                    };
+                    if edit.files.len() == 1 && self.editors.is_open(&edit.files[0].path) {
+                        self.apply_edit(edit);
+                    } else {
+                        self.confirm_edit = Some(edit);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A rename's or code action's edits (§4.28), confirmed or not needing it.
+    fn apply_edit(&mut self, edit: PendingEdit) {
+        let errors = crate::intel::apply_edits(&mut self.editors, &edit.files);
+        if let Some(e) = errors.first() {
+            self.set_status(format!("Couldn't change {e}"), true);
+        } else if !edit.done.is_empty() {
+            self.set_status(edit.done, false);
+        }
+        if let Some(c) = edit.then {
+            self.intel.execute(&mut self.lsp, &self.editors, c);
+        }
+    }
+
+    /// The rename and code-action confirmation, in Replace all's sheet (§4.28).
+    fn confirm_edit_ui(&mut self, ctx: &egui::Context) {
+        let Some(edit) = &self.confirm_edit else {
+            return;
+        };
+        let body = "Files that aren't open are saved directly and can't be undone.";
+        let confirm = if edit.done.starts_with("Renamed") {
+            "Rename"
+        } else {
+            "Apply"
+        };
+        if let Some(yes) = confirm_sheet(
+            ctx,
+            "edit-sheet",
+            "Change files",
+            &edit.confirm,
+            body,
+            confirm,
+        ) && let Some(edit) = self.confirm_edit.take()
+            && yes
+        {
+            self.apply_edit(edit);
+        }
+    }
+
+    /// `Format document` (ADR 0012 decision 10): StyLua's output goes into the active buffer
+    /// as one undo step. A failure leaves the buffer as it was and says why.
+    fn format_active(&mut self) {
+        let Some(b) = self.editors.active.and_then(|i| self.editors.bufs.get(i)) else {
+            return;
+        };
+        let name = b
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        match crate::format::stylua(&self.format.stylua, &b.path, &b.text.text()) {
+            Ok(text) => {
+                if let Some(i) = self.editors.active {
+                    self.editors.replace_text(i, &text);
+                }
+            }
+            Err(crate::format::Error::Missing) => {
+                self.set_status("StyLua isn't installed. Install it, then try again.", true)
+            }
+            Err(crate::format::Error::Failed(m)) => {
+                self.set_status(format!("StyLua couldn't format {name}: {m}"), true)
             }
         }
     }
@@ -984,6 +1085,17 @@ impl App {
             }
             Command::OpenFolder => self.pick_folder(ctx),
             Command::Save => {
+                let luau = |b: &crate::editor::Buffer| {
+                    b.dirty
+                        && b.path.extension().is_some_and(|e| {
+                            e.eq_ignore_ascii_case("luau") || e.eq_ignore_ascii_case("lua")
+                        })
+                };
+                let active = self.editors.active.and_then(|i| self.editors.bufs.get(i));
+                if self.format.on_save && active.is_some_and(luau) {
+                    // A failed format only reports; the save still happens.
+                    self.format_active();
+                }
                 if let Some(s) = self.editors.save_active() {
                     self.post(s);
                 }
@@ -1080,6 +1192,24 @@ impl App {
             Command::FindReferences => {
                 let ev = self.intel.references(&mut self.lsp, &self.editors);
                 self.intel_events(ev);
+            }
+            Command::FormatDocument => self.format_active(),
+            Command::Rename => {
+                let ev = self.intel.start_rename(ctx, &mut self.lsp, &self.editors);
+                self.intel_events(ev);
+            }
+            Command::CodeActions => {
+                let ev = self.intel.code_actions(&mut self.lsp, &self.editors);
+                self.intel_events(ev);
+            }
+            Command::GoToSymbol => {
+                self.palette.show(Mode::Symbols);
+                self.intel.document_symbols(&mut self.lsp, &self.editors);
+            }
+            Command::GoToWorkspaceSymbol => {
+                self.palette.show(Mode::WorkspaceSymbols);
+                self.intel.symbols.clear();
+                self.intel.symbols_gen += 1;
             }
             Command::TrustFolder => {
                 let Some(f) = &self.folder else {
@@ -1953,10 +2083,23 @@ impl eframe::App for App {
         }
         let ev = self.intel.frame(&ctx, &mut self.lsp, &mut self.editors);
         self.intel_events(ev);
+        if let Some(b) = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+        {
+            let bulb = self.intel.bulb.as_ref().filter(|(p, _)| *p == b.path);
+            b.view.decorations.bulb = bulb.map(|(_, line)| *line);
+        }
 
         self.sheet_ui(&ctx);
         self.confirm_replace_ui(&ctx);
         self.confirm_reject_ui(&ctx);
+        self.confirm_edit_ui(&ctx);
+        let folder_query = (self.palette.open && self.palette.mode() == Mode::WorkspaceSymbols)
+            .then(|| self.palette.query().to_owned());
+        self.intel
+            .workspace_symbols(&ctx, &mut self.lsp, &self.editors, folder_query.as_deref());
         let lines = self.editors.active_lines();
         let src = Sources {
             keymap: &self.keymap,
@@ -1964,6 +2107,8 @@ impl eframe::App for App {
             recent: &self.recent,
             root: self.folder.as_ref().map(|f| f.root.as_path()),
             lines,
+            symbols: &self.intel.symbols,
+            symbols_gen: self.intel.symbols_gen,
         };
         match self.palette.ui(&ctx, &src) {
             Some(Pick::Command(command)) => self.run(command, &ctx),
@@ -1977,6 +2122,10 @@ impl eframe::App for App {
                 if let Some(p) = self.editors.active_path().map(Path::to_path_buf) {
                     self.jump(&p, l, c);
                 }
+            }
+            Some(Pick::Symbol(path, l, c)) => {
+                self.open_file(&path);
+                self.jump(&path, l, c);
             }
             None => {}
         }

@@ -2,6 +2,7 @@
 //! server: completion, hover, signature help, go to definition and references. Each one asks
 //! only when the server offers it, never waits, and drops an answer the editor has moved past.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,14 +13,20 @@ use egui::{
     ScrollArea, Sense, Stroke, Ui, pos2, vec2,
 };
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
-    GotoDefinitionResponse, Hover, HoverContents, InsertTextFormat, Location, MarkedString,
-    ParameterLabel, SignatureHelp, SignatureInformation,
+    CodeActionOrCommand, CodeActionResponse, DocumentChangeOperation, DocumentChanges,
+    WorkspaceEdit,
+};
+use lsp_types::{
+    CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, DocumentSymbol,
+    DocumentSymbolResponse, GotoDefinitionResponse, Hover, HoverContents, InsertTextFormat,
+    Location, MarkedString, OneOf, ParameterLabel, SignatureHelp, SignatureInformation,
+    SymbolInformation, SymbolKind, WorkspaceSymbolResponse,
 };
 use serde_json::{Value, json};
 
 use crate::agent_ui::take_bare_key;
 use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
+use crate::commands::Symbol;
 use crate::editor::{Buffer, Editors};
 use crate::lsp::{Lsp, ReqId, path_to_uri, uri_to_path};
 use crate::markdown::Markdown;
@@ -38,6 +45,142 @@ pub enum IntelEvent {
     Status(String, bool),
     /// Show these references in the Search view, with this summary.
     References(String, Vec<FileHits>),
+    /// Apply a rename's or a code action's edits with [`apply_edits`]. `confirm` titles the
+    /// sheet shown first when more than one file, or a file that isn't open, changes; `done`
+    /// is the status after (empty for none); `then` is the action's command, sent after.
+    Edit {
+        confirm: String,
+        done: String,
+        files: Vec<FileEdits>,
+        then: Option<lsp_types::Command>,
+    },
+}
+
+/// One file's edits from a rename or a code action.
+pub struct FileEdits {
+    pub path: PathBuf,
+    pub edits: Vec<lsp_types::TextEdit>,
+}
+
+/// A `WorkspaceEdit`'s text edits, per file.
+/// shortcut: create, rename and delete operations are skipped (no client capability says
+/// otherwise, so servers shouldn't send them); support them when a server needs it.
+fn workspace_edits(edit: WorkspaceEdit) -> Vec<FileEdits> {
+    let mut out: Vec<FileEdits> = Vec::new();
+    let mut add = |uri: &lsp_types::Uri, edits: Vec<lsp_types::TextEdit>| {
+        let Some(path) = uri_to_path(uri.as_str()) else {
+            return;
+        };
+        if edits.is_empty() {
+            return;
+        }
+        match out.iter_mut().find(|f| f.path == path) {
+            Some(f) => f.edits.extend(edits),
+            None => out.push(FileEdits { path, edits }),
+        }
+    };
+    let plain = |e: OneOf<lsp_types::TextEdit, lsp_types::AnnotatedTextEdit>| match e {
+        OneOf::Left(t) => t,
+        OneOf::Right(a) => a.text_edit,
+    };
+    match edit.document_changes {
+        Some(DocumentChanges::Edits(list)) => {
+            for d in list {
+                add(
+                    &d.text_document.uri,
+                    d.edits.into_iter().map(plain).collect(),
+                );
+            }
+        }
+        Some(DocumentChanges::Operations(ops)) => {
+            for op in ops {
+                if let DocumentChangeOperation::Edit(d) = op {
+                    add(
+                        &d.text_document.uri,
+                        d.edits.into_iter().map(plain).collect(),
+                    );
+                }
+            }
+        }
+        None => {
+            for (uri, edits) in edit.changes.unwrap_or_default() {
+                add(&uri, edits);
+            }
+        }
+    }
+    out
+}
+
+/// Applies each file's edits as Replace all does (§4.23). Returns `{name}: {error}` for each
+/// file that failed.
+pub fn apply_edits(editors: &mut Editors, files: &[FileEdits]) -> Vec<String> {
+    files
+        .iter()
+        .filter_map(|f| {
+            editors
+                .change_file(&f.path, |doc| {
+                    let at = |p: lsp_types::Position| {
+                        doc.char_at_utf16(p.line as usize, p.character as usize)
+                    };
+                    let mut v: Vec<(Range<usize>, &str)> = f
+                        .edits
+                        .iter()
+                        .map(|e| (at(e.range.start)..at(e.range.end), e.new_text.as_str()))
+                        .collect();
+                    // Stable: inserts at one position keep the server's order.
+                    v.sort_by_key(|(r, _)| r.start);
+                    ChangeSet::replace(doc.rope().len_chars(), v)
+                })
+                .err()
+                .map(|e| {
+                    let name = f.path.file_name().unwrap_or_default().to_string_lossy();
+                    format!("{name}: {e}")
+                })
+        })
+        .collect()
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The rename field over a word (§4.28).
+struct RenameField {
+    path: PathBuf,
+    /// The word's first char: where the server is asked.
+    at: usize,
+    old: String,
+    text: String,
+    pos: Pos2,
+    /// Its first frame: take focus and select the word.
+    fresh: bool,
+}
+
+/// An open code-action menu (§4.28).
+struct Actions {
+    items: Vec<CodeActionOrCommand>,
+    selected: usize,
+}
+
+/// `textDocument/codeAction` at the selection, with the diagnostics on the caret's line.
+/// `kind` 1 is invoked (Ctrl+.), 2 automatic (the light bulb).
+fn action_params(lsp: &Lsp, b: &Buffer, kind: u32) -> Value {
+    let sel = b.text.selections().primary();
+    let pos = |c: usize| {
+        let (line, character) = b.text.position_utf16(c);
+        json!({"line": line, "character": character})
+    };
+    let line = b.text.rope().char_to_line(sel.head) as u32;
+    let diagnostics: Vec<Value> = lsp
+        .diagnostics_for(&b.path)
+        .filter(|d| d.range.start.line <= line && line <= d.range.end.line)
+        .filter_map(|d| serde_json::to_value(d).ok())
+        .collect();
+    json!({
+        "textDocument": {"uri": path_to_uri(&b.path)},
+        "range": {"start": pos(sel.range().start), "end": pos(sel.range().end)},
+        "context": {"diagnostics": diagnostics, "triggerKind": kind}
+    })
 }
 
 fn is_word(c: char) -> bool {
@@ -283,9 +426,285 @@ pub struct Intel {
     refs_asked: Option<(ReqId, String)>,
     /// The active buffer and its revision and caret last frame.
     seen: Option<(PathBuf, u64, usize)>,
+    /// The palette's symbol modes (Ctrl+Shift+O, Ctrl+T): their rows, and a number that
+    /// changes with them.
+    pub symbols: Vec<Symbol>,
+    pub symbols_gen: u64,
+    /// The symbol question out, and whether it is the folder's.
+    sym_asked: Option<(ReqId, bool)>,
+    /// The folder query last typed, when, and whether it was asked yet.
+    sym_query: Option<(String, f64, bool)>,
+    rename: Option<RenameField>,
+    /// The rename asked, with the old and new names.
+    rename_asked: Option<(ReqId, String, String)>,
+    actions: Option<Actions>,
+    actions_asked: Option<ReqId>,
+    /// A picked action being resolved, and whether a resolved one is being run.
+    resolve_asked: Option<ReqId>,
+    resolving: bool,
+    /// The light bulb's file and 0-based line, once the server said it has actions there.
+    pub bulb: Option<(PathBuf, usize)>,
+    bulb_asked: Option<(ReqId, PathBuf, usize)>,
+    /// Since when the caret has rested, and whether the bulb was asked for that rest.
+    rest: (f64, bool),
+    /// Events from key handling, given out by the next [`Intel::frame`].
+    pending: Vec<IntelEvent>,
+}
+
+/// The colour of a symbol kind's glyph, as for completion kinds (§4.28).
+fn symbol_colour(kind: SymbolKind) -> Color32 {
+    match kind {
+        SymbolKind::FUNCTION | SymbolKind::METHOD | SymbolKind::CONSTRUCTOR => theme::SYN_FUNCTION,
+        SymbolKind::CLASS
+        | SymbolKind::MODULE
+        | SymbolKind::INTERFACE
+        | SymbolKind::NAMESPACE
+        | SymbolKind::STRUCT => theme::GLYPH_MODULE,
+        _ => theme::TEXT_SECONDARY,
+    }
+}
+
+/// At most this many symbols are kept from one answer.
+const MAX_SYMBOLS: usize = 1000;
+
+/// A symbol answer as palette rows: (name, container, kind, location), with columns turned
+/// into chars from each file's text.
+fn symbol_rows(
+    editors: &Editors,
+    found: Vec<(String, String, SymbolKind, Location)>,
+    file_detail: bool,
+) -> Vec<Symbol> {
+    let mut texts: HashMap<PathBuf, Option<String>> = HashMap::new();
+    found
+        .into_iter()
+        .take(MAX_SYMBOLS)
+        .filter_map(|(name, container, kind, loc)| {
+            let path = uri_to_path(loc.uri.as_str())?;
+            let text = texts
+                .entry(path.clone())
+                .or_insert_with(|| text_of(editors, &path));
+            let line = loc.range.start.line as usize;
+            let col = text
+                .as_deref()
+                .and_then(|t| t.lines().nth(line))
+                .map_or(0, |l| char_col(l, loc.range.start.character));
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let detail = match (file_detail, container.is_empty()) {
+                (true, true) => file.into_owned(),
+                (true, false) => format!("{container} · {file}"),
+                (false, _) => container,
+            };
+            Some(Symbol {
+                name,
+                detail,
+                colour: symbol_colour(kind),
+                path,
+                line: line + 1,
+                col: col + 1,
+            })
+        })
+        .collect()
+}
+
+/// Nested document symbols, flattened in file order with their parent's name.
+fn flatten(
+    uri: &lsp_types::Uri,
+    nested: Vec<DocumentSymbol>,
+    parent: &str,
+    out: &mut Vec<(String, String, SymbolKind, Location)>,
+) {
+    for s in nested {
+        let loc = Location::new(uri.clone(), s.selection_range);
+        out.push((s.name.clone(), parent.to_owned(), s.kind, loc));
+        if let Some(children) = s.children {
+            flatten(uri, children, &s.name, out);
+        }
+    }
 }
 
 impl Intel {
+    /// `Go to symbol in file`: asks for the active file's symbols.
+    pub fn document_symbols(&mut self, lsp: &mut Lsp, editors: &Editors) {
+        self.symbols.clear();
+        self.symbols_gen += 1;
+        self.sym_asked = Self::active(editors).and_then(|b| {
+            lsp.capabilities(&b.path)?
+                .document_symbol_provider
+                .as_ref()?;
+            let params = json!({"textDocument": {"uri": path_to_uri(&b.path)}});
+            Some((
+                lsp.request(b, "textDocument/documentSymbol", params)?,
+                false,
+            ))
+        });
+    }
+
+    /// Each frame: while `Go to symbol in folder` is open with `query`, asks the server
+    /// 150 ms after the last key (§4.28).
+    pub fn workspace_symbols(
+        &mut self,
+        ctx: &egui::Context,
+        lsp: &mut Lsp,
+        editors: &Editors,
+        query: Option<&str>,
+    ) {
+        let Some(q) = query else {
+            self.sym_query = None;
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        if self.sym_query.as_ref().is_none_or(|(last, _, _)| last != q) {
+            self.sym_query = Some((q.to_owned(), now, false));
+        }
+        let Some((_, at, asked)) = &mut self.sym_query else {
+            return;
+        };
+        if *asked {
+            return;
+        }
+        let wait = 0.15 - (now - *at);
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            return;
+        }
+        *asked = true;
+        if let Some((old, _)) = self.sym_asked.take() {
+            lsp.cancel(&old);
+        }
+        self.sym_asked = Self::active(editors).and_then(|b| {
+            lsp.capabilities(&b.path)?
+                .workspace_symbol_provider
+                .as_ref()?;
+            Some((
+                lsp.request(b, "workspace/symbol", json!({"query": q}))?,
+                true,
+            ))
+        });
+    }
+
+    /// F2: the rename field over the word at the caret (§4.28).
+    pub fn start_rename(
+        &mut self,
+        ctx: &egui::Context,
+        lsp: &mut Lsp,
+        editors: &Editors,
+    ) -> Option<IntelEvent> {
+        let b = Self::active(editors)?;
+        if lsp
+            .capabilities(&b.path)
+            .and_then(|c| c.rename_provider.as_ref())
+            .is_none()
+        {
+            return Some(IntelEvent::Status(
+                "The language server can't rename.".into(),
+                true,
+            ));
+        }
+        let caret = b.text.selections().primary().head;
+        let Some((s, e)) = word_at(&b.text, caret) else {
+            return Some(IntelEvent::Status(
+                "Put the caret on a name to rename it.".into(),
+                false,
+            ));
+        };
+        let caret_rect = b.view.caret_screen?;
+        let rope = b.text.rope();
+        // Over the word: back from the caret by the width of the word's chars before it.
+        let before = rope.slice(s..caret).to_string();
+        let w = ctx.fonts_mut(|f| {
+            f.layout_no_wrap(before, theme::mono(theme::CODE_SIZE), Color32::WHITE)
+                .size()
+                .x
+        });
+        self.close_all();
+        self.rename = Some(RenameField {
+            path: b.path.clone(),
+            at: s,
+            old: rope.slice(s..e).to_string(),
+            text: rope.slice(s..e).to_string(),
+            pos: pos2(caret_rect.left() - w - 5.0, caret_rect.top() - 3.0),
+            fresh: true,
+        });
+        None
+    }
+
+    /// Ctrl+.: asks for the code actions at the caret; the menu opens with the answer.
+    pub fn code_actions(&mut self, lsp: &mut Lsp, editors: &Editors) -> Option<IntelEvent> {
+        let b = Self::active(editors)?;
+        if lsp
+            .capabilities(&b.path)
+            .and_then(|c| c.code_action_provider.as_ref())
+            .is_none()
+        {
+            return Some(IntelEvent::Status(
+                "The language server has no code actions.".into(),
+                false,
+            ));
+        }
+        let params = action_params(lsp, b, 1);
+        self.actions_asked = lsp.request(b, "textDocument/codeAction", params);
+        None
+    }
+
+    /// Runs a picked code action: its edit goes out as an event, its command after it. An
+    /// action with neither is resolved first (`codeAction/resolve`, as luau-lsp's Extract
+    /// actions need).
+    fn run_action(&mut self, lsp: &mut Lsp, editors: &Editors, item: CodeActionOrCommand) {
+        let a = match item {
+            CodeActionOrCommand::Command(c) => return self.execute(lsp, editors, c),
+            CodeActionOrCommand::CodeAction(a) => a,
+        };
+        let resolvable = |lsp: &Lsp, b: &Buffer| {
+            matches!(
+                lsp.capabilities(&b.path)?.code_action_provider.as_ref()?,
+                lsp_types::CodeActionProviderCapability::Options(o) if o.resolve_provider == Some(true)
+            )
+            .then_some(())
+        };
+        if a.edit.is_none() && a.command.is_none() && !self.resolving {
+            if let Some(b) = Self::active(editors)
+                && resolvable(lsp, b).is_some()
+                && let Ok(params) = serde_json::to_value(&a)
+            {
+                self.resolve_asked = lsp.request(b, "codeAction/resolve", params);
+            }
+            if self.resolve_asked.is_none() {
+                self.pending.push(IntelEvent::Status(
+                    format!("{} can't be applied: the server sent no edit.", a.title),
+                    true,
+                ));
+            }
+            return;
+        }
+        let title = a.title;
+        match (a.edit.map(workspace_edits), a.command) {
+            (Some(files), then) if !files.is_empty() => {
+                let f = plural(files.len(), "file", "files");
+                self.pending.push(IntelEvent::Edit {
+                    confirm: format!("{title}: change {f}?"),
+                    done: String::new(),
+                    files,
+                    then,
+                });
+            }
+            (_, Some(c)) => self.execute(lsp, editors, c),
+            (_, None) => self.pending.push(IntelEvent::Status(
+                format!("{title}: nothing to change."),
+                false,
+            )),
+        }
+    }
+
+    /// `workspace/executeCommand` for a command the server itself offered in a code action
+    /// (ADR 0012 decision 8).
+    pub fn execute(&mut self, lsp: &mut Lsp, editors: &Editors, c: lsp_types::Command) {
+        if let Some(b) = Self::active(editors) {
+            let params =
+                json!({"command": c.command, "arguments": c.arguments.unwrap_or_default()});
+            let _ = lsp.request(b, "workspace/executeCommand", params);
+        }
+    }
+
     fn active(editors: &Editors) -> Option<&Buffer> {
         editors.bufs.get(editors.active?)
     }
@@ -297,6 +716,9 @@ impl Intel {
         self.sig_asked = None;
         self.hover = None;
         self.hover_asked = None;
+        self.rename = None;
+        self.actions = None;
+        self.actions_asked = None;
     }
 
     /// Asks for completions at the caret; the word being completed starts at `start`.
@@ -439,6 +861,31 @@ impl Intel {
         if !editor_focused {
             return false;
         }
+        if let Some(a) = &mut self.actions {
+            let (up, down, accept, esc) = ctx.input_mut(|i| {
+                (
+                    take_bare_key(i, Key::ArrowUp),
+                    take_bare_key(i, Key::ArrowDown),
+                    take_bare_key(i, Key::Enter) || take_bare_key(i, Key::Tab),
+                    take_bare_key(i, Key::Escape),
+                )
+            });
+            let n = a.items.len();
+            if up {
+                a.selected = (a.selected + n - 1) % n;
+            }
+            if down {
+                a.selected = (a.selected + 1) % n;
+            }
+            if accept {
+                let item = a.items.swap_remove(a.selected);
+                self.actions = None;
+                self.run_action(lsp, editors, item);
+            } else if esc {
+                self.actions = None;
+            }
+            return up || down || accept || esc;
+        }
         if let Some(c) = &mut self.completion
             && !c.shown.is_empty()
         {
@@ -578,10 +1025,11 @@ impl Intel {
         lsp: &mut Lsp,
         editors: &mut Editors,
     ) -> Vec<IntelEvent> {
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.pending);
         let Some(b) = Self::active(editors) else {
             self.close_all();
             self.seen = None;
+            self.bulb = None;
             return out;
         };
         let (path, rev, caret) = (
@@ -590,6 +1038,14 @@ impl Intel {
             b.text.selections().primary().head,
         );
         let prev = self.seen.replace((path.clone(), rev, caret));
+        let now = ctx.input(|i| i.time);
+        if prev.as_ref() != Some(&(path.clone(), rev, caret)) {
+            // The bulb belongs to a caret at rest.
+            self.rest = (now, false);
+            self.bulb = None;
+            self.bulb_asked = None;
+            self.actions = None;
+        }
         match &prev {
             Some((p, _, _)) if *p != path => self.close_all(),
             Some((_, r, _)) if *r != rev => self.typed(lsp, b, *r),
@@ -602,12 +1058,43 @@ impl Intel {
             }
             _ => {}
         }
+        // The light bulb: asked once the caret has rested 300 ms (§4.28).
+        if !self.rest.1
+            && lsp
+                .capabilities(&path)
+                .and_then(|c| c.code_action_provider.as_ref())
+                .is_some()
+        {
+            let wait = 0.3 - (now - self.rest.0);
+            if wait > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+            } else {
+                self.rest.1 = true;
+                let line = b.text.rope().char_to_line(caret);
+                let params = action_params(lsp, b, 2);
+                self.bulb_asked = lsp
+                    .request(b, "textDocument/codeAction", params)
+                    .map(|id| (id, path.clone(), line));
+            }
+        }
         self.answers(lsp, editors, &mut out);
         let b = match Self::active(editors) {
             Some(b) => b,
             None => return out,
         };
         self.hover_timer(ctx, lsp, b);
+        self.rename_ui(ctx, lsp, editors);
+        if let Some(r) = Self::active(editors).and_then(|b| b.view.caret_screen)
+            && let Some(click) = self.actions_ui(ctx, r)
+            && let Some(a) = self.actions.take()
+            && let Some(item) = a.items.into_iter().nth(click)
+        {
+            self.run_action(lsp, editors, item);
+            out.append(&mut self.pending);
+        }
+        let Some(b) = Self::active(editors) else {
+            return out;
+        };
         // Drawing.
         if let Some(r) = b.view.caret_screen
             && self.completion.is_some()
@@ -779,6 +1266,146 @@ impl Intel {
                 help,
             });
         }
+        if let Some((id, old, new)) = self.rename_asked.clone()
+            && let Some(answer) = lsp.answer(&id)
+        {
+            self.rename_asked = None;
+            match answer {
+                Err(m) => out.push(IntelEvent::Status(
+                    format!("Couldn't rename {old}: {m}"),
+                    true,
+                )),
+                Ok(v) => {
+                    let files = serde_json::from_value::<Option<WorkspaceEdit>>(v)
+                        .ok()
+                        .flatten()
+                        .map(workspace_edits)
+                        .unwrap_or_default();
+                    if files.is_empty() {
+                        out.push(IntelEvent::Status(
+                            format!("Nothing to rename for {old}."),
+                            false,
+                        ));
+                    } else {
+                        let f = plural(files.len(), "file", "files");
+                        out.push(IntelEvent::Edit {
+                            confirm: format!("Rename {old} to {new} in {f}?"),
+                            done: format!("Renamed {old} to {new} in {f}"),
+                            files,
+                            then: None,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(id) = self.actions_asked.clone()
+            && let Some(answer) = lsp.answer(&id)
+        {
+            self.actions_asked = None;
+            let mut items = answer
+                .ok()
+                .and_then(|v| serde_json::from_value::<Option<CodeActionResponse>>(v).ok())
+                .flatten()
+                .unwrap_or_default();
+            // Preferred ones first, each group in the server's order.
+            items.sort_by_key(|i| {
+                !matches!(i, CodeActionOrCommand::CodeAction(a) if a.is_preferred == Some(true))
+            });
+            if items.is_empty() {
+                out.push(IntelEvent::Status("No code actions here.".into(), false));
+            } else {
+                self.actions = Some(Actions { items, selected: 0 });
+            }
+        }
+        if let Some(id) = self.resolve_asked.clone()
+            && let Some(answer) = lsp.answer(&id)
+        {
+            self.resolve_asked = None;
+            match answer.map(serde_json::from_value::<lsp_types::CodeAction>) {
+                Ok(Ok(a)) => {
+                    self.resolving = true;
+                    self.run_action(lsp, editors, CodeActionOrCommand::CodeAction(a));
+                    self.resolving = false;
+                    out.append(&mut self.pending);
+                }
+                Ok(Err(e)) => out.push(IntelEvent::Status(
+                    format!("The server's code action couldn't be read: {e}"),
+                    true,
+                )),
+                Err(m) => out.push(IntelEvent::Status(
+                    format!("Couldn't apply the code action: {m}"),
+                    true,
+                )),
+            }
+        }
+        if let Some((id, path, line)) = self.bulb_asked.clone()
+            && let Some(answer) = lsp.answer(&id)
+        {
+            self.bulb_asked = None;
+            // Quick fixes only: luau-lsp offers Sort requires and Extract on every line.
+            let fix = |i: &CodeActionOrCommand| {
+                matches!(i, CodeActionOrCommand::CodeAction(a)
+                    if a.is_preferred == Some(true)
+                        || a.kind.as_ref().is_some_and(|k| k.as_str().starts_with("quickfix")))
+            };
+            let any = answer
+                .ok()
+                .and_then(|v| serde_json::from_value::<Option<CodeActionResponse>>(v).ok())
+                .flatten()
+                .is_some_and(|items| items.iter().any(fix));
+            self.bulb = any.then_some((path, line));
+        }
+        if let Some((id, folder)) = self.sym_asked.clone()
+            && let Some(answer) = lsp.answer(&id)
+        {
+            self.sym_asked = None;
+            let v = answer.unwrap_or(Value::Null);
+            let mut found = Vec::new();
+            let flat = |found: &mut Vec<_>, list: Vec<SymbolInformation>| {
+                found.extend(list.into_iter().map(|s| {
+                    (
+                        s.name,
+                        s.container_name.unwrap_or_default(),
+                        s.kind,
+                        s.location,
+                    )
+                }))
+            };
+            if folder {
+                match serde_json::from_value::<Option<WorkspaceSymbolResponse>>(v)
+                    .ok()
+                    .flatten()
+                {
+                    Some(WorkspaceSymbolResponse::Flat(list)) => flat(&mut found, list),
+                    Some(WorkspaceSymbolResponse::Nested(list)) => {
+                        // shortcut: a WorkspaceSymbol without a range (it needs
+                        // `workspaceSymbol/resolve`) is left out; resolve it if a server sends them.
+                        found.extend(list.into_iter().filter_map(|s| match s.location {
+                            OneOf::Left(loc) => {
+                                Some((s.name, s.container_name.unwrap_or_default(), s.kind, loc))
+                            }
+                            OneOf::Right(_) => None,
+                        }))
+                    }
+                    None => {}
+                }
+            } else if let Some(b) = Self::active(editors) {
+                match serde_json::from_value::<Option<DocumentSymbolResponse>>(v)
+                    .ok()
+                    .flatten()
+                {
+                    Some(DocumentSymbolResponse::Flat(list)) => flat(&mut found, list),
+                    Some(DocumentSymbolResponse::Nested(list)) => {
+                        if let Ok(uri) = path_to_uri(&b.path).parse() {
+                            flatten(&uri, list, "", &mut found);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            self.symbols = symbol_rows(editors, found, folder);
+            self.symbols_gen += 1;
+        }
         if let Some((id, path, word, pos)) = self.hover_asked.clone()
             && let Some(answer) = lsp.answer(&id)
         {
@@ -894,7 +1521,9 @@ impl Intel {
                 match &self.resting {
                     Some((p, c, since)) if *p == b.path && *c == at => {
                         let waited = now - since;
-                        if waited >= HOVER_DELAY {
+                        if since.is_infinite() {
+                            // Already asked during this rest.
+                        } else if waited >= HOVER_DELAY {
                             if self.hover.is_none() && self.hover_asked.is_none() {
                                 self.ask_hover(lsp, b, at, pos + vec2(0.0, 14.0));
                                 // Once per rest.
@@ -1077,6 +1706,96 @@ impl Intel {
                     ui.painter().galley(r.min, g, theme::TEXT_SECONDARY);
                 });
             });
+    }
+
+    /// The rename field (§4.28): Enter asks the server, Esc or a click elsewhere cancels.
+    fn rename_ui(&mut self, ctx: &egui::Context, lsp: &mut Lsp, editors: &mut Editors) {
+        let Some(r) = &mut self.rename else { return };
+        let id = Id::unique("rename-field");
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        let mut end = None;
+        Area::new(id.with("area"))
+            .order(Order::Foreground)
+            .fixed_pos(r.pos)
+            .show(ctx, |ui| {
+                Frame::NONE
+                    .fill(theme::BG_CODE)
+                    .stroke(Stroke::new(1.0, theme::MINT))
+                    .corner_radius(4)
+                    .inner_margin(Margin::symmetric(4, 3))
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut r.text)
+                                .id(id)
+                                .font(theme::mono(theme::CODE_SIZE))
+                                .text_color(theme::TEXT_PRIMARY)
+                                .frame(egui::Frame::NONE)
+                                .desired_width(240.0),
+                        );
+                        // shortcut: the caret goes after the word, not the word selected as
+                        // §4.28 asks: egui 0.37 collapsed a preset selection here (tested).
+                        if std::mem::take(&mut r.fresh) {
+                            resp.request_focus();
+                        } else if resp.lost_focus() {
+                            end = Some(enter);
+                        }
+                    });
+            });
+        let Some(submit) = end else { return };
+        let Some(r) = self.rename.take() else { return };
+        editors.focus_code();
+        let new = r.text.trim();
+        if !submit || new.is_empty() || new == r.old {
+            return;
+        }
+        if let Some(b) = editors.bufs.iter().find(|b| b.path == r.path) {
+            let mut params = doc_position(&b.path, &b.text, r.at);
+            params["newName"] = json!(new);
+            self.rename_asked = lsp
+                .request(b, "textDocument/rename", params)
+                .map(|id| (id, r.old.clone(), new.to_owned()));
+        }
+    }
+
+    /// The code-action menu below the caret, in the completion popup's frame (§4.28).
+    /// Returns the row clicked.
+    fn actions_ui(&mut self, ctx: &egui::Context, caret: Rect) -> Option<usize> {
+        let a = self.actions.as_ref()?;
+        let mut clicked = None;
+        Area::new(Id::unique("code-actions"))
+            .order(Order::Foreground)
+            .fixed_pos(caret.left_bottom() + vec2(0.0, 4.0))
+            .show(ctx, |ui| {
+                card_frame().inner_margin(Margin::same(4)).show(ui, |ui| {
+                    for (row, item) in a.items.iter().enumerate() {
+                        let (title, preferred) = match item {
+                            CodeActionOrCommand::Command(c) => (&c.title, false),
+                            CodeActionOrCommand::CodeAction(c) => {
+                                (&c.title, c.is_preferred == Some(true))
+                            }
+                        };
+                        let (r, resp) = ui.allocate_exact_size(vec2(352.0, ROW_H), Sense::click());
+                        let p = ui.painter();
+                        if row == a.selected {
+                            p.rect_filled(r, 6.0, theme::BG_PILL);
+                        }
+                        if preferred {
+                            p.circle_filled(pos2(r.left() + 11.0, r.center().y), 3.0, theme::MINT);
+                        }
+                        p.text(
+                            pos2(r.left() + 22.0, r.center().y),
+                            Align2::LEFT_CENTER,
+                            title,
+                            theme::ui_font(theme::BODY),
+                            theme::TEXT_PRIMARY,
+                        );
+                        if resp.clicked() {
+                            clicked = Some(row);
+                        }
+                    }
+                });
+            });
+        clicked
     }
 
     /// The hover card (§4.28).
@@ -1477,6 +2196,223 @@ mod tests {
             &files[0].hits[1].preview[files[0].hits[1].hl.clone()],
             "Util"
         );
+    }
+
+    #[test]
+    fn rename_and_code_actions_edit_files() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-edit");
+        let (mut e, path) = open(&root, "R.luau", "local Util = {}\nUtil.x = 1\n");
+        std::fs::write(root.join("Other.luau"), "Util.y = 2\n").unwrap();
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        let mut intel = Intel::default();
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            !seen.lock().unwrap().texts.is_empty()
+        });
+        // F2 opens the field on the word at the caret.
+        e.bufs[0].view.caret_screen = Some(Rect::from_min_size(pos2(100.0, 50.0), vec2(2.0, 20.0)));
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(8)));
+        assert!(intel.start_rename(&ctx, &mut lsp, &e).is_none());
+        let r = intel.rename.as_ref().unwrap();
+        assert_eq!((r.old.as_str(), r.at), ("Util", 6));
+        assert!(r.pos.x < 100.0, "back over the word's start");
+        // Enter in the field asks the server; its WorkspaceEdit spans two files.
+        intel.rename = None;
+        let mut params = doc_position(&path, &e.bufs[0].text, 6);
+        params["newName"] = json!("Lib");
+        intel.rename_asked = lsp
+            .request(&e.bufs[0], "textDocument/rename", params)
+            .map(|id| (id, "Util".into(), "Lib".into()));
+        let mut events = Vec::new();
+        until(|| {
+            events.extend(frame(&ctx, &mut intel, &mut lsp, &mut e));
+            !events.is_empty()
+        });
+        let IntelEvent::Edit {
+            confirm,
+            done,
+            files,
+            then,
+        } = events.remove(0)
+        else {
+            panic!("not an edit")
+        };
+        assert_eq!(confirm, "Rename Util to Lib in 2 files?");
+        assert_eq!(done, "Renamed Util to Lib in 2 files");
+        assert!(then.is_none());
+        assert!(apply_edits(&mut e, &files).is_empty());
+        assert_eq!(e.bufs[0].text.text(), "local Lib = {}\nUtil.x = 1\n");
+        assert!(e.bufs[0].dirty);
+        assert_eq!(
+            std::fs::read_to_string(root.join("Other.luau")).unwrap(),
+            "Lib.y = 2\n",
+            "a file that isn't open is written"
+        );
+        assert!(e.bufs[0].text.undo().is_some());
+        assert_eq!(
+            e.bufs[0].text.text(),
+            "local Util = {}\nUtil.x = 1\n",
+            "one undo step"
+        );
+        // Ctrl+.: the preferred action comes first.
+        assert!(intel.code_actions(&mut lsp, &e).is_none());
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            intel.actions.is_some()
+        });
+        let items = intel.actions.take().unwrap().items;
+        let titles: Vec<_> = items
+            .iter()
+            .map(|i| match i {
+                CodeActionOrCommand::CodeAction(a) => a.title.as_str(),
+                CodeActionOrCommand::Command(c) => c.title.as_str(),
+            })
+            .collect();
+        assert_eq!(titles, ["Run it", "Add a comment", "Extract"]);
+        let mut items = items.into_iter();
+        let (run, fix, extract) = (
+            items.next().unwrap(),
+            items.next().unwrap(),
+            items.next().unwrap(),
+        );
+        intel.run_action(&mut lsp, &e, fix);
+        let Some(IntelEvent::Edit { files, .. }) = intel.pending.pop() else {
+            panic!("no edit")
+        };
+        assert!(apply_edits(&mut e, &files).is_empty());
+        assert_eq!(
+            e.bufs[0].text.text(),
+            "local Util = {}\n-- fixed\nUtil.x = 1\n"
+        );
+        // An action without an edit is resolved first.
+        intel.run_action(&mut lsp, &e, extract);
+        assert!(intel.pending.is_empty() && intel.resolve_asked.is_some());
+        let mut events = Vec::new();
+        until(|| {
+            events.extend(frame(&ctx, &mut intel, &mut lsp, &mut e));
+            !events.is_empty()
+        });
+        let IntelEvent::Edit { confirm, files, .. } = events.remove(0) else {
+            panic!("not an edit")
+        };
+        assert_eq!(confirm, "Extract: change 1 file?");
+        assert!(apply_edits(&mut e, &files).is_empty());
+        assert!(e.bufs[0].text.text().starts_with("--x\nlocal Util"));
+        intel.run_action(&mut lsp, &e, run);
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            seen.lock()
+                .unwrap()
+                .methods
+                .iter()
+                .any(|m| m == "workspace/executeCommand")
+        });
+        // The light bulb, once the caret has rested.
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            intel.bulb.is_some()
+        });
+        // The caret's line: the resolved edit inserted one above it.
+        assert_eq!(intel.bulb, Some((path.clone(), 1)));
+    }
+
+    #[test]
+    fn symbols_for_the_file_and_the_folder() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-sym");
+        let (mut e, path) = open(&root, "S.luau", "local Util = {}\n😀.add = 1\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        let mut intel = Intel::default();
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            !seen.lock().unwrap().texts.is_empty()
+        });
+        // The file's: nested ones flattened, with their parent as the detail.
+        intel.document_symbols(&mut lsp, &e);
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            !intel.symbols.is_empty()
+        });
+        let got: Vec<_> = intel
+            .symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.detail.as_str(), s.line, s.col))
+            .collect();
+        assert_eq!(got, [("Util", "", 1, 7), ("add", "Util", 2, 3)]);
+        assert_eq!(intel.symbols[1].path, path);
+        // The folder's: asked once the query has rested 150 ms, with the file as detail.
+        let before = intel.symbols_gen;
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            intel.workspace_symbols(&ctx, &mut lsp, &e, Some("gree"));
+            intel.symbols_gen != before
+        });
+        assert_eq!(intel.symbols.len(), 1);
+        assert_eq!(intel.symbols[0].detail, "Util · S.luau");
+        intel.workspace_symbols(&ctx, &mut lsp, &e, None);
+        assert!(intel.sym_query.is_none());
+    }
+
+    #[test]
+    fn the_rename_field_takes_focus_and_esc_cancels() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-field");
+        let (mut e, path) = open(&root, "F.luau", "local Util = {}\n");
+        let mut lsp = Lsp::new(None);
+        let mut intel = Intel {
+            rename: Some(RenameField {
+                path,
+                at: 6,
+                old: "Util".into(),
+                text: "Util".into(),
+                pos: pos2(10.0, 10.0),
+                fresh: true,
+            }),
+            ..Default::default()
+        };
+        let mut run = |intel: &mut Intel, e: &mut Editors, events| {
+            let input = egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| intel.rename_ui(ui.ctx(), &mut lsp, e));
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            run(&mut intel, &mut e, vec![]);
+        }
+        assert!(ctx.memory(|m| m.has_focus(Id::unique("rename-field"))));
+        let esc = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        run(&mut intel, &mut e, vec![esc]);
+        run(&mut intel, &mut e, vec![]);
+        assert!(intel.rename.is_none() && intel.rename_asked.is_none());
+    }
+
+    /// The mouse still resting where a hover was already asked: no new question, and no
+    /// panic (it was `Duration::from_secs_f64(inf)`).
+    #[test]
+    fn a_rest_already_asked_waits_quietly() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-rest");
+        let (mut e, path) = open(&root, "H.luau", "local x = 1\n");
+        let mut lsp = Lsp::new(None);
+        let mut intel = Intel {
+            resting: Some((path, 3, f64::INFINITY)),
+            ..Default::default()
+        };
+        e.bufs[0].view.hovered = Some((3, pos2(10.0, 10.0)));
+        intel.hover_timer(&ctx, &mut lsp, &e.bufs[0]);
+        assert!(intel.hover_asked.is_none());
     }
 
     #[test]

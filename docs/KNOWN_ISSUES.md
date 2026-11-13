@@ -93,19 +93,26 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 ## AtomaCode language servers (ADR 0012)
 
-- **Not built yet:** symbols, rename, code actions and StyLua formatting (M6c).
-- **Code intelligence differs from §4.28 in these places (M6b):**
+- **Code intelligence differs from §4.28 in these places:**
   - Several definitions jump to the first, with a status, instead of a palette list (`intel.rs`, `shortcut:`).
-  - `Show hover` has no default key. Ctrl+K Ctrl+I is a chord, and the keymap has no chords.
+  - `Show hover` has no default key: default bindings are single keys, and Ctrl+K Ctrl+I is a chord. `keymap.toml` can bind `"ctrl+k ctrl+i"` to `show_hover`.
   - Ctrl+hover doesn't underline the word.
   - Signature help closes on any caret move without an edit, not only when the caret leaves the call.
   - Snippet placeholders become plain text (ADR 0012 decision 7), so Tab doesn't move between them.
+  - The rename field opens with the caret after the word, not the word selected (`intel.rs`, `shortcut:`). egui 0.37 collapsed the preset selection in a headless test; the cause isn't pinned down.
+  - The light bulb shows only for quick fixes and preferred actions. luau-lsp 1.70.1 offers `Sort requires`, `Sort services` and the Extract actions on every line, so "any action" would light every line. Ctrl+. still lists them all.
+- **luau-lsp 1.70.1 renames locals, not table fields** [measured]: renaming `add` in `Util.add` answers `Unable to find symbol to rename`, shown as `Couldn't rename add: …`.
+- **Code-action edits:** file create, rename and delete operations are skipped (`intel.rs`, `shortcut:`), and `workspace/applyEdit` is not supported. The client advertises neither, so servers shouldn't send them.
+- **Go to symbol in folder asks the active file's server.** With no file of that language open, it lists nothing. One answer keeps at most 1,000 symbols.
+- **StyLua runs on the UI thread,** stopped after 5 s. Format on save applies to Ctrl+S, not to auto-saves. `[format]` runs a program, so a folder's settings file gets it only once the folder is trusted.
+- **The 100k-line benchmark with a server attached doesn't cover diagnostics arriving while typing:** the run lasts under a second, and luau-lsp takes about 1.2 s per recheck at that size.
 - **A file that gains a lone CR while open** keeps its server. luau-lsp counts lines differently there (research 0008 §2.10), so its diagnostics can be a line off until the file is reopened. Files that have one when opened get no server.
 - **Problem columns count UTF-16 units as chars** when jumping (`problems.rs`, `shortcut:` on `jump_of`): off by one per astral char before the problem on its line. Squiggles are exact.
 - **Squiggles show only in the active tab;** other tabs get theirs when they become active.
 - **Diagnostics can lag edits.** They belong to the version the server last checked, and luau-lsp takes about 1.2 s per recheck of a 100k-line module (research 0008 §2.11).
 - **Watched-file events can't say "created":** the client sends "changed" for a file that exists and "deleted" for one that doesn't.
 - **The Roblox definitions download needs `curl`** on `PATH` (Windows 10 1803+, macOS and most Linux have it). It saves whatever luau-lsp's CDN holds that day; the files are not pinned.
+  - It shows no progress. The docs file is 7.4 MB, so a slow connection takes minutes. A connection that stalls (under 1 KB/s for 30 s) fails with curl's message.
 - **The bundled luau-lsp is unsigned** [V, research 0008]. Signing and notarization are M13.
 
 ## AtomaCode settings, keymap, sessions and saving (ADR 0007)

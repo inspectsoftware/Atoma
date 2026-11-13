@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use egui::{
-    Align2, Color32, Event, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers, RichText, Sense,
-    Stroke, TextEdit, pos2, vec2,
+    Align2, Color32, Event, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers, Rect, RichText,
+    Sense, Stroke, TextEdit, pos2, vec2,
 };
 use serde::Deserialize;
 
@@ -52,6 +52,11 @@ pub enum Command {
     ShowHover,
     GoToDefinition,
     FindReferences,
+    FormatDocument,
+    GoToSymbol,
+    GoToWorkspaceSymbol,
+    Rename,
+    CodeActions,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -277,6 +282,36 @@ pub const COMMANDS: &[Entry] = &[
         id: "find_references",
         title: "Find all references",
         keys: &[key(SHIFT, Key::F12)],
+    },
+    Entry {
+        command: Command::FormatDocument,
+        id: "format_document",
+        title: "Format document",
+        keys: &[key(Modifiers::SHIFT.plus(Modifiers::ALT), Key::F)],
+    },
+    Entry {
+        command: Command::GoToSymbol,
+        id: "go_to_symbol",
+        title: "Go to symbol in file",
+        keys: &[key(CMD_SHIFT, Key::O)],
+    },
+    Entry {
+        command: Command::GoToWorkspaceSymbol,
+        id: "go_to_workspace_symbol",
+        title: "Go to symbol in folder",
+        keys: &[key(CMD, Key::T)],
+    },
+    Entry {
+        command: Command::Rename,
+        id: "rename",
+        title: "Rename symbol",
+        keys: &[key(NONE, Key::F2)],
+    },
+    Entry {
+        command: Command::CodeActions,
+        id: "code_actions",
+        title: "Show code actions",
+        keys: &[key(CMD, Key::Period)],
     },
 ];
 
@@ -610,14 +645,17 @@ pub fn fuzzy_chars(query: &[char], text: &[char], positions: &mut Vec<usize>) ->
     Some(score)
 }
 
-/// Which list the palette shows: commands (Ctrl+Shift+P, §4.20), files (Ctrl+P, §4.24) or a
-/// line number (Ctrl+G, §4.25).
+/// Which list the palette shows: commands (Ctrl+Shift+P, §4.20), files (Ctrl+P, §4.24), a
+/// line number (Ctrl+G, §4.25), or the language server's symbols in the file (Ctrl+Shift+O)
+/// or the folder (Ctrl+T, §4.28).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
     Commands,
     Files,
     Line,
+    Symbols,
+    WorkspaceSymbols,
 }
 
 /// What the user picked.
@@ -628,6 +666,22 @@ pub enum Pick {
     File(PathBuf, Option<usize>),
     /// A 1-based line and column.
     Line(usize, usize),
+    /// A symbol: its file and 1-based line and char column.
+    Symbol(PathBuf, usize, usize),
+}
+
+/// A symbol from the language server, for the symbol modes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Symbol {
+    pub name: String,
+    /// Muted text after the name: the container, or the file for the folder mode.
+    pub detail: String,
+    /// The kind glyph's colour.
+    pub colour: Color32,
+    pub path: PathBuf,
+    /// 1-based line and char column.
+    pub line: usize,
+    pub col: usize,
 }
 
 /// What the palette lists from, besides the registry.
@@ -639,12 +693,17 @@ pub struct Sources<'a> {
     pub root: Option<&'a Path>,
     /// The active file's line count, for Go to line.
     pub lines: Option<usize>,
+    /// The symbols for the symbol modes, and a number that changes when they do.
+    pub symbols: &'a [Symbol],
+    pub symbols_gen: u64,
 }
 
 /// One palette row. Rows without a pick are notes (`Indexing…`).
 #[derive(Clone)]
 struct Row {
     glyph: Option<FileGlyph>,
+    /// A symbol's kind glyph colour.
+    mark: Option<Color32>,
     title: String,
     /// Char positions in `title` that matched the query.
     bold: Vec<usize>,
@@ -698,6 +757,7 @@ impl Palette {
             .map_or_else(String::new, |d| d.display().to_string());
         Row {
             glyph: Some(FileGlyph::for_path(path)),
+            mark: None,
             title: name,
             bold: bold.to_vec(),
             after: dir,
@@ -706,8 +766,19 @@ impl Palette {
         }
     }
 
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
     fn rows(&mut self, ctx: &egui::Context, src: &Sources<'_>) -> Vec<Row> {
-        let generation = src.index.map(|i| i.generation);
+        let generation = match self.mode {
+            Mode::Symbols | Mode::WorkspaceSymbols => Some(src.symbols_gen),
+            _ => src.index.map(|i| i.generation),
+        };
         let key = (self.mode, self.query.clone(), generation);
         let building = src.index.and_then(FileIndex::building);
         if building.is_none()
@@ -729,6 +800,7 @@ impl Palette {
                     .into_iter()
                     .map(|(_, _, e, bold)| Row {
                         glyph: None,
+                        mark: None,
                         title: e.title.to_owned(),
                         bold,
                         after: String::new(),
@@ -746,6 +818,7 @@ impl Palette {
                 if let Some(n) = building {
                     rows.push(Row {
                         glyph: None,
+                        mark: None,
                         title: format!("Indexing… {n} files"),
                         bold: Vec::new(),
                         after: String::new(),
@@ -777,6 +850,7 @@ impl Palette {
             Mode::Line => match (parse_line(&self.query), src.lines) {
                 (None, Some(m)) if !self.query.trim().is_empty() => vec![Row {
                     glyph: None,
+                    mark: None,
                     title: format!("Type a line number between 1 and {m}"),
                     bold: Vec::new(),
                     after: String::new(),
@@ -785,6 +859,32 @@ impl Palette {
                 }],
                 _ => Vec::new(),
             },
+            Mode::Symbols | Mode::WorkspaceSymbols => {
+                let mut found: Vec<(i32, usize, Vec<usize>)> = src
+                    .symbols
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| fuzzy(&self.query, &s.name).map(|(sc, p)| (sc, i, p)))
+                    .collect();
+                // An empty query keeps the server's order (the file's, for Ctrl+Shift+O).
+                found.sort_by_key(|(sc, i, _)| (std::cmp::Reverse(*sc), *i));
+                found
+                    .into_iter()
+                    .take(MAX_ROWS)
+                    .map(|(_, i, bold)| {
+                        let s = &src.symbols[i];
+                        Row {
+                            glyph: None,
+                            mark: Some(s.colour),
+                            title: s.name.clone(),
+                            bold,
+                            after: s.detail.clone(),
+                            right: String::new(),
+                            pick: Some(Pick::Symbol(s.path.clone(), s.line, s.col)),
+                        }
+                    })
+                    .collect()
+            }
         };
         self.cache = Some((key, rows.clone()));
         rows
@@ -828,10 +928,15 @@ impl Palette {
             (Mode::Files, _) => "Go to file".to_owned(),
             (Mode::Line, Some(m)) => format!("Line number, 1 to {m}"),
             (Mode::Line, None) => "Line number".to_owned(),
+            (Mode::Symbols, _) => "Go to symbol in file".to_owned(),
+            (Mode::WorkspaceSymbols, _) => "Go to symbol in folder".to_owned(),
         };
         let empty = match self.mode {
             Mode::Commands => "No matching commands",
             Mode::Files if !self.query.trim().is_empty() => "No matching files",
+            Mode::Symbols | Mode::WorkspaceSymbols if !self.query.trim().is_empty() => {
+                "No matching symbols"
+            }
             _ => "",
         };
 
@@ -885,6 +990,15 @@ impl Palette {
                     let mut x = rect.left() + 10.0;
                     if let Some(g) = row.glyph {
                         paint::file_glyph(p, pos2(x + 7.0, rect.center().y), g);
+                        x += 22.0;
+                    }
+                    if let Some(c) = row.mark {
+                        // The completion popup's kind glyph (§4.28).
+                        p.rect_filled(
+                            Rect::from_center_size(pos2(x + 7.0, rect.center().y), vec2(7.0, 7.0)),
+                            2.0,
+                            c,
+                        );
                         x += 22.0;
                     }
                     let mut job = egui::text::LayoutJob::default();
@@ -1114,7 +1228,8 @@ when = \"editor\"
                 When::Tree,
                 vec![press(Key::F2, Modifiers::NONE)]
             ),
-            Ok(None)
+            Ok(Some(Command::Rename)),
+            "the editor-only binding doesn't fire in the tree; the default does"
         );
         assert_eq!(
             dispatch(
@@ -1170,12 +1285,23 @@ when = \"editor\"
         let keymap = Keymap::default();
         let root = Path::new("/p");
         let recent = [root.join("src/init.luau")];
+        let sym = |name: &str, line| Symbol {
+            name: name.into(),
+            detail: "Util".into(),
+            colour: theme::SYN_FUNCTION,
+            path: root.join("src/Util.luau"),
+            line,
+            col: 10,
+        };
+        let symbols = [sym("add", 2), sym("greeting", 5), sym("addAll", 9)];
         let src = Sources {
             keymap: &keymap,
             index: None,
             recent: &recent,
             root: Some(root),
             lines: Some(40),
+            symbols: &symbols,
+            symbols_gen: 1,
         };
         let frame = |p: &mut Palette, events: Vec<egui::Event>| {
             let input = egui::RawInput {
@@ -1233,5 +1359,19 @@ when = \"editor\"
         );
         assert!(p.open);
         assert_eq!(parse_line(" 5 "), Some((5, 1)));
+        // Symbols: an empty query keeps the server's order; typing filters.
+        p.show(Mode::Symbols);
+        frame(&mut p, vec![]);
+        assert_eq!(
+            frame(&mut p, vec![key_ev(Key::Enter)]),
+            Some(Pick::Symbol(root.join("src/Util.luau"), 2, 10))
+        );
+        p.show(Mode::WorkspaceSymbols);
+        frame(&mut p, vec![text("gre")]);
+        assert_eq!(p.query(), "gre");
+        assert_eq!(
+            frame(&mut p, vec![key_ev(Key::Enter)]),
+            Some(Pick::Symbol(root.join("src/Util.luau"), 5, 10))
+        );
     }
 }

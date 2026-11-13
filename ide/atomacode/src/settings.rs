@@ -14,13 +14,18 @@ const TRUST_FILE: &str = "trusted-folders.toml";
 /// Written when the user opens a settings file that does not exist yet.
 pub const SETTINGS_TEMPLATE: &str = "\
 # AtomaCode settings. User settings apply everywhere; a folder's .atomacode/settings.toml
-# overrides them for that folder. Sections that run programs ([lsp], [agents], [terminal])
+# overrides them for that folder. Sections that run programs ([lsp], [format], [agents],
+# [terminal])
 # apply from a folder's file only after \"Trust this folder\". See docs/decisions/0007.
 
 [editor]
 # auto_save = \"off\"          # \"off\", \"after_delay\" or \"focus_change\"
 # auto_save_delay_ms = 1000
 # hot_exit = true            # keep unsaved edits on quit and restore them next time
+
+# [format]
+# on_save = false            # StyLua before each Ctrl+S on .lua and .luau files
+# stylua = \"stylua\"          # the StyLua program: a name on PATH or a path
 ";
 
 /// Written when the user opens the keymap file and it does not exist yet.
@@ -98,6 +103,8 @@ pub struct Settings {
     /// Sections that run programs, reserved for the LSP client (M6), agents (M5) and the
     /// terminal (M8). From a workspace file only once the folder is trusted.
     pub lsp: Option<toml::Table>,
+    /// `[format]`: StyLua (ADR 0012 decision 10).
+    pub format: Option<toml::Table>,
     pub agents: Option<toml::Table>,
     pub terminal: Option<toml::Table>,
 }
@@ -109,6 +116,7 @@ impl Default for Settings {
             auto_save_delay: Duration::from_millis(1000),
             hot_exit: true,
             lsp: None,
+            format: None,
             agents: None,
             terminal: None,
         }
@@ -132,6 +140,7 @@ struct Layer {
     #[serde(default)]
     editor: EditorLayer,
     lsp: Option<toml::Table>,
+    format: Option<toml::Table>,
     agents: Option<toml::Table>,
     terminal: Option<toml::Table>,
 }
@@ -215,6 +224,7 @@ pub fn load(
         }
         for (name, table) in [
             ("lsp", layer.lsp),
+            ("format", layer.format),
             ("agents", layer.agents),
             ("terminal", layer.terminal),
         ] {
@@ -234,6 +244,7 @@ pub fn load(
             }
             match name {
                 "lsp" => s.lsp = Some(table),
+                "format" => s.format = Some(table),
                 "agents" => s.agents = Some(table),
                 _ => s.terminal = Some(table),
             }

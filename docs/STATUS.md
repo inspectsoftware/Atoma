@@ -346,6 +346,39 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Visual check** of the release build with the real luau-lsp, from screenshots taken with a temporary hook (reverted): the completion popup after `Util.`, and the signature card `function Util.add(a: number, b: number): number` with `a: number` in semibold above the caret.
       - Finding: egui counts a widget as focused only while the OS window has focus, so a background window draws no caret and no popups. The first scripted run lacked window focus; that is how the app should behave.
     - **Not checked yet:** the hover card and definition jump in the running app (unit-tested only); typing by hand.
+    - `intel.rs` is the roadmap's `completion.rs`: it grew to hold every §4.28 popup.
+  - **M6c done (2026-11-13): the rest and the gates.** M6's CI gate runs from this commit on.
+    - **Symbols:** `Go to symbol in file` (Ctrl+Shift+O) and `Go to symbol in folder` (Ctrl+T) are palette modes. Nested symbols are flattened with their parent as the detail. The folder is asked 150 ms after the last key.
+    - **Rename (F2):** a field over the word. Enter sends `textDocument/rename`. The `WorkspaceEdit` applies as Replace all does (`Editors::change_file`): open buffers get one undo step, other files the crash-safe save. A change to more than one file, or to a file that isn't open, asks first in Replace all's sheet.
+    - **Code actions (Ctrl+.):** a menu below the caret, preferred actions first with a mint dot. An action without its edit is resolved (`codeAction/resolve`) when picked, and its command goes out after its edit (`workspace/executeCommand`). The light bulb dot shows in the gutter 300 ms after the caret stops, for quick fixes and preferred actions.
+    - **Format document (Shift+Alt+F):** `format.rs` runs `stylua --search-parent-directories -` from the file's folder, through `proc.rs`, stopped after 5 s. The output goes in as one undo step. `[format] on_save` (off by default) and `[format] stylua` are trust-gated like `[lsp]`.
+    - **The client now advertises** `documentSymbol` (hierarchical), `rename`, `codeAction` (literals, `isPreferred`, data, resolve of `edit`), `workspace/symbol`, `workspaceEdit.documentChanges` and `executeCommand`.
+    - **Bugs found and fixed:**
+      - A file of exactly `max_lines` lines with a final line break counted one line more, so a 100,000-line file got no server. It now counts lines as a person does.
+      - **A crash from M6b:** with the mouse resting on a char whose hover was already asked, the hover timer computed `Duration::from_secs_f64(inf)` and panicked. The scripted screenshots hit it.
+      - The definitions download had no stall guard. curl now gets `--connect-timeout 20 --speed-limit 1024 --speed-time 30`.
+    - **What luau-lsp 1.70.1 does** [measured]:
+      - it offers document and workspace symbols, rename, and code actions with `resolveProvider`;
+      - it renames a local (3 edits for `Util` in the fixture) but answers `Unable to find symbol to rename` for a table field;
+      - it offers `Sort requires`, `Sort services`, `Extract to local variable`, `Extract to function` and `Inline variable` without quick fixes, and Extract has its edit only once resolved.
+    - **Tests:** 175 pass (6 new); 12 ignored. `cargo fmt` and clippy `-D warnings` are clean. The LSP, intel, Problems, format and palette tests passed 10 runs in a row.
+      - Against the fake server: symbols for the file and the folder; rename across an open and a closed file, with one undo step; code actions sorted, applied, resolved and executed; the light bulb; the rename field and Esc.
+      - The real StyLua 2.6.0 (ignored, `ATOMACODE_STYLUA`): the project's `stylua.toml` from a subfolder, a parse error's message, and 240 KB through the pipes.
+      - **The real luau-lsp 1.70.1** (ignored, run locally, and in CI from now on): everything M6b checked, plus symbols, renaming a local, a resolved Extract, and `game:` completing `GetService` with the Roblox definitions that `download_definitions` fetched.
+        - Locally the 7.4 MB docs file failed to download on this network (`Connection was reset` after 9.5 min). The test ran with the definitions file from the same function (`ATOMACODE_LUAU_STATE`).
+    - **Benchmark** (roadmap M6 gate, `bench_code_view_with_lsp`, release, this machine), CPU ms per frame. Each frame also polls and syncs the server and runs `Intel::frame`:
+
+      | 100k lines | keystroke median | p95 | max |
+      |---|---|---|---|
+      | no server | 0.20 | 3.03 | 44.86 |
+      | fake server | 0.27 | 3.73 | 47.31 |
+      | luau-lsp 1.70.1 | 0.24 | 3.41 | 49.65 |
+
+      The gate is a median under 8 ms. The max is the first keystroke, with or without a server. Not covered: diagnostics arriving while typing (the run is under a second; a luau-lsp recheck at this size takes about 1.2 s).
+    - **CI:** a `Real luau-lsp tests` step runs the ignored real-server tests on the luau-lsp each build downloads and checks against `installer/luau-lsp.txt`, on all 3 OSes.
+    - **Visual check** of the release build with the real luau-lsp, from screenshots taken with a temporary hook (reverted): the rename field over `Util`, the code-action menu with luau-lsp's 4 actions, and `Go to symbol in file` with the fixture's 7 symbols.
+      - Finding: the rename field opens with the caret after the word, not the word selected. egui 0.37 collapsed a preset selection, both before and after the field took focus (tested headless). It's in `docs/KNOWN_ISSUES.md`.
+    - **Not checked yet:** typing a rename and applying a code action by hand; format on save in the running app; the macOS and Linux runs of the new CI step.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

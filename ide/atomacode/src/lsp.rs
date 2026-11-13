@@ -56,6 +56,16 @@ pub struct LspSettings {
     pub max_lines: usize,
 }
 
+/// The lines a person counts: a final line break doesn't start another line.
+fn line_count(rope: &ropey::Rope) -> usize {
+    let n = rope.len_lines();
+    if n > 1 && rope.line(n - 1).len_chars() == 0 {
+        n - 1
+    } else {
+        n
+    }
+}
+
 /// `definitions/` in the state folder.
 pub fn definitions_dir(state: &Path) -> PathBuf {
     state.join("definitions")
@@ -82,7 +92,10 @@ pub fn download_definitions(state: &Path) -> Result<(), String> {
         let mut cmd = crate::proc::command("curl").map_err(|_| {
             "curl was not found on PATH, so the definitions can't be downloaded.".to_owned()
         })?;
-        cmd.args(["-fsSL", "--retry", "2", "-o"])
+        // A stalled connection (under 1 KB/s for 30 s) fails instead of waiting forever;
+        // a slow one still finishes (the docs file is 7.4 MB).
+        cmd.args(["-fsSL", "--retry", "2", "--connect-timeout", "20"])
+            .args(["--speed-limit", "1024", "--speed-time", "30", "-o"])
             .arg(&part)
             .arg(url)
             .stdin(std::process::Stdio::null())
@@ -483,7 +496,11 @@ impl Server {
                     "configuration": true,
                     "workspaceFolders": true,
                     "didChangeConfiguration": {"dynamicRegistration": true},
-                    "didChangeWatchedFiles": {"dynamicRegistration": true}
+                    "didChangeWatchedFiles": {"dynamicRegistration": true},
+                    "symbol": {},
+                    // No `applyEdit`: edits arrive in the rename or code action itself.
+                    "workspaceEdit": {"documentChanges": true},
+                    "executeCommand": {}
                 },
                 "window": {"workDoneProgress": true},
                 "textDocument": {
@@ -507,7 +524,18 @@ impl Server {
                         }
                     },
                     "definition": {"linkSupport": true},
-                    "references": {}
+                    "references": {},
+                    "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+                    "rename": {},
+                    "codeAction": {
+                        "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
+                            "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                            "refactor.rewrite", "source", "source.organizeImports"
+                        ]}},
+                        "isPreferredSupport": true,
+                        "dataSupport": true,
+                        "resolveSupport": {"properties": ["edit"]}
+                    }
                 }
             }
         });
@@ -1076,7 +1104,7 @@ impl Lsp {
             if self.checked.insert(key.clone()) {
                 let rope = b.text.rope();
                 let name = b.path.file_name().unwrap_or_default().to_string_lossy();
-                let reason = if rope.len_lines() > self.settings.max_lines {
+                let reason = if line_count(rope) > self.settings.max_lines {
                     Some(format!(
                         "{name} is over {} lines: language features are off for it.",
                         self.settings.max_lines
@@ -1282,7 +1310,7 @@ pub(crate) mod tests {
     pub(crate) struct Seen {
         /// Each open document's text, as the server rebuilt it from the changes.
         pub(crate) texts: HashMap<String, String>,
-        methods: Vec<String>,
+        pub(crate) methods: Vec<String>,
         /// Answers to the server's own requests, by method.
         answers: HashMap<String, Value>,
         watched: Vec<Value>,
@@ -1361,7 +1389,12 @@ pub(crate) mod tests {
                                     "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
                                     "hoverProvider": true,
                                     "definitionProvider": true,
-                                    "referencesProvider": true
+                                    "referencesProvider": true,
+                                    "documentSymbolProvider": true,
+                                    "workspaceSymbolProvider": true,
+                                    "renameProvider": true,
+                                    "codeActionProvider": {"resolveProvider": true},
+                                    "executeCommandProvider": {"commands": ["fake.cmd"]}
                                 },
                                 "serverInfo": {"name": "fake", "version": "9.9"}
                             }}),
@@ -1441,6 +1474,81 @@ pub(crate) mod tests {
                                 {"uri": uri, "range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 10}}},
                                 {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
                             ]}),
+                        );
+                    }
+                    // The word at line 0, 6..10 renamed, plus a line in `Other.luau` beside it.
+                    "textDocument/rename" => {
+                        let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap();
+                        let other = format!("{}/Other.luau", &uri[..uri.rfind('/').unwrap()]);
+                        let name = &msg["params"]["newName"];
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": {"changes": {
+                                uri: [{"range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 10}}, "newText": name}],
+                                other: [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 4}}, "newText": name}]
+                            }}}),
+                        );
+                    }
+                    // A quick fix with an edit, and a preferred command-only action.
+                    "textDocument/codeAction" => {
+                        let uri = msg["params"]["textDocument"]["uri"].clone();
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                                {"title": "Add a comment", "kind": "quickfix", "edit": {"documentChanges": [{
+                                    "textDocument": {"uri": uri, "version": null},
+                                    "edits": [{"range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 0}}, "newText": "-- fixed\n"}]
+                                }]}},
+                                {"title": "Run it", "isPreferred": true, "command": {"title": "Run it", "command": "fake.cmd", "arguments": [1]}},
+                                {"title": "Extract", "kind": "refactor.extract", "data": {"uri": uri}}
+                            ]}),
+                        );
+                    }
+                    // The edit an unresolved action left out.
+                    "codeAction/resolve" => {
+                        let mut a = msg["params"].clone();
+                        let uri = a["data"]["uri"].as_str().unwrap().to_owned();
+                        a["edit"] = json!({"changes": {uri: [
+                            {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "--x\n"}
+                        ]}});
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": a}),
+                        );
+                    }
+                    "workspace/executeCommand" => out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": null}),
+                    ),
+                    // Nested symbols, with a column after an astral char on its line.
+                    "textDocument/documentSymbol" => out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": [{
+                            "name": "Util", "kind": 13,
+                            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 1, "character": 0}},
+                            "selectionRange": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 10}},
+                            "children": [{
+                                "name": "add", "kind": 12,
+                                "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 9}},
+                                "selectionRange": {"start": {"line": 1, "character": 3}, "end": {"line": 1, "character": 6}}
+                            }]
+                        }]}),
+                    ),
+                    // Flat symbols in every open file whose name holds the query.
+                    "workspace/symbol" => {
+                        let q = msg["params"]["query"].as_str().unwrap_or_default();
+                        let found: Vec<Value> = s
+                            .texts
+                            .keys()
+                            .filter(|_| "greeting".contains(q))
+                            .map(|uri| json!({
+                                "name": "greeting", "kind": 12, "containerName": "Util",
+                                "location": {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}}
+                            }))
+                            .collect();
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": found}),
                         );
                     }
                     "textDocument/references" => {
@@ -1565,6 +1673,13 @@ pub(crate) mod tests {
         });
         lsp.set_folder(Some(root.to_path_buf()));
         (lsp, seen, starts)
+    }
+
+    /// The fake server with the default line limit, for the benchmark's big files.
+    pub(crate) fn fake_lsp_unlimited(root: &Path) -> Lsp {
+        let (mut lsp, _, _) = fake_lsp(root, false, 2);
+        lsp.settings.max_lines = DEFAULT_MAX_LINES;
+        lsp
     }
 
     /// Polls and syncs until `done`, as the app does each frame; fails after 10 s.
@@ -1812,6 +1927,13 @@ pub(crate) mod tests {
         lsp.sync(&e, &mut again);
         assert!(again.is_empty());
         assert!(seen.lock().unwrap().methods.is_empty());
+        // Exactly at the limit is not over it: the final line break starts no line.
+        assert_eq!(
+            line_count(&ropey::Rope::from_str(&"x\n".repeat(1_000))),
+            1_000
+        );
+        assert_eq!(line_count(&ropey::Rope::from_str("x\ny")), 2);
+        assert_eq!(line_count(&ropey::Rope::from_str("")), 1);
     }
 
     #[test]
@@ -1852,6 +1974,53 @@ pub(crate) mod tests {
 
     /// Against the real luau-lsp on the S2 fixture (research 0008): a cross-file type error
     /// through the sourcemap, then an incremental edit that fixes it. Needs the server:
+    /// Downloads the Roblox definitions (network, curl), then `game:` completes `GetService`
+    /// (roadmap M6's CI gate). `ATOMACODE_LUAU_STATE` names a state folder that already has
+    /// them, to skip the download.
+    #[test]
+    #[ignore]
+    fn real_luau_lsp_completes_game_with_the_roblox_definitions() {
+        let exe = std::env::var("ATOMACODE_LUAU_LSP").expect("ATOMACODE_LUAU_LSP");
+        let root = temp_folder("real-game");
+        let state = match std::env::var_os("ATOMACODE_LUAU_STATE") {
+            Some(s) => PathBuf::from(s),
+            None => {
+                let s = root.join("state");
+                download_definitions(&s).unwrap();
+                s
+            }
+        };
+        let main = root.join("Main.server.luau");
+        std::fs::write(&main, "local x = game:").unwrap();
+        let mut e = Editors::new();
+        e.open(&main).unwrap();
+        let mut lsp = Lsp::new(None);
+        let (mut s, _) = from_settings(None, Some(&state));
+        s.servers[0].command = exe;
+        lsp.set_settings(s);
+        lsp.set_folder(Some(root.clone()));
+        let mut out = Vec::new();
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut asked = None;
+        let labels = loop {
+            assert!(Instant::now() < until, "no completion: {out:?}");
+            lsp.poll(&mut out);
+            lsp.sync(&e, &mut out);
+            if asked.is_none() && lsp.capabilities(&main).is_some() {
+                let params = json!({"textDocument": {"uri": path_to_uri(&main)},
+                    "position": {"line": 0, "character": 15},
+                    "context": {"triggerKind": 2, "triggerCharacter": ":"}});
+                asked = lsp.request(&e.bufs[0], "textDocument/completion", params);
+            }
+            if let Some(a) = asked.as_ref().and_then(|id| lsp.answer(id)) {
+                break a.unwrap().to_string();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(labels.contains("\"GetService\""), "{labels:.400}");
+        lsp.shutdown();
+    }
+
     /// `ATOMACODE_LUAU_LSP=path\to\luau-lsp.exe cargo test -p atomacode real_luau -- --ignored`
     #[test]
     #[ignore]
@@ -1940,7 +2109,13 @@ pub(crate) mod tests {
             help["signatures"].as_array().is_some_and(|s| !s.is_empty()),
             "{help}"
         );
-        let def = ask(&mut lsp, &e, "textDocument/definition", pos, &mut out);
+        let def = ask(
+            &mut lsp,
+            &e,
+            "textDocument/definition",
+            pos.clone(),
+            &mut out,
+        );
         let first = def
             .as_array()
             .and_then(|a| a.first())
@@ -1951,6 +2126,56 @@ pub(crate) mod tests {
             .or(first["targetUri"].as_str())
             .unwrap_or_default();
         assert!(uri.ends_with("Util.luau"), "{first}");
+        // M6c: the file's symbols, the folder's, renaming a local, and an Extract action that
+        // has its edit only once resolved.
+        let file = json!({"textDocument": {"uri": path_to_uri(&main)}});
+        let syms = ask(
+            &mut lsp,
+            &e,
+            "textDocument/documentSymbol",
+            file.clone(),
+            &mut out,
+        );
+        assert!(syms.to_string().contains("\"name\":\"Util\""), "{syms}");
+        let ws = ask(
+            &mut lsp,
+            &e,
+            "workspace/symbol",
+            json!({"query": "add"}),
+            &mut out,
+        );
+        assert!(
+            ws.to_string().contains("Util.add") && ws.to_string().contains("Util.luau"),
+            "{ws}"
+        );
+        let mut rn = file.clone();
+        rn["position"] = json!({"line": 1, "character": 7});
+        rn["newName"] = json!("plus");
+        let renamed = ask(&mut lsp, &e, "textDocument/rename", rn, &mut out);
+        let edits: lsp_types::WorkspaceEdit = serde_json::from_value(renamed).unwrap();
+        let n: usize = edits
+            .changes
+            .unwrap_or_default()
+            .values()
+            .map(Vec::len)
+            .sum();
+        assert_eq!(n, 3, "the local and its two uses");
+        let mut ca = file;
+        ca["range"] =
+            json!({"start": {"line": 4, "character": 10}, "end": {"line": 4, "character": 24}});
+        ca["context"] = json!({"diagnostics": [], "triggerKind": 1});
+        let actions = ask(&mut lsp, &e, "textDocument/codeAction", ca, &mut out);
+        let extract = actions
+            .as_array()
+            .and_then(|a| a.iter().find(|a| a["title"] == "Extract to local variable"))
+            .cloned()
+            .unwrap_or_else(|| panic!("{actions}"));
+        assert!(extract.get("edit").is_none(), "{extract}");
+        let resolved = ask(&mut lsp, &e, "codeAction/resolve", extract, &mut out);
+        assert!(
+            resolved["edit"].to_string().contains("newText"),
+            "{resolved}"
+        );
         // `Util2.add(1, "two")` becomes `Util2.add(1, 2)`.
         let doc = &mut e.bufs[0].text;
         let text = doc.text();

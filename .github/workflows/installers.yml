@@ -58,6 +58,18 @@ jobs:
         if: runner.os != 'Windows'
         run: bash scripts/build-installer.sh
 
+      # Roadmap M6's gate, on the luau-lsp the build just downloaded and checked against
+      # installer/luau-lsp.txt: a cross-file diagnostic and definition on the S2 fixture,
+      # completion after `game:` with the Roblox definitions (downloaded), signature help,
+      # symbols, rename and a resolved code action.
+      - name: Real luau-lsp tests
+        shell: bash
+        run: |
+          exe=$(ls target/installer/luau-lsp-*/luau-lsp.exe target/luau-lsp-*/luau-lsp 2>/dev/null | head -1)
+          exe="$PWD/$exe"
+          if command -v cygpath >/dev/null; then exe=$(cygpath -w "$exe"); fi
+          ATOMACODE_LUAU_LSP="$exe" cargo test -p atomacode real_luau -- --ignored
+
       # Install what was built, the way a user would, check what it installed, and remove it.
       - name: Install and smoke-test (Windows)
         if: runner.os == 'Windows'

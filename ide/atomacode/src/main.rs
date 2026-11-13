@@ -19,6 +19,7 @@ mod diff;
 mod editor;
 mod files;
 mod find;
+mod format;
 mod index;
 mod intel;
 mod link;

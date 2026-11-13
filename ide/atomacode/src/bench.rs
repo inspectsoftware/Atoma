@@ -287,6 +287,83 @@ fn code_view_report(lines: usize) -> Report {
     }
 }
 
+/// The code view with a language server attached (roadmap M6 gate): each frame also polls
+/// and syncs the server and runs code intelligence, as the app does. The real luau-lsp when
+/// `ATOMACODE_LUAU_LSP` is set, else the in-process fake server.
+fn lsp_report(lines: usize) -> Report {
+    use crate::intel::Intel;
+    use crate::lsp::Lsp;
+    let ctx = Context::default();
+    theme::install(&ctx);
+    let root = crate::lsp::tests::temp_folder(&format!("bench-{lines}"));
+    let text = luau_file(lines);
+    let bytes = text.len();
+    let (mut e, path) = crate::lsp::tests::open(&root, "Bench.luau", &text);
+    let mut lsp = match std::env::var("ATOMACODE_LUAU_LSP") {
+        Ok(exe) => {
+            let mut lsp = Lsp::new(None);
+            let (mut s, _) = crate::lsp::from_settings(None, None);
+            s.servers[0].command = exe;
+            lsp.set_settings(s);
+            lsp.set_folder(Some(root.clone()));
+            lsp
+        }
+        Err(_) => crate::lsp::tests::fake_lsp_unlimited(&root),
+    };
+    let mut intel = Intel::default();
+    let mid = e.bufs[0].text.rope().len_chars() / 2;
+    e.bufs[0]
+        .text
+        .set_selections(Selections::single(Selection::caret(mid)));
+    e.bufs[0].view.request_focus();
+    let mut t = 0.0;
+    let mut step = |t: &mut f64, events, e: &mut crate::editor::Editors, lsp: &mut Lsp| {
+        frame(&ctx, t, events, &mut |ui| {
+            let b = &mut e.bufs[0];
+            b.view.show(ui, &mut b.text);
+            let mut out = Vec::new();
+            lsp.poll(&mut out);
+            lsp.sync(e, &mut out);
+            black_box(intel.frame(ui.ctx(), lsp, e));
+        })
+    };
+    // Until the server has the file open, then the warm-up frames.
+    let until = Instant::now() + std::time::Duration::from_secs(60);
+    while lsp.capabilities(&path).is_none() {
+        assert!(Instant::now() < until, "the server never started");
+        step(&mut t, vec![], &mut e, &mut lsp);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for _ in 0..5 {
+        step(&mut t, vec![], &mut e, &mut lsp);
+    }
+    let keystroke = (0..KEYSTROKES)
+        .map(|_| step(&mut t, vec![Event::Text("x".into())], &mut e, &mut lsp))
+        .collect();
+    let idle = (0..IDLE)
+        .map(|_| step(&mut t, vec![], &mut e, &mut lsp))
+        .collect();
+    let scroll = (0..SCROLLS)
+        .map(|k| {
+            e.bufs[0].view.scroll_to(k as f32 * 400.0);
+            step(&mut t, vec![], &mut e, &mut lsp)
+        })
+        .collect();
+    assert_eq!(
+        e.bufs[0].text.rope().len_bytes(),
+        bytes + KEYSTROKES,
+        "keystrokes were not applied"
+    );
+    lsp.shutdown();
+    Report {
+        lines,
+        bytes,
+        keystroke: Stats::of(keystroke),
+        idle: Stats::of(idle),
+        scroll: Stats::of(scroll),
+    }
+}
+
 pub fn print(name: &str, reports: &[Report]) {
     println!("\n{name}: CPU ms per frame (median p95 max)");
     println!(
@@ -335,6 +412,20 @@ mod tests {
     fn bench_code_view() {
         let reports: Vec<Report> = SIZES.iter().map(|&n| code_view_report(n)).collect();
         print("Code view (ADR 0006)", &reports);
+    }
+
+    /// Roadmap M6 gate: 100k lines with a server attached, median under 8 ms per keystroke.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_code_view_with_lsp() {
+        let reports: Vec<Report> = SIZES.iter().map(|&n| lsp_report(n)).collect();
+        let server = match std::env::var("ATOMACODE_LUAU_LSP") {
+            Ok(_) => "luau-lsp",
+            Err(_) => "fake server",
+        };
+        print(&format!("Code view with LSP ({server})"), &reports);
+        let big = reports.last().unwrap();
+        assert!(big.keystroke.median < 8.0, "{}", big.keystroke);
     }
 
     #[test]

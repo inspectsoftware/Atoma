@@ -82,6 +82,8 @@ pub struct Decorations {
     /// Wavy underlines (§4.28): char ranges sorted by start, and their colour. An empty
     /// range underlines the char after it.
     pub squiggles: Vec<(Range<usize>, egui::Color32)>,
+    /// The 0-based line whose gutter shows the code-action light bulb (§4.28).
+    pub bulb: Option<usize>,
 }
 
 /// A wavy underline from `x0` to `x1` at `y`: 2px amplitude, 4px period.
@@ -732,6 +734,14 @@ impl CodeView {
                 m.font.clone(),
                 colour,
             );
+            if self.decorations.bulb == Some(l) {
+                // A 6px warn dot in the lane left of the numbers.
+                painter.circle_filled(
+                    pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0),
+                    3.0,
+                    theme::WARN,
+                );
+            }
         }
 
         self.caret_screen = caret_rect;

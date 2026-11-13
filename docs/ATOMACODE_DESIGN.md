@@ -1120,7 +1120,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.28 Code intelligence (M6)
 
-**Status:** with ADR 0012 (accepted 2026-11-13). Everything here appears only for a file whose language has a running server. Squiggles, the chip, completion, hover, signature help, definition and references are built (M6a, M6b); where they differ is in `docs/KNOWN_ISSUES.md`. Symbols, rename, code actions and formatting come in M6c.
+**Status:** with ADR 0012 (accepted 2026-11-13). Everything here appears only for a file whose language has a running server. All of it is built (M6a to M6c); where it differs is in `docs/KNOWN_ISSUES.md`.
 
 **Squiggles.** A wavy 1.2px underline under the range: 2px amplitude, 4px period, at the text's baseline + 2.
 - Colours: error, warn, and text.muted for information and hints.
@@ -1171,7 +1171,9 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 **Code actions (Ctrl+.).**
 - A menu at the caret in the completion popup's frame, listing the actions' titles; preferred ones come first, with a mint dot.
-- A light-bulb glyph (a 6px warn dot) in the gutter on the caret line shows that actions exist. It is asked for 300 ms after the caret stops.
+- A light-bulb glyph (a 6px warn dot) in the gutter on the caret line shows that a quick fix or a preferred action exists. It is asked for 300 ms after the caret stops. Other actions (luau-lsp's Sort and Extract, offered on every line) show only in the Ctrl+. menu.
+- An action that comes without its edit is resolved (`codeAction/resolve`) when picked.
+- **Format document (Shift+Alt+F)** runs StyLua (ADR 0012 decision 10); its states are in the table below.
 
 **Language server chip** (status bar, after the link chip).
 - 18px, bg.raised, 1px line.strong. The server's name (`Luau`) in 12px text.secondary.
@@ -1301,6 +1303,14 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Ctrl+Shift+F | **M2b.** Show the Search view and focus its query (§4.23) |
 | Ctrl+Alt+B | **M5.** Show the agent panel and focus its composer; pressed again, hide it (ADR 0008, §4.26) |
 | Agent composer, focused | **M5.** Enter sends, Shift+Enter adds a line, and Esc stops a running turn or returns to the editor (§4.26) |
+| Ctrl+Shift+M | **M6.** Show Problems (§4.27) |
+| Ctrl+Space | **M6.** Show completions (§4.28) |
+| F12 / Ctrl+Click, Shift+F12 | **M6.** Go to definition, find all references (§4.28) |
+| Ctrl+Shift+O / Ctrl+T | **M6.** Go to symbol in file / in folder (§4.28) |
+| F2 | **M6.** Rename symbol (§4.28) |
+| Ctrl+. | **M6.** Show code actions (§4.28) |
+| Shift+Alt+F | **M6.** Format document with StyLua (§4.28) |
+| Completion list, code-action menu | **M6.** Up / Down move, Enter or Tab picks, Esc closes. Signature help: Alt+Up / Alt+Down switch signatures. |
 | Ctrl+F / Ctrl+H | Find / find and replace (§4.21) |
 | F3 / Shift+F3 | Next / previous find match |
 | Ctrl+O | Open folder |

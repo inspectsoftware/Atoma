@@ -528,6 +528,35 @@ impl Editors {
         Some(ranges.len())
     }
 
+    /// Applies the change `make` builds from `path`'s text, as Replace all does (§4.23): in
+    /// its open buffer as one undo step, left dirty; else in the file, written with the
+    /// crash-safe save. `make` gives `None` when it can't build one.
+    pub fn change_file(
+        &mut self,
+        path: &Path,
+        make: impl FnOnce(&Document) -> Option<ChangeSet>,
+    ) -> Result<(), String> {
+        const BAD: &str = "the edits overlap or fall outside the file";
+        if let Some(i) = self.find(path) {
+            let b = &mut self.bufs[i];
+            let cs = make(&b.text).ok_or(BAD)?;
+            b.text.edit(cs, EditKind::Other, 0.0);
+            b.dirty = true;
+            b.edited_at = Some(Instant::now());
+            return Ok(());
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut doc = Document::new(&text);
+        let cs = make(&doc).ok_or(BAD)?;
+        doc.edit(cs, EditKind::Other, 0.0);
+        write_atomic(path, doc.text().as_bytes()).map_err(|e| e.to_string())
+    }
+
+    /// Whether `path` is open in a tab.
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.find(path).is_some()
+    }
+
     /// An open buffer's text, unsaved edits included: what an agent's `fs/read_text_file`
     /// gets (ADR 0010 decision 7). `None` when `path` is not open.
     pub fn text_of(&self, path: &Path) -> Option<String> {
@@ -540,15 +569,24 @@ impl Editors {
     /// leaves the buffer dirty with its NOT SAVED banner).
     pub fn agent_write(&mut self, path: &Path, text: &str) -> Option<Status> {
         let i = self.find(path)?;
+        self.replace_text(i, text);
+        self.bufs[i].dirty = true;
+        Some(self.save(i))
+    }
+
+    /// Replaces buffer `i`'s text with `text` as one undo step that touches only the lines
+    /// that differ (an agent's write, a formatter's output). Returns whether anything changed.
+    pub fn replace_text(&mut self, i: usize, text: &str) -> bool {
         let b = &mut self.bufs[i];
         let before = b.text.text();
-        if before != text {
-            b.text
-                .edit(crate::diff::change_set(&before, text), EditKind::Other, 0.0);
-            b.edited_at = Some(Instant::now());
+        if before == text {
+            return false;
         }
+        b.text
+            .edit(crate::diff::change_set(&before, text), EditKind::Other, 0.0);
+        b.edited_at = Some(Instant::now());
         b.dirty = true;
-        Some(self.save(i))
+        true
     }
 
     /// The active buffer's selection as (path, first line, last line), 1-based, for the
