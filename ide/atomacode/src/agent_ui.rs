@@ -1140,7 +1140,7 @@ impl AgentPanel {
 
 /// Removes a press of `key` with no modifier held and says whether there was one.
 /// (`consume_key` would also take Shift+Enter, which must add a line.)
-fn take_bare_key(i: &mut egui::InputState, key: Key) -> bool {
+pub(crate) fn take_bare_key(i: &mut egui::InputState, key: Key) -> bool {
     let mut hit = false;
     i.events.retain(|e| match e {
         egui::Event::Key {

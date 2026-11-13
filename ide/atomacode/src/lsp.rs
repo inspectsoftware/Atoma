@@ -382,6 +382,9 @@ struct Server {
     initialized: bool,
     sync: TextDocumentSyncKind,
     version: Option<String>,
+    caps: Option<lsp_types::ServerCapabilities>,
+    /// Answers to feature requests (completion, hover...), by id, until collected.
+    answers: HashMap<i64, Result<Value, String>>,
     docs: HashMap<PathBuf, Doc>,
     /// File watchers the server registered, by registration id.
     watchers: Vec<(String, GlobSet)>,
@@ -405,6 +408,8 @@ impl Server {
             initialized: false,
             sync: TextDocumentSyncKind::NONE,
             version: None,
+            caps: None,
+            answers: HashMap::new(),
             docs: HashMap::new(),
             watchers: Vec::new(),
             progress: BTreeMap::new(),
@@ -483,7 +488,26 @@ impl Server {
                 "window": {"workDoneProgress": true},
                 "textDocument": {
                     "synchronization": {"didSave": true},
-                    "publishDiagnostics": {"versionSupport": true}
+                    "publishDiagnostics": {"versionSupport": true},
+                    "completion": {
+                        "completionItem": {
+                            "snippetSupport": true,
+                            "labelDetailsSupport": true,
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "insertReplaceSupport": true
+                        },
+                        "contextSupport": true
+                    },
+                    "hover": {"contentFormat": ["markdown", "plaintext"]},
+                    "signatureHelp": {
+                        "signatureInformation": {
+                            "documentationFormat": ["markdown", "plaintext"],
+                            "parameterInformation": {"labelOffsetSupport": true},
+                            "activeParameterSupport": true
+                        }
+                    },
+                    "definition": {"linkSupport": true},
+                    "references": {}
                 }
             }
         });
@@ -526,9 +550,23 @@ impl Server {
         match (method, id) {
             // A response to one of our requests.
             (None, Some(id)) => {
-                let Some(method) = id.as_i64().and_then(|i| self.pending.remove(&i)) else {
+                let Some(n) = id.as_i64() else { return };
+                let Some(method) = self.pending.remove(&n) else {
                     return;
                 };
+                if !matches!(method, "initialize" | "shutdown") {
+                    // A feature request: kept until its asker collects it.
+                    let answer = match msg.get("error") {
+                        Some(err) => Err(err
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("error")
+                            .to_owned()),
+                        None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                    };
+                    self.answers.insert(n, answer);
+                    return;
+                }
                 if let Some(err) = msg.get("error") {
                     let text = err
                         .get("message")
@@ -553,6 +591,7 @@ impl Server {
                         }
                         None => TextDocumentSyncKind::NONE,
                     };
+                    self.caps = result.as_ref().map(|r| r.capabilities.clone());
                     self.version = result.and_then(|r| r.server_info).and_then(|i| i.version);
                     self.notify("initialized", json!({}));
                     self.initialized = true;
@@ -898,6 +937,10 @@ fn first_line(s: &str) -> &str {
 
 // ---------------------------------------------------------------- the client
 
+/// A request in flight: the server's settings name and its id there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReqId(String, i64);
+
 /// A server as the status bar shows it (design §4.28).
 pub struct Chip {
     pub label: String,
@@ -1163,6 +1206,59 @@ impl Lsp {
         self.servers.iter().any(|s| s.state == ServerState::Ready)
     }
 
+    /// The ready server for `path`, if any.
+    fn ready_for(&self, path: &Path) -> Option<usize> {
+        let i = self.spec_for(path)?;
+        let name = &self.settings.servers[i].name;
+        self.servers
+            .iter()
+            .position(|s| s.spec.name == *name && s.initialized && s.conn.is_some())
+    }
+
+    /// The capabilities of the ready server for `path` (ADR 0012 decision 7: each feature
+    /// only when the server offers it).
+    pub fn capabilities(&self, path: &Path) -> Option<&lsp_types::ServerCapabilities> {
+        self.servers[self.ready_for(path)?].caps.as_ref()
+    }
+
+    /// Sends a request about `buf` to its server, after flushing the buffer's held changes,
+    /// so the server answers about the text on screen. `None` without a ready server.
+    pub fn request(
+        &mut self,
+        buf: &crate::editor::Buffer,
+        method: &'static str,
+        params: Value,
+    ) -> Option<ReqId> {
+        let i = self.ready_for(&buf.path)?;
+        let s = &mut self.servers[i];
+        s.sync_doc(
+            &buf.path,
+            &buf.text,
+            buf.dirty,
+            Instant::now(),
+            Duration::ZERO,
+        );
+        let id = s.request(method, params);
+        Some(ReqId(s.spec.name.clone(), id))
+    }
+
+    /// The answer to `id`, once it came: `Ok(result)` or `Err(message)`.
+    pub fn answer(&mut self, id: &ReqId) -> Option<Result<Value, String>> {
+        self.servers
+            .iter_mut()
+            .find(|s| s.spec.name == id.0)?
+            .answers
+            .remove(&id.1)
+    }
+
+    /// Tells the server an answer is no longer wanted (`$/cancelRequest`).
+    pub fn cancel(&mut self, id: &ReqId) {
+        if let Some(s) = self.servers.iter_mut().find(|s| s.spec.name == id.0) {
+            s.pending.remove(&id.1);
+            s.notify("$/cancelRequest", json!({"id": id.1}));
+        }
+    }
+
     /// The settings names of the servers, for `Restart language server`.
     pub fn names(&self) -> Vec<(String, String)> {
         self.servers
@@ -1172,8 +1268,9 @@ impl Lsp {
     }
 }
 
+/// The fake server and its helpers are shared with the code-intelligence tests.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::buffer::{ChangeSet, EditKind};
     use crate::rpc::{read_message, write_message};
@@ -1182,9 +1279,9 @@ mod tests {
 
     /// What the fake server saw.
     #[derive(Default)]
-    struct Seen {
+    pub(crate) struct Seen {
         /// Each open document's text, as the server rebuilt it from the changes.
-        texts: HashMap<String, String>,
+        pub(crate) texts: HashMap<String, String>,
         methods: Vec<String>,
         /// Answers to the server's own requests, by method.
         answers: HashMap<String, Value>,
@@ -1258,7 +1355,14 @@ mod tests {
                         out(
                             &mut write,
                             json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
-                                "capabilities": {"textDocumentSync": sync},
+                                "capabilities": {
+                                    "textDocumentSync": sync,
+                                    "completionProvider": {"triggerCharacters": [".", ":"]},
+                                    "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
+                                    "hoverProvider": true,
+                                    "definitionProvider": true,
+                                    "referencesProvider": true
+                                },
                                 "serverInfo": {"name": "fake", "version": "9.9"}
                             }}),
                         );
@@ -1318,6 +1422,50 @@ mod tests {
                             .remove(msg["params"]["textDocument"]["uri"].as_str().unwrap());
                     }
                     "workspace/didChangeWatchedFiles" => s.watched.push(msg["params"].clone()),
+                    // Feature requests: fixed answers.
+                    "textDocument/completion" => out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                            "isIncomplete": false,
+                            "items": [
+                                {"label": "add", "kind": 3, "insertText": "add(${1:a}, ${2:b})$0", "insertTextFormat": 2, "detail": "(a, b) -> number"},
+                                {"label": "greeting", "kind": 5}
+                            ]
+                        }}),
+                    ),
+                    "textDocument/definition" => {
+                        let uri = msg["params"]["textDocument"]["uri"].clone();
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                                {"uri": uri, "range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 10}}},
+                                {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
+                            ]}),
+                        );
+                    }
+                    "textDocument/references" => {
+                        let uri = msg["params"]["textDocument"]["uri"].clone();
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                                {"uri": uri, "range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 10}}},
+                                {"uri": uri, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 4}}}
+                            ]}),
+                        );
+                    }
+                    "textDocument/hover" => out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                            "contents": {"kind": "markdown", "value": "```luau\nlocal Util: {}\n```"}
+                        }}),
+                    ),
+                    "textDocument/signatureHelp" => out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                            "signatures": [{"label": "add(a: number, b: number): number", "parameters": [{"label": "a: number"}, {"label": "b: number"}]}],
+                            "activeSignature": 0, "activeParameter": 0
+                        }}),
+                    ),
                     "shutdown" => out(
                         &mut write,
                         json!({"jsonrpc": "2.0", "id": msg["id"], "result": null}),
@@ -1376,7 +1524,7 @@ mod tests {
         });
     }
 
-    fn temp_folder(name: &str) -> PathBuf {
+    pub(crate) fn temp_folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("atomacode-lsp-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -1387,7 +1535,11 @@ mod tests {
     }
 
     /// A client whose servers are fake ones; returns what they saw and how many started.
-    fn fake_lsp(root: &Path, crash: bool, sync: u8) -> (Lsp, Arc<Mutex<Seen>>, Arc<Mutex<usize>>) {
+    pub(crate) fn fake_lsp(
+        root: &Path,
+        crash: bool,
+        sync: u8,
+    ) -> (Lsp, Arc<Mutex<Seen>>, Arc<Mutex<usize>>) {
         let seen: Arc<Mutex<Seen>> = Arc::default();
         let starts: Arc<Mutex<usize>> = Arc::default();
         let (s2, n2) = (seen.clone(), starts.clone());
@@ -1416,7 +1568,7 @@ mod tests {
     }
 
     /// Polls and syncs until `done`, as the app does each frame; fails after 10 s.
-    fn pump(lsp: &mut Lsp, e: &Editors, done: impl Fn(&Lsp) -> bool) -> Vec<LspEvent> {
+    pub(crate) fn pump(lsp: &mut Lsp, e: &Editors, done: impl Fn(&Lsp) -> bool) -> Vec<LspEvent> {
         let mut out = Vec::new();
         let until = Instant::now() + Duration::from_secs(10);
         loop {
@@ -1430,7 +1582,7 @@ mod tests {
         }
     }
 
-    fn open(root: &Path, name: &str, text: &str) -> (Editors, PathBuf) {
+    pub(crate) fn open(root: &Path, name: &str, text: &str) -> (Editors, PathBuf) {
         let p = root.join(name);
         std::fs::write(&p, text).unwrap();
         let mut e = Editors::new();
@@ -1491,6 +1643,9 @@ mod tests {
         assert_eq!((d.range.start.line, d.range.start.character), (1, 6));
         // Outside the folder: dropped.
         assert_eq!(lsp.all_diagnostics().len(), 1);
+        // The server reads our answers to its requests on its own time.
+        // Configuration, unregister, register and progress/create.
+        pump(&mut lsp, &e, |_| seen.lock().unwrap().answers.len() == 4);
         {
             let s = seen.lock().unwrap();
             assert_eq!(
@@ -1736,6 +1891,66 @@ mod tests {
             lsp.sync(&e, &mut out);
             std::thread::sleep(Duration::from_millis(10));
         }
+        // Completion after `Util.` and the definition of `add`, as S2 found (research 0008
+        // §2.5, §2.8).
+        let text = e.bufs[0].text.text();
+        let dot = text.find("Util.add(1, 2)").unwrap() + "Util.".len();
+        let at = text[..dot].chars().count();
+        let (line, character) = e.bufs[0].text.position_utf16(at);
+        let pos = json!({"textDocument": {"uri": path_to_uri(&main)}, "position": {"line": line, "character": character}});
+        let ask = |lsp: &mut Lsp, e: &Editors, method, params: Value, out: &mut Vec<LspEvent>| {
+            let id = lsp
+                .request(&e.bufs[0], method, params)
+                .expect("a ready server");
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                lsp.poll(out);
+                if let Some(a) = lsp.answer(&id) {
+                    return a.expect("an answer");
+                }
+                assert!(Instant::now() < until, "no answer to {method}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let mut params = pos.clone();
+        params["context"] = json!({"triggerKind": 1});
+        let items = ask(&mut lsp, &e, "textDocument/completion", params, &mut out);
+        let labels: Vec<&str> = items["items"]
+            .as_array()
+            .or(items.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["label"].as_str())
+            .collect();
+        assert!(
+            labels.contains(&"add") && labels.contains(&"greeting"),
+            "{labels:?}"
+        );
+        // Signature help inside `Util.add(1, 2)`, after the `(`.
+        let paren = text.find("Util.add(1, 2)").unwrap() + "Util.add(".len();
+        let (line, character) = e.bufs[0].text.position_utf16(text[..paren].chars().count());
+        let help = ask(
+            &mut lsp,
+            &e,
+            "textDocument/signatureHelp",
+            json!({"textDocument": {"uri": path_to_uri(&main)}, "position": {"line": line, "character": character}}),
+            &mut out,
+        );
+        assert!(
+            help["signatures"].as_array().is_some_and(|s| !s.is_empty()),
+            "{help}"
+        );
+        let def = ask(&mut lsp, &e, "textDocument/definition", pos, &mut out);
+        let first = def
+            .as_array()
+            .and_then(|a| a.first())
+            .cloned()
+            .unwrap_or(def);
+        let uri = first["uri"]
+            .as_str()
+            .or(first["targetUri"].as_str())
+            .unwrap_or_default();
+        assert!(uri.ends_with("Util.luau"), "{first}");
         // `Util2.add(1, "two")` becomes `Util2.add(1, 2)`.
         let doc = &mut e.bufs[0].text;
         let text = doc.text();

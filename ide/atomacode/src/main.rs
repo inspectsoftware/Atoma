@@ -20,6 +20,7 @@ mod editor;
 mod files;
 mod find;
 mod index;
+mod intel;
 mod link;
 mod lsp;
 mod luau;

@@ -1120,7 +1120,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.28 Code intelligence (M6)
 
-**Status:** with ADR 0012 (accepted 2026-11-13). Everything here appears only for a file whose language has a running server.
+**Status:** with ADR 0012 (accepted 2026-11-13). Everything here appears only for a file whose language has a running server. Squiggles, the chip, completion, hover, signature help, definition and references are built (M6a, M6b); where they differ is in `docs/KNOWN_ISSUES.md`. Symbols, rename, code actions and formatting come in M6c.
 
 **Squiggles.** A wavy 1.2px underline under the range: 2px amplitude, 4px period, at the text's baseline + 2.
 - Colours: error, warn, and text.muted for information and hints.

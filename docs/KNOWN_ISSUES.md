@@ -93,7 +93,13 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 ## AtomaCode language servers (ADR 0012)
 
-- **Only diagnostics so far (M6a).** Completion, hover, signature help and navigation come in M6b; symbols, rename, code actions and StyLua in M6c.
+- **Not built yet:** symbols, rename, code actions and StyLua formatting (M6c).
+- **Code intelligence differs from §4.28 in these places (M6b):**
+  - Several definitions jump to the first, with a status, instead of a palette list (`intel.rs`, `shortcut:`).
+  - `Show hover` has no default key. Ctrl+K Ctrl+I is a chord, and the keymap has no chords.
+  - Ctrl+hover doesn't underline the word.
+  - Signature help closes on any caret move without an edit, not only when the caret leaves the call.
+  - Snippet placeholders become plain text (ADR 0012 decision 7), so Tab doesn't move between them.
 - **A file that gains a lone CR while open** keeps its server. luau-lsp counts lines differently there (research 0008 §2.10), so its diagnostics can be a line off until the file is reopened. Files that have one when opened get no server.
 - **Problem columns count UTF-16 units as chars** when jumping (`problems.rs`, `shortcut:` on `jump_of`): off by one per astral char before the problem on its line. Squiggles are exact.
 - **Squiggles show only in the active tab;** other tabs get theirs when they become active.

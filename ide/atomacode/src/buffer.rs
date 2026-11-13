@@ -595,7 +595,6 @@ impl Document {
     }
 
     /// The LSP position of a char index: zero-based line, and column in UTF-16 code units.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the LSP client (roadmap M6)"))]
     pub fn position_utf16(&self, char_idx: usize) -> (usize, usize) {
         let c = char_idx.min(self.rope.len_chars());
         let line = self.rope.char_to_line(c);

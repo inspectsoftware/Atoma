@@ -331,6 +331,21 @@ Record each decision as an ADR in `docs/decisions/`.
       - The rest is in `docs/KNOWN_ISSUES.md`.
       - M5b adds nothing the installed app needs at run time: agents are the user's own installs (ADR 0011).
       - Not installed on this machine. CI does the install and uninstall on all 3 OSes once the commits are pushed.
+  - **M6b done (2026-11-13): code intelligence (§4.28).**
+    - **`intel.rs`**, asking only when the server offers each feature and dropping answers the editor has moved past:
+      - **Completion:** opens on a trigger character, the first typed word character, or Ctrl+Space. Fuzzy filtering with the palette's matcher, re-asking when the list is incomplete. Kind glyphs, details, and the selected item's documentation beside it. Enter or Tab inserts `textEdit` plus `additionalTextEdits` as one undo step; snippets become plain text.
+      - **Signature help:** on the server's trigger characters, with the active parameter in semibold (label strings or UTF-16 offsets), `1/n` and Alt+Up / Alt+Down. Closes on `)`, Esc, or a caret move.
+      - **Hover card:** after the mouse rests 500 ms, or `Show hover` at the caret. Diagnostics at that position come first, then the Markdown.
+      - **Go to definition** (F12, Ctrl+Click) and **Find references** (Shift+F12, into the Search view as `{n} references to {word}`).
+    - **`code_view.rs`** reports the caret's screen rect, the hovered char and Ctrl+Click. **`search.rs`** can show a reference list.
+    - **Palette:** `Show completions` (Ctrl+Space), `Show hover`, `Go to definition` (F12), `Find all references` (Shift+F12).
+    - **Tests:** 169 pass (8 new); 9 ignored. `cargo fmt` and clippy `-D warnings` are clean. The LSP, intel and Problems tests passed 10 runs in a row.
+      - Against the fake server: completion filter and accept as one undo step, signature open and close, hover Markdown, definition jump and references.
+      - The active parameter's range from luau-lsp 1.70.1's real answer (UTF-16 offsets) and from a label with an emoji.
+      - **The real luau-lsp 1.70.1** (ignored tests): completion lists `add` and `greeting` from the required module, signature help inside a call, definition lands in `Util.luau`, and typing `(` after `Util.add` through `Intel` opens signature help.
+    - **Visual check** of the release build with the real luau-lsp, from screenshots taken with a temporary hook (reverted): the completion popup after `Util.`, and the signature card `function Util.add(a: number, b: number): number` with `a: number` in semibold above the caret.
+      - Finding: egui counts a widget as focused only while the OS window has focus, so a background window draws no caret and no popups. The first scripted run lacked window focus; that is how the app should behave.
+    - **Not checked yet:** the hover card and definition jump in the running app (unit-tested only); typing by hand.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

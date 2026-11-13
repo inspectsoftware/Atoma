@@ -48,6 +48,10 @@ pub enum Command {
     ShowProblems,
     RestartLanguageServer,
     DownloadDefinitions,
+    TriggerSuggest,
+    ShowHover,
+    GoToDefinition,
+    FindReferences,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -249,6 +253,30 @@ pub const COMMANDS: &[Entry] = &[
         id: "download_roblox_definitions",
         title: "Download Roblox type definitions",
         keys: &[],
+    },
+    Entry {
+        command: Command::TriggerSuggest,
+        id: "trigger_suggest",
+        title: "Show completions",
+        keys: &[key(CMD, Key::Space)],
+    },
+    Entry {
+        command: Command::ShowHover,
+        id: "show_hover",
+        title: "Show hover",
+        keys: &[],
+    },
+    Entry {
+        command: Command::GoToDefinition,
+        id: "go_to_definition",
+        title: "Go to definition",
+        keys: &[key(NONE, Key::F12)],
+    },
+    Entry {
+        command: Command::FindReferences,
+        id: "find_references",
+        title: "Find all references",
+        keys: &[key(SHIFT, Key::F12)],
     },
 ];
 

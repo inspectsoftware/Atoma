@@ -63,6 +63,13 @@ pub struct CodeView {
     /// Decorations from outside the editor (ADR 0012 decision 6): today diagnostics'
     /// squiggles, later the git gutter (M9) and breakpoints (M12).
     pub decorations: Decorations,
+    /// The primary caret's screen rect, while focused, for popups next to it (§4.28).
+    pub caret_screen: Option<Rect>,
+    /// The char under the mouse pointer and the pointer's position, while it is over the
+    /// code (hover cards, §4.28).
+    pub hovered: Option<(usize, Pos2)>,
+    /// A Ctrl+Click (Cmd on macOS) this frame, at this char: go to definition.
+    pub ctrl_click: Option<usize>,
     /// Scroll the primary caret into view on the next frame (find, reload).
     reveal: bool,
     /// The vertical scroll offset last shown, for session restore.
@@ -114,6 +121,9 @@ impl CodeView {
             scratch: Vec::new(),
             highlights: Vec::new(),
             decorations: Decorations::default(),
+            caret_screen: None,
+            hovered: None,
+            ctrl_click: None,
             reveal: false,
             top: 0.0,
         }
@@ -295,6 +305,15 @@ impl CodeView {
         }
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
+        self.hovered = response
+            .hover_pos()
+            .map(|p| (self.char_at(ui, doc.rope(), p, origin, &m.font), p));
+        self.ctrl_click = None;
+        if response.clicked() && ui.input(|i| i.modifiers.command) {
+            self.ctrl_click = response
+                .interact_pointer_pos()
+                .map(|p| self.char_at(ui, doc.rope(), p, origin, &m.font));
         }
 
         let mut follow = self.mouse(ui, doc, &response, origin, &m.font);
@@ -715,6 +734,7 @@ impl CodeView {
             );
         }
 
+        self.caret_screen = caret_rect;
         if focused && let Some(cursor_rect) = caret_rect {
             ui.output_mut(|o| {
                 o.ime = Some(IMEOutput {

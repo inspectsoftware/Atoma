@@ -18,6 +18,7 @@ use crate::commands::{Command, Keymap, Mode, Palette, Pick, Sources, When};
 use crate::editor::{Editors, Status};
 use crate::files::{FileTree, Watcher};
 use crate::index::FileIndex;
+use crate::intel::{Intel, IntelEvent};
 use crate::link::{Level, Link, LinkEvent};
 use crate::lsp::{Lsp, LspEvent, ServerState};
 use crate::output::{self, BottomTabs, LinkStatus, Output, OutputAction, TAB_PROBLEMS, Target};
@@ -90,8 +91,10 @@ pub struct App {
     /// One Output channel per program AtomaCode runs (agents, language servers), named after
     /// it: its stderr and problems (ADR 0009 decision 6).
     program_logs: Vec<Output>,
-    /// The language servers (ADR 0012) and the Problems tab (§4.27).
+    /// The language servers (ADR 0012), the Problems tab (§4.27) and code intelligence
+    /// (§4.28).
     lsp: Lsp,
+    intel: Intel,
     problems_view: ProblemsView,
     /// The bottom panel's tabs (ADR 0008 decision 3).
     tabs: BottomTabs,
@@ -171,6 +174,7 @@ impl App {
             app_log: Output::channel("AtomaCode", false),
             program_logs: Vec::new(),
             lsp: Lsp::new(Some(ctx.clone())),
+            intel: Intel::default(),
             problems_view: ProblemsView::default(),
             tabs: BottomTabs::default(),
             lsp_problems: Vec::new(),
@@ -384,6 +388,22 @@ impl App {
                     self.set_status("Downloaded Roblox type definitions. Luau restarted.", false);
                 }
                 Err(e) => self.set_status(e, true),
+            }
+        }
+    }
+
+    fn intel_events(&mut self, events: impl IntoIterator<Item = IntelEvent>) {
+        for e in events {
+            match e {
+                IntelEvent::Jump(path, line, col) => self.jump(&path, line, col),
+                IntelEvent::Status(text, error) => self.set_status(text, error),
+                IntelEvent::References(summary, files) => {
+                    if let Some(f) = self.folder.as_mut() {
+                        f.search.show_references(summary, files);
+                        self.show_side = true;
+                        self.side_tab = SEARCH_VIEW;
+                    }
+                }
             }
         }
     }
@@ -886,6 +906,8 @@ impl App {
         {
             return;
         }
+        // An open completion list or card takes its keys first (§4.28).
+        self.intel.keys(ctx, &mut self.editors, &mut self.lsp);
         // The keymap: user bindings, then the registry defaults (ADR 0007).
         let was_pending = self.keymap.pending().is_some();
         match self.keymap.dispatch(ctx, self.focus_context(ctx)) {
@@ -1049,6 +1071,16 @@ impl App {
                 self.set_status("Language servers restarted.", false);
             }
             Command::DownloadDefinitions => self.download_definitions(ctx),
+            Command::TriggerSuggest => self.intel.complete(&mut self.lsp, &self.editors),
+            Command::ShowHover => self.intel.hover_at_caret(&mut self.lsp, &self.editors),
+            Command::GoToDefinition => {
+                let ev = self.intel.definition(&mut self.lsp, &self.editors, None);
+                self.intel_events(ev);
+            }
+            Command::FindReferences => {
+                let ev = self.intel.references(&mut self.lsp, &self.editors);
+                self.intel_events(ev);
+            }
             Command::TrustFolder => {
                 let Some(f) = &self.folder else {
                     self.set_status("Open a folder first.", true);
@@ -1906,6 +1938,21 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(theme::BG_CODE))
             .show(ui, |ui| self.central(ui, &ctx));
+
+        // Code intelligence, after the code view: Ctrl+Click, typing, answers, popups.
+        let ctrl_click = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+            .and_then(|b| b.view.ctrl_click.take());
+        if let Some(at) = ctrl_click {
+            let ev = self
+                .intel
+                .definition(&mut self.lsp, &self.editors, Some(at));
+            self.intel_events(ev);
+        }
+        let ev = self.intel.frame(&ctx, &mut self.lsp, &mut self.editors);
+        self.intel_events(ev);
 
         self.sheet_ui(&ctx);
         self.confirm_replace_ui(&ctx);

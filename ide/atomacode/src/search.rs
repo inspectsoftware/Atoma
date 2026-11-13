@@ -74,7 +74,7 @@ pub fn search_text(m: &Matcher, text: &str, limit: usize) -> Vec<Hit> {
 /// The line around a match: up to 12 chars before it (cut with a leading `…`; uncut, the
 /// indentation is trimmed), so the match shows even in a narrow panel; the match (at most
 /// 200 chars), and up to 120 chars after it.
-fn preview(line: &str, r: Range<usize>) -> (String, Range<usize>) {
+pub(crate) fn preview(line: &str, r: Range<usize>) -> (String, Range<usize>) {
     const BEFORE: usize = 12;
     let head = &line[..r.start];
     let n = head.chars().count();
@@ -342,6 +342,9 @@ pub struct SearchView {
     stale: bool,
     focus_query: bool,
     want_tree_focus: bool,
+    /// The results are a language server's references (§4.28), with this summary, until
+    /// the next search.
+    references: Option<String>,
 }
 
 impl SearchView {
@@ -351,6 +354,24 @@ impl SearchView {
             self.query.text = s;
         }
         self.focus_query = true;
+    }
+
+    /// Shows a language server's references (Shift+F12, §4.28) as the results, with
+    /// `summary` (`{n} references to {word}`). A new search query replaces them.
+    pub fn show_references(&mut self, summary: String, files: Vec<FileHits>) {
+        self.running = None;
+        self.cursor = None;
+        self.total = files.iter().map(|f| f.hits.len()).sum();
+        (self.capped, self.stale, self.error) = (false, false, None);
+        self.results = files.into_iter().map(Shown::new).collect();
+        self.references = Some(summary);
+        // The query's own search must not replace them until the query changes.
+        self.searched = Some((
+            self.query.clone(),
+            self.include.clone(),
+            self.exclude.clone(),
+        ));
+        self.changed_at = None;
     }
 
     /// The watcher saw these paths change.
@@ -374,6 +395,7 @@ impl SearchView {
 
     fn run(&mut self, root: &Path, dirty: HashMap<PathBuf, String>, ctx: &egui::Context) {
         self.running = None;
+        self.references = None;
         self.results.clear();
         self.cursor = None;
         (self.total, self.capped, self.stale, self.error) = (0, false, false, None);
@@ -523,6 +545,7 @@ impl SearchView {
     fn summary_ui(&mut self, ui: &mut Ui) {
         let files = self.results.len();
         let (text, error) = match (&self.error, &self.running) {
+            _ if self.references.is_some() => (self.references.clone().unwrap_or_default(), false),
             (Some(e), _) => (e.lines().last().unwrap_or(e).trim().to_owned(), true),
             _ if self.query.text.is_empty() => (String::new(), false),
             (None, Some(_)) => (format!("Searching… {} results", self.total), false),
