@@ -44,8 +44,10 @@ luau_lsp="$lsp_dir/luau-lsp"
 chmod +x "$luau_lsp"
 
 dist="$root/dist"
+assets="$root/ide/atomacode/assets"
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+iconset=$(mktemp -d)/AppIcon.iconset
+trap 'rm -rf "$stage" "$(dirname "$iconset")"' EXIT
 mkdir -p "$dist"
 
 case "$(uname -s)" in
@@ -55,6 +57,13 @@ Darwin)
     cp "$bin" "$app/MacOS/atomacode"
     cp "$luau_lsp" "$app/MacOS/luau-lsp"
     cp "$root"/installer/third-party/*.txt "$app/Resources/third-party/"
+    # The chrome mark: each size and its @2x from the PNGs in assets/.
+    mkdir -p "$iconset"
+    for s in 16 32 128 256 512; do
+        cp "$assets/mark-$s.png" "$iconset/icon_${s}x${s}.png"
+        cp "$assets/mark-$((s * 2)).png" "$iconset/icon_${s}x${s}@2x.png"
+    done
+    iconutil -c icns "$iconset" -o "$app/Resources/AppIcon.icns"
     cat > "$app/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -64,6 +73,7 @@ Darwin)
     <key>CFBundleDisplayName</key><string>AtomaCode</string>
     <key>CFBundleIdentifier</key><string>com.inspectsoftware.atomacode</string>
     <key>CFBundleExecutable</key><string>atomacode</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
@@ -89,6 +99,9 @@ Linux)
     install -Dm755 "$luau_lsp" "$pkg/usr/lib/atomacode/luau-lsp"
     install -d "$pkg/usr/share/doc/atomacode/third-party"
     install -m644 "$root"/installer/third-party/*.txt "$pkg/usr/share/doc/atomacode/third-party/"
+    for s in 16 32 48 64 128 256 512; do
+        install -Dm644 "$assets/mark-$s.png" "$pkg/usr/share/icons/hicolor/${s}x${s}/apps/atomacode.png"
+    done
     install -d "$pkg/usr/share/applications"
     cat > "$pkg/usr/share/applications/atomacode.desktop" <<'EOF'
 [Desktop Entry]
@@ -96,6 +109,7 @@ Type=Application
 Name=AtomaCode
 Comment=Edit the Luau files of a rustudio project and watch its Output live
 Exec=atomacode
+Icon=atomacode
 Terminal=false
 Categories=Development;IDE;
 EOF

@@ -47,6 +47,9 @@ use std::path::PathBuf;
 
 const USAGE: &str = "usage: atomacode [FOLDER] [--port N] [--screenshot OUT.ppm]";
 
+/// The window and taskbar icon: the chrome mark (assets/).
+const ICON: &[u8] = include_bytes!("../assets/mark-256.png");
+
 /// Command-line arguments.
 #[derive(Debug, Default, PartialEq)]
 pub struct Args {
@@ -103,7 +106,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("AtomaCode")
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([800.0, 500.0]),
+            .with_min_inner_size([800.0, 500.0])
+            .with_icon(eframe::icon_data::from_png_bytes(ICON).expect("the bundled icon is a PNG")),
         ..Default::default()
     };
     eframe::run_native(
@@ -134,5 +138,11 @@ mod tests {
         assert!(parse(&["--port"]).is_err());
         assert!(parse(&["a", "b"]).is_err());
         assert!(parse(&["--nope"]).is_err());
+    }
+
+    #[test]
+    fn bundled_icon_decodes() {
+        let icon = eframe::icon_data::from_png_bytes(ICON).unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
     }
 }

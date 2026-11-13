@@ -34,7 +34,10 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ; Windows 10: what egui's renderers and Rust's standard library need.
 MinVersion=10.0
 WizardStyle=modern
-UninstallDisplayIcon={app}\atomacode.exe
+; The chrome mark. atomacode.exe carries no icon resource, so the shortcuts and the
+; uninstall entry point at the .ico installed beside it.
+SetupIconFile=..\ide\atomacode\assets\mark.ico
+UninstallDisplayIcon={app}\atomacode.ico
 UninstallDisplayName=AtomaCode
 OutputDir=..\dist
 OutputBaseFilename=AtomaCode-Setup-{#AppVersion}
@@ -48,10 +51,11 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 Source: "{#Bin}\atomacode.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#LuauLsp}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Notices}\*.txt"; DestDir: "{app}\third-party"; Flags: ignoreversion
+Source: "..\ide\atomacode\assets\mark.ico"; DestDir: "{app}"; DestName: "atomacode.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\AtomaCode"; Filename: "{app}\atomacode.exe"
-Name: "{autodesktop}\AtomaCode"; Filename: "{app}\atomacode.exe"; Tasks: desktopicon
+Name: "{autoprograms}\AtomaCode"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"
+Name: "{autodesktop}\AtomaCode"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\atomacode.exe"; Description: "{cm:LaunchProgram,AtomaCode}"; Flags: nowait postinstall skipifsilent

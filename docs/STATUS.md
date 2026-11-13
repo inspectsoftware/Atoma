@@ -140,6 +140,12 @@ Record each decision as an ADR in `docs/decisions/`.
   - **CI:** `.github/workflows/installers.yml` runs the tests, builds, installs, smoke-tests and uninstalls on Windows, macOS and Ubuntu 22.04 for every push to main, every pull request and every `v*` tag, and attaches the installers to the release on tags.
   - **Checked locally:** the Windows path end to end (build, silent install, smoke test, shortcut, uninstall).
   - **CI:** the repo is on GitHub (`inspectsoftware/Atoma`, private) since 2026-11-12. The first workflow run passed on all three OSes, including the macOS and Linux packaging.
+  - **Logo (2026-11-14):** the owner's chrome mark (two rings crossing as an A) is the app icon. The masters live in `ide/atomacode/assets/` (PNGs from 16 to 1024 px, `mark.ico`, the one-colour `mark-flat.svg`).
+    - The window and taskbar use the 256 px PNG (`main.rs`; test `bundled_icon_decodes`).
+    - Windows: the setup's own icon, and an `atomacode.ico` installed beside the exe for the shortcuts and the uninstall entry.
+    - macOS: `AppIcon.icns`, built by `iconutil` from the PNGs.
+    - Linux: the hicolor theme from 16 to 512 px, plus `Icon=atomacode` in the desktop entry.
+    - Checked locally: the setup compiles and carries the mark. The `.icns` and `.deb` paths run only in CI.
 - **v1 roadmap approved (2026-11-12):** `docs/ROADMAP.md`, milestones M2a to M13 with spikes S1–S3 and the definition of "v1 done".
 - **M2a done (2026-11-12):**
   - egui/eframe 0.37; ADR 0005 amended with a policy for tracking egui releases.

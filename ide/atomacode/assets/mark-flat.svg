@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Chrome mark, flat one-colour version: the two rings turned so they read as an A, plus the crossbar.
+     Same shapes and framing as the chrome PNGs (see the shader in "Chrome Mark Prototype\prototype.html").
+     White, for dark backgrounds. To recolour, change the fill and the stroke. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.8 -0.8 1.6 1.6" width="1024" height="1024">
+  <!-- One ring in its own frame is an ellipse with an off-centre hole: fat on one side, a hairline on the other.
+       It is drawn twice, turned 45 degrees each way, so the fat sides cross at the top. -->
+  <g fill="#ffffff" fill-rule="evenodd">
+    <path transform="matrix(0.70710678 -0.70710678 -0.70710678 -0.70710678 0 0)" d="M-1,0 A1,0.376 0 1 0 1,0 A1,0.376 0 1 0 -1,0 Z M-0.786,-0.096 A0.786,0.262 0 1 0 0.786,-0.096 A0.786,0.262 0 1 0 -0.786,-0.096 Z"/>
+    <path transform="matrix(-0.70710678 -0.70710678 0.70710678 -0.70710678 0 0)" d="M-1,0 A1,0.376 0 1 0 1,0 A1,0.376 0 1 0 -1,0 Z M-0.786,-0.096 A0.786,0.262 0 1 0 0.786,-0.096 A0.786,0.262 0 1 0 -0.786,-0.096 Z"/>
+  </g>
+  <line x1="-0.36" y1="0.08" x2="0.36" y2="0.08" stroke="#ffffff" stroke-width="0.028" stroke-linecap="round"/>
+</svg>
