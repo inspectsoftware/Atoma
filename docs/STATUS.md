@@ -533,7 +533,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **egui widgets** have square corners.
     - **Tests:** 200 pass (1 new: the bundled fonts load); 16 ignored. Clippy and fmt are clean.
     - **Visual check:** `--screenshot` captures of a scratch project in both prints, with the theme forced through `ATOMACODE_CONFIG_DIR`.
-    - **Not yet (R2):** the frame and header, the side rail, tabs, the bottom tabs, the status bar, the agent header, and square pills and chips. The old warm screen arc is still drawn.
+  - **Redesign R2 (ADR 0015 decision 6), 2026-11-14:**
+    - **Header band** (`app.rs`, `header`): the mark, the wordmark, the notched frame edge, and the command field.
+    - **Controls:** square buttons with uppercase Martian labels, using the new colour table (`paint.rs`). Square chips, view switch, cards, sheets and Output edge.
+    - **Tabs and empty states:** square tabs that open into the code sheet; empty states with the mark, and no warm arcs (the arc painter is removed).
+    - **Tests:** 200 pass (the button colour test now checks the new table); 16 ignored. Clippy and fmt are clean.
+    - **Visual check:** `--screenshot` in both prints. It showed the header, the folder-open empty state and the square Output pieces.
+    - **Not checked:** the agent panel and the modal sheets on screen, and an open file's tab strip. The screenshot harness opens no file.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

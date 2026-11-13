@@ -85,6 +85,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Streaming re-parses only the last two top-level blocks. A link whose reference definition arrives later stays unresolved in earlier blocks.
 - **Line diffs (`diff.rs`)** split lines at `\n`. A file with only CR line breaks diffs as one line, which is correct but coarse.
 - **The edit journal keeps the last 1,024 changes,** including whole-file ones such as a reload. A large reloaded file is held there, as well as in undo.
+- **The redesign's header command field opens the command palette only.** Ctrl+P (files) and the other modes are reached by their keys.
 - **Light or dark is chosen once per run** (ADR 0015 decision 3). Changing `[editor] theme` or the OS theme applies on the next start, because the Output, Markdown, Search and code-view caches bake colours into their layouts.
 - **`atomacode.exe` has no icon resource,** so Explorer shows a generic icon for the file itself. The window, taskbar, shortcuts, uninstall entry and setup show the mark. Embedding it needs a resource step in the build (a build dependency or `rc.exe`), which is not added yet.
 - **The shown Output channel is not remembered across restarts.** AtomaCode channel rows have no time in the panel; the log file has UTC times.

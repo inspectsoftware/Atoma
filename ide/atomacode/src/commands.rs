@@ -1000,7 +1000,7 @@ impl Palette {
         let frame = Frame::NONE
             .fill(theme::BG_SURFACE())
             .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
-            .corner_radius(12)
+            .corner_radius(0)
             .inner_margin(Margin::same(8))
             .shadow(ctx.global_style().visuals.window_shadow);
         let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 64.0));
@@ -1041,7 +1041,7 @@ impl Palette {
                     }
                     let p = ui.painter();
                     if i == self.selected && row.pick.is_some() {
-                        p.rect_filled(rect, 6.0, theme::BG_PILL());
+                        p.rect_filled(rect, 0.0, theme::BG_PILL());
                     }
                     let mut x = rect.left() + 10.0;
                     if let Some(g) = row.glyph {

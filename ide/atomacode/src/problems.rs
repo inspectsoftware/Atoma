@@ -268,7 +268,7 @@ impl ProblemsView {
                     pos2(rect.right() - 16.0 - g.size().x / 2.0, cy),
                     vec2(g.size().x + 12.0, 16.0),
                 );
-                p.rect_filled(pill, 8.0, theme::BG_RAISED());
+                p.rect_filled(pill, 0.0, theme::BG_RAISED());
                 p.galley(pill.center() - g.size() / 2.0, g, theme::TEXT_SECONDARY());
                 if resp.clicked() {
                     self.toggle(path);

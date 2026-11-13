@@ -25,26 +25,27 @@ pub enum PillKind {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PillSize {
-    /// 24px tall, radius 12, padding 12.
+    /// 26px tall, padding 11.
     Inline,
-    /// 32px tall, radius 16, padding 16.
+    /// 34px tall, padding 16.
     Hero,
 }
 
-/// A pill button (§4.11): instant hover/pressed colours, a 1.5px mint focus ring at 70%
-/// offset 2px when focused. `Disabled` never reports clicks.
+/// A button (§4.11, ADR 0015): square, its label an uppercase micro label, instant
+/// hover/pressed colours, the accent focus ring when focused. `Disabled` never reports
+/// clicks. Still called a pill after its v1 shape.
 pub fn pill(ui: &mut Ui, label: &str, kind: PillKind, size: PillSize) -> Response {
     let (h, pad) = match size {
-        PillSize::Inline => (24.0, 12.0),
-        PillSize::Hero => (32.0, 16.0),
+        PillSize::Inline => (26.0, 11.0),
+        PillSize::Hero => (34.0, 16.0),
     };
-    let font = match kind {
-        PillKind::Primary => theme::semibold(theme::BODY),
-        _ => theme::ui_font(theme::BODY),
-    };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let galley = ui.fonts_mut(|f| {
+        f.layout_job(micro_job(
+            label,
+            Color32::PLACEHOLDER,
+            theme::MICRO_TRACKING,
+        ))
+    });
     let sense = match kind {
         PillKind::Disabled => Sense::hover(),
         _ => Sense::click(),
@@ -58,31 +59,38 @@ pub fn pill(ui: &mut Ui, label: &str, kind: PillKind, size: PillSize) -> Respons
             enabled && resp.is_pointer_button_down_on(),
         );
         let p = ui.painter();
-        let r = h / 2.0;
-        p.rect_filled(rect, r, fill);
+        p.rect_filled(rect, 0.0, fill);
         if border != Color32::TRANSPARENT {
-            p.rect_stroke(rect, r, Stroke::new(1.0, border), StrokeKind::Inside);
+            p.rect_stroke(rect, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
         }
         p.galley(rect.center() - galley.size() / 2.0, galley, text);
         if resp.has_focus() {
-            focus_ring(p, rect, r);
+            focus_ring(p, rect, 0.0);
         }
     }
     resp
 }
 
-/// (fill, border, text) of a pill in a state (§4.11). Transparent means none.
+/// (fill, border, text) of a button in a state (§4.11, ADR 0015). Transparent means none.
+/// Primary is an ink fill; Outlined and Danger sit on the sheet behind a hairline that
+/// darkens on hover; Ghost has no border.
 pub fn pill_colours(kind: PillKind, hovered: bool, pressed: bool) -> (Color32, Color32, Color32) {
     let none = Color32::TRANSPARENT;
-    let ghostly = |text| {
-        let fill = if pressed {
+    let fill = |rest: Color32, hover: Color32| {
+        if pressed {
             theme::BG_PILL()
         } else if hovered {
-            theme::BG_RAISED()
+            hover
         } else {
-            none
-        };
-        (fill, theme::LINE_STRONG(), text)
+            rest
+        }
+    };
+    let border = |rest: Color32| {
+        if hovered || pressed {
+            theme::LINE_HANDLE()
+        } else {
+            rest
+        }
     };
     match kind {
         PillKind::Primary => {
@@ -95,16 +103,23 @@ pub fn pill_colours(kind: PillKind, hovered: bool, pressed: bool) -> (Color32, C
             };
             (fill, none, theme::PRIMARY_TEXT())
         }
-        PillKind::Outlined => ghostly(theme::TEXT_PRIMARY()),
-        PillKind::Danger => ghostly(theme::ERROR()),
+        PillKind::Outlined => (
+            fill(theme::BG_SURFACE(), theme::BG_RAISED()),
+            border(theme::LINE_STRONG()),
+            theme::TEXT_PRIMARY(),
+        ),
+        PillKind::Danger => (
+            fill(theme::BG_SURFACE(), theme::ERROR_WASH()),
+            border(theme::ERROR_LINE()),
+            theme::ERROR(),
+        ),
         PillKind::Ghost => {
-            let (fill, _, _) = ghostly(theme::TEXT_PRIMARY());
             let text = if hovered || pressed {
                 theme::TEXT_PRIMARY()
             } else {
                 theme::TEXT_SECONDARY()
             };
-            (fill, none, text)
+            (fill(none, theme::BG_RAISED()), none, text)
         }
         PillKind::Disabled => (theme::BG_DISABLED(), none, theme::TEXT_DISABLED()),
     }
@@ -137,7 +152,7 @@ pub fn hero_pill(ui: &mut Ui, id: Id, label: &str) -> Response {
         base
     };
     ui.data_mut(|d| d.insert_temp(id, (base, start, resp.hovered())));
-    metal_ring(ui.painter(), resp.rect, resp.rect.height() / 2.0, phase);
+    metal_ring(ui.painter(), resp.rect, 0.0, phase);
     resp
 }
 
@@ -156,6 +171,29 @@ pub fn micro_job(text: &str, color: Color32, tracking: f32) -> LayoutJob {
         },
     );
     job
+}
+
+/// The chrome mark (assets/mark-256.png) as a texture, decoded once per context.
+pub fn mark(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = Id::unique("atomacode-mark");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
+    }
+    let icon = eframe::icon_data::from_png_bytes(crate::ICON).expect("the bundled icon is a PNG");
+    let image = egui::ColorImage::from_rgba_unmultiplied(
+        [icon.width as usize, icon.height as usize],
+        &icon.rgba,
+    );
+    let t = ctx.load_texture("atomacode-mark", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
+}
+
+/// Paints the mark fitted to `rect`.
+pub fn paint_mark(ui: &Ui, rect: Rect) {
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter()
+        .image(mark(ui.ctx()).id(), rect, uv, Color32::WHITE);
 }
 
 /// Allocates and paints a micro label with tracking 1.2.
@@ -213,7 +251,7 @@ pub fn chip(
     let size = vec2(8.0 + slot + 6.0 + galley.size().x + 8.0, height);
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let p = ui.painter();
-    let r = height / 2.0;
+    let r = 0.0;
     let fill = match style.hover_fill {
         Some(h) if resp.hovered() => h,
         _ => style.fill,
@@ -231,7 +269,7 @@ pub fn chip(
             }
         }
         ChipGlyph::Dot(c) => {
-            p.circle_filled(gc, 3.0, c);
+            p.rect_filled(Rect::from_center_size(gc, vec2(6.0, 6.0)), 0.0, c);
         }
         ChipGlyph::Folder => {
             let o = gc - vec2(5.0, 4.0);
@@ -401,10 +439,10 @@ pub fn segmented(
     let t = egui::emath::easing::cubic_out(lin);
     let pos = from + t * (target - from);
     let p = ui.painter();
-    p.rect_filled(rect, 13.0, theme::BG_TRACK());
+    p.rect_filled(rect, 0.0, theme::BG_TRACK());
     p.rect_stroke(
         rect,
-        13.0,
+        0.0,
         Stroke::new(1.0, theme::LINE_HAIRLINE()),
         StrokeKind::Inside,
     );
@@ -417,12 +455,18 @@ pub fn segmented(
         target > from,
     );
     let pill_rect = Rect::from_x_y_ranges(x0..=x1, rect.top() + 2.0..=rect.bottom() - 2.0);
-    p.rect_filled(pill_rect, 11.0, theme::BG_PILL());
+    p.rect_filled(pill_rect, 0.0, theme::BG_PILL());
     p.rect_stroke(
         pill_rect,
-        11.0,
+        0.0,
         Stroke::new(1.0, theme::LINE_STRONG()),
         StrokeKind::Inside,
+    );
+    // The registration mark on the selected cell's corner (ADR 0015).
+    p.rect_filled(
+        Rect::from_min_size(pill_rect.min - vec2(2.0, 2.0), vec2(4.0, 4.0)),
+        0.0,
+        theme::TEXT_PRIMARY(),
     );
     let hover_i = resp.hover_pos().map(|h| index_at(h.x));
     let seg_w = rect.width() / n as f32;
@@ -436,7 +480,7 @@ pub fn segmented(
         view_glyph(p, c, *glyph, colour);
     }
     if resp.has_focus() {
-        focus_ring(p, rect, 13.0);
+        focus_ring(p, rect, 0.0);
     }
     if lin < 1.0 {
         ctx.request_repaint();
@@ -466,84 +510,6 @@ pub fn segment_pill_edges(
     } else {
         (x0, (x0 + w + stretch).min(right))
     }
-}
-
-/// Static warm arc (§4.9 tab strip, §4.17 heroes): a quadratic curve from
-/// `(center_x - width/2, base_y)` to `(center_x + width/2, base_y)` whose middle is `sag`
-/// px higher, `stroke` px wide in `PRIMARY_FILL`, alpha `peak_alpha * sin(pi*t)^1.5` along
-/// it. `glow` adds a 6px pass at 10%. `spill_h > 0` paints a soft spill below the arc that
-/// fades from `spill_alpha` to 0 vertically and with `sin(pi*t)` horizontally. 64 segments,
-/// feathered mesh.
-#[allow(clippy::too_many_arguments)]
-pub fn arc(
-    painter: &Painter,
-    center_x: f32,
-    base_y: f32,
-    width: f32,
-    sag: f32,
-    stroke: f32,
-    peak_alpha: f32,
-    glow: bool,
-    spill_h: f32,
-    spill_alpha: f32,
-) {
-    const SEGMENTS: usize = 64;
-    let p0 = pos2(center_x - width / 2.0, base_y);
-    let p2 = pos2(center_x + width / 2.0, base_y);
-    // The control point sits 2 * sag above the base so the curve's middle is sag above it.
-    let ctrl = pos2(center_x, base_y - 2.0 * sag);
-    let at = |t: f32| -> (Pos2, Vec2) {
-        let u = 1.0 - t;
-        let p = pos2(
-            u * u * p0.x + 2.0 * u * t * ctrl.x + t * t * p2.x,
-            u * u * p0.y + 2.0 * u * t * ctrl.y + t * t * p2.y,
-        );
-        let tangent = 2.0 * u * (ctrl - p0) + 2.0 * t * (p2 - ctrl);
-        (p, tangent.normalized().rot90())
-    };
-    let profile = |t: f32| (PI * t).sin().max(0.0).powf(1.5);
-    let mut mesh = Mesh::default();
-    // A strip `half` wide on each side of the curve, with a 1px alpha-0 feather.
-    let band = |mesh: &mut Mesh, half: f32, alpha: &dyn Fn(f32) -> f32| {
-        let base = mesh.vertices.len() as u32;
-        for i in 0..=SEGMENTS {
-            let t = i as f32 / SEGMENTS as f32;
-            let (p, n) = at(t);
-            let c = theme::PRIMARY_FILL().gamma_multiply(alpha(t));
-            mesh.colored_vertex(p - n * (half + 1.0), Color32::TRANSPARENT);
-            mesh.colored_vertex(p - n * half, c);
-            mesh.colored_vertex(p + n * half, c);
-            mesh.colored_vertex(p + n * (half + 1.0), Color32::TRANSPARENT);
-            if i > 0 {
-                let a = base + 4 * (i as u32 - 1);
-                let b = a + 4;
-                for k in 0..3 {
-                    mesh.add_triangle(a + k, a + k + 1, b + k);
-                    mesh.add_triangle(a + k + 1, b + k + 1, b + k);
-                }
-            }
-        }
-    };
-    if glow {
-        band(&mut mesh, 3.0, &|t| 0.10 * profile(t));
-    }
-    band(&mut mesh, stroke / 2.0, &|t| peak_alpha * profile(t));
-    if spill_h > 0.0 {
-        let base = mesh.vertices.len() as u32;
-        for i in 0..=SEGMENTS {
-            let t = i as f32 / SEGMENTS as f32;
-            let (p, _) = at(t);
-            let c = theme::PRIMARY_FILL().gamma_multiply(spill_alpha * (PI * t).sin().max(0.0));
-            mesh.colored_vertex(p, c);
-            mesh.colored_vertex(p + vec2(0.0, spill_h), Color32::TRANSPARENT);
-            if i > 0 {
-                let a = base + 2 * (i as u32 - 1);
-                mesh.add_triangle(a, a + 1, a + 2);
-                mesh.add_triangle(a + 1, a + 3, a + 2);
-            }
-        }
-    }
-    painter.add(Shape::mesh(mesh));
 }
 
 /// Dotted Fibonacci-sphere orb (§4.16): `n_dots` on a unit sphere, rotated about Y by
@@ -1006,7 +972,15 @@ mod tests {
         );
         assert_eq!(
             pill_colours(PillKind::Danger, false, false),
-            (none, theme::LINE_STRONG(), theme::ERROR())
+            (theme::BG_SURFACE(), theme::ERROR_LINE(), theme::ERROR())
+        );
+        assert_eq!(
+            pill_colours(PillKind::Outlined, true, false),
+            (
+                theme::BG_RAISED(),
+                theme::LINE_HANDLE(),
+                theme::TEXT_PRIMARY()
+            )
         );
         assert_eq!(
             pill_colours(PillKind::Ghost, true, false),

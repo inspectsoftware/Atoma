@@ -1208,7 +1208,7 @@ fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), sense);
     let p = ui.painter();
     if enabled && resp.hovered() {
-        p.rect_filled(rect, 6.0, theme::BG_RAISED());
+        p.rect_filled(rect, 0.0, theme::BG_RAISED());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let colour = if enabled {
@@ -1302,7 +1302,7 @@ fn centered(ui: &mut Ui, title: &str, body: Option<&str>) {
 fn error_row(ui: &mut Ui, text: &str) {
     Frame::NONE
         .fill(theme::ERROR_WASH())
-        .corner_radius(6)
+        .corner_radius(0)
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1331,7 +1331,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(10)
+        .corner_radius(0)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1364,7 +1364,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
                     let w = (ui.available_width() - 64.0).max(40.0);
                     Frame::NONE
                         .fill(theme::BG_CODE())
-                        .corner_radius(6)
+                        .corner_radius(0)
                         .inner_margin(Margin::symmetric(8, 4))
                         .show(ui, |ui| {
                             ui.set_max_width(w);
@@ -1400,7 +1400,7 @@ fn item_ui(
         Item::User { text, selection } => {
             Frame::NONE
                 .fill(theme::BG_RAISED())
-                .corner_radius(10)
+                .corner_radius(0)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1472,7 +1472,7 @@ fn changes_card(
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE()))
-        .corner_radius(8)
+        .corner_radius(0)
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1716,7 +1716,7 @@ fn tool_card(ui: &mut Ui, view: &mut View, i: usize, call: &ToolCall, clicks: &m
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE()))
-        .corner_radius(8)
+        .corner_radius(0)
         .inner_margin(Margin::symmetric(8, 0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1979,7 +1979,7 @@ fn permission(
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, theme::WARN_LINE()))
-        .corner_radius(10)
+        .corner_radius(0)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

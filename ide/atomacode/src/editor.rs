@@ -660,8 +660,9 @@ impl Editors {
         }
     }
 
-    /// The tab strip (§4.9), 34px, including the static warm arc on its bottom edge.
-    /// Returns the index of a dirty tab the user asked to close (the app shows the sheet).
+    /// The tab strip (§4.9, ADR 0015), 34px: square tabs standing on a `LINE_STRONG` rule; the
+    /// active one opens into the code sheet below. Returns the index of a dirty tab the user
+    /// asked to close (the app shows the sheet).
     pub fn tab_strip_ui(&mut self, ui: &mut Ui) -> Option<usize> {
         let mut close = self.close_request.take();
         let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
@@ -670,19 +671,7 @@ impl Editors {
         let y = strip.bottom() - 0.5;
         painter.line_segment(
             [pos2(strip.left(), y), pos2(strip.right(), y)],
-            Stroke::new(1.0, theme::LINE_HAIRLINE()),
-        );
-        paint::arc(
-            &painter,
-            strip.center().x,
-            y,
-            strip.width() - 48.0,
-            3.0,
-            1.0,
-            0.45,
-            false,
-            0.0,
-            0.0,
+            Stroke::new(1.0, theme::LINE_STRONG()),
         );
 
         let names: Vec<String> = self.bufs.iter().map(|b| file_name(&b.path)).collect();
@@ -690,8 +679,8 @@ impl Editors {
             .active
             .is_some_and(|i| ui.memory(|m| m.has_focus(self.bufs[i].view.id())));
         let row = Rect::from_min_max(
-            pos2(strip.left() + 6.0, strip.top() + 4.0),
-            pos2(strip.right() - 6.0, strip.top() + 30.0),
+            pos2(strip.left() + 8.0, strip.top() + 4.0),
+            pos2(strip.right() - 8.0, strip.bottom()),
         );
         let mut activate = None;
         let mut child = ui.new_child(UiBuilder::new().max_rect(row));
@@ -807,8 +796,8 @@ impl Editors {
         } else {
             (theme::BG_SURFACE(), theme::LINE_STRONG())
         };
-        painter.rect_filled(card, 10.0, fill);
-        painter.rect_stroke(card, 10.0, Stroke::new(1.0, border), StrokeKind::Inside);
+        painter.rect_filled(card, 0.0, fill);
+        painter.rect_stroke(card, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
         painter.line_segment(
             [
                 pos2(card.left() + 10.0, card.top() + 0.5),
@@ -1022,7 +1011,7 @@ fn tab(
             + &chars[chars.len() - tail..].iter().collect::<String>();
     }
     let width = (measure(ui, &label, &font) + suffix_w + 32.0).clamp(88.0, 220.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     let slot = Rect::from_center_size(
         pos2(rect.right() - 6.0 - 8.0, rect.center().y),
         vec2(16.0, 16.0),
@@ -1031,17 +1020,20 @@ fn tab(
     let hovered = resp.hovered() || slot_resp.hovered();
 
     let p = ui.painter();
-    let r = 13.0;
     if active {
-        p.rect_filled(rect, r, theme::BG_PILL());
-        let border = if editor_focused {
-            theme::ACCENT().gamma_multiply(0.45)
+        // Fills over the strip's rule, so the tab opens into the code sheet.
+        p.rect_filled(rect, 0.0, theme::BG_CODE());
+        let side = Stroke::new(1.0, theme::LINE_STRONG());
+        p.vline(rect.left() + 0.5, rect.y_range(), side);
+        p.vline(rect.right() - 0.5, rect.y_range(), side);
+        let top = if editor_focused {
+            theme::ACCENT()
         } else {
-            theme::LINE_STRONG()
+            theme::TEXT_PRIMARY()
         };
-        p.rect_stroke(rect, r, Stroke::new(1.0, border), StrokeKind::Inside);
+        p.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, top));
     } else if hovered {
-        p.rect_filled(rect, r, theme::BG_RAISED());
+        p.rect_filled(rect.shrink2(vec2(0.0, 1.0)), 0.0, theme::BG_RAISED());
     }
     let text_colour = if active {
         theme::TEXT_PRIMARY()
@@ -1072,7 +1064,7 @@ fn tab(
     if hovered {
         shows_x = true;
         let colour = if slot_resp.hovered() {
-            p.circle_filled(slot.center(), 8.0, theme::BG_PILL_HOVER());
+            p.rect_filled(slot, 0.0, theme::BG_PILL_HOVER());
             theme::TEXT_PRIMARY()
         } else {
             theme::TEXT_SECONDARY()
@@ -1081,7 +1073,11 @@ fn tab(
     } else if b.disk != DiskState::InSync {
         p.circle_stroke(slot.center(), 3.5, Stroke::new(1.4, theme::WARN()));
     } else if b.dirty {
-        p.circle_filled(slot.center(), 3.0, theme::TEXT_PRIMARY());
+        p.rect_filled(
+            Rect::from_center_size(slot.center(), vec2(6.0, 6.0)),
+            0.0,
+            theme::TEXT_PRIMARY(),
+        );
     } else if let Some(e) = saved.filter(|e| *e < 0.7) {
         let alpha = if e < 0.4 { 1.0 } else { 1.0 - (e - 0.4) / 0.3 };
         paint::check(p, slot.center(), theme::ACCENT(), alpha);

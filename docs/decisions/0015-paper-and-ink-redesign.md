@@ -37,8 +37,13 @@
    - Line icons drawn at a 1.2px stroke.
 6. **Built in two steps:**
    - **R1:** the tokens, both prints, the fonts and the theme setting.
-   - **R2:** the frame, the side rail, tabs, the bottom tabs, the status bar, the agent header and square controls.
-   - The layout regions of ADR 0008 do not change.
+   - **R2:**
+     - a 46px header band across the window: the mark, the Grenze wordmark, the frame's notched top edge, and a command field that opens the palette;
+     - square buttons with uppercase Martian labels, plus square chips, cards and sheets;
+     - square tabs: the active one opens into the code sheet under a 1px ink top line, accent while the editor has focus;
+     - empty states with the chrome mark instead of the warm arcs.
+   - The layout regions of ADR 0008 do not change, apart from the header band.
+   - The view switch stays at the top of the side panel, square, with a registration mark on the selected cell. The prototype's separate side rail was not built.
 
 ## Consequences
 

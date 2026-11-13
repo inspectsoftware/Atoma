@@ -285,12 +285,12 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
         pos2(rect.right() - 4.0, rect.bottom()),
     );
     if cursor {
-        p.rect_filled(inset, 6.0, theme::BG_PILL());
+        p.rect_filled(inset, 0.0, theme::BG_PILL());
         if focused {
             paint::focus_ring(p, inset.shrink(2.0), 4.0);
         }
     } else if hovered && !r.message {
-        p.rect_filled(inset, 6.0, theme::BG_RAISED());
+        p.rect_filled(inset, 0.0, theme::BG_RAISED());
     }
     for k in 0..r.depth {
         let x = rect.left() + 8.0 + 12.0 * k as f32 + 6.0;
@@ -338,7 +338,7 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
             pos2(right - g.size().x / 2.0 - 6.0, cy),
             vec2(g.size().x + 12.0, 16.0),
         );
-        p.rect_filled(pill, 8.0, theme::BG_RAISED());
+        p.rect_filled(pill, 0.0, theme::BG_RAISED());
         p.galley(pill.center() - g.size() / 2.0, g, theme::TEXT_SECONDARY());
         right = pill.left() - 6.0;
     }

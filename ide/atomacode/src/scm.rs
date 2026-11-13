@@ -279,7 +279,7 @@ fn action_button(ui: &mut Ui, row: Rect, glyph: char, hovered: bool, key: (&str,
     if hovered || resp.hovered() {
         let p = ui.painter();
         if resp.hovered() {
-            p.rect_filled(r, 4.0, theme::BG_PILL());
+            p.rect_filled(r, 0.0, theme::BG_PILL());
         }
         p.text(
             r.center(),

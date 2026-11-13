@@ -150,6 +150,11 @@ pub fn label(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(LABEL.into()))
 }
 
+/// Grenze Gotisch: the wordmark only.
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(DISPLAY.into()))
+}
+
 /// The bundled faces (OFL, notices in installer/third-party).
 const GEIST: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
 const GEIST_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
@@ -323,8 +328,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(defs);
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            let display = FontId::new(20.0, FontFamily::Name(DISPLAY.into()));
-            for family in [label(10.0), display, mono(14.0), semibold(13.0)] {
+            for family in [label(10.0), display(20.0), mono(14.0), semibold(13.0)] {
                 assert!(
                     ui.fonts_mut(|f| f.layout_no_wrap("Ab".into(), family, Color32::BLACK))
                         .size()

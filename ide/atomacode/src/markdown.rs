@@ -459,7 +459,7 @@ impl Markdown {
         }
         if b.kind == Kind::Code {
             let bg = Rect::from_min_size(pos2(x, y), vec2(rect.right() - x, self.heights[i]));
-            p.rect_filled(bg, 6.0, theme::BG_RAISED());
+            p.rect_filled(bg, 0.0, theme::BG_RAISED());
             p.galley(pos2(x + CODE_PAD, y + CODE_PAD), g, Color32::PLACEHOLDER);
         } else {
             p.galley(pos2(x, y), g, Color32::PLACEHOLDER);

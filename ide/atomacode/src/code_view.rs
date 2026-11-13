@@ -994,7 +994,7 @@ impl CodeView {
                 let x1 = x_at(h.end.clamp(lr.start, lr.end)).max(x0 + 2.0);
                 painter.rect_stroke(
                     Rect::from_x_y_ranges(tx + x0..=tx + x1, y + 1.0..=y + LINE_H - 1.0),
-                    2.0,
+                    0.0,
                     egui::Stroke::new(1.0, theme::WARN().gamma_multiply(0.6)),
                     egui::StrokeKind::Inside,
                 );
@@ -1020,7 +1020,7 @@ impl CodeView {
                     pos2(tx + g.size().x + 6.0, y + 3.0),
                     vec2(22.0, LINE_H - 6.0),
                 );
-                painter.rect_filled(r, 4.0, theme::BG_RAISED());
+                painter.rect_filled(r, 0.0, theme::BG_RAISED());
                 painter.text(
                     r.center(),
                     Align2::CENTER_CENTER,

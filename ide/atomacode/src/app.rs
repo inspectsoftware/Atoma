@@ -1869,77 +1869,151 @@ impl App {
         }
     }
 
-    /// The empty-state heroes (§4.17): `big` for no folder, small for "folder open, no file".
+    /// The header band (ADR 0015): the mark and wordmark over the side panel's width, the
+    /// frame's top edge stepping down in the poster's folder-tab notch, and the command
+    /// field, which opens the palette.
+    fn header(&mut self, ui: &mut Ui) {
+        use egui::{Rect, Shape, StrokeKind, pos2};
+        const NOTCH: f32 = 14.0;
+        let rect = ui.max_rect();
+        let x0 = rect.left() + if self.show_side { self.side_w } else { 220.0 };
+        let p = ui.painter().clone();
+        // Outside the sheet: the strip above the frame line, right of the notch.
+        p.add(Shape::convex_polygon(
+            vec![
+                pos2(x0, rect.top()),
+                pos2(rect.right(), rect.top()),
+                pos2(rect.right(), rect.top() + NOTCH),
+                pos2(x0 + NOTCH, rect.top() + NOTCH),
+            ],
+            theme::BG_TRACK(),
+            Stroke::NONE,
+        ));
+        p.add(Shape::line(
+            vec![
+                pos2(rect.left(), rect.top() + 0.5),
+                pos2(x0, rect.top() + 0.5),
+                pos2(x0 + NOTCH, rect.top() + NOTCH + 0.5),
+                pos2(rect.right(), rect.top() + NOTCH + 0.5),
+            ],
+            Stroke::new(1.0, theme::LINE_HANDLE()),
+        ));
+        p.hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0, theme::LINE_STRONG()),
+        );
+
+        let m = 26.0;
+        let mark = Rect::from_min_size(
+            pos2(rect.left() + 12.0, rect.center().y - m / 2.0),
+            vec2(m, m),
+        );
+        paint::paint_mark(ui, mark);
+        p.text(
+            pos2(mark.right() + 9.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            "AtomaCode",
+            theme::display(21.0),
+            theme::TEXT_PRIMARY(),
+        );
+
+        let w = (rect.right() - x0 - NOTCH - 48.0).clamp(160.0, 460.0);
+        let field = Rect::from_min_size(
+            pos2(
+                x0 + NOTCH + 24.0,
+                rect.top() + NOTCH + (rect.height() - NOTCH - 24.0) / 2.0,
+            ),
+            vec2(w, 24.0),
+        );
+        let resp = ui
+            .interact(field, Id::unique("head-command"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let border = if resp.hovered() {
+            theme::LINE_HANDLE()
+        } else {
+            theme::LINE_STRONG()
+        };
+        p.rect_filled(field, 0.0, theme::BG_SURFACE());
+        p.rect_stroke(field, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
+        paint::view_glyph(
+            &p,
+            pos2(field.left() + 14.0, field.center().y),
+            ViewGlyph::Search,
+            theme::TEXT_MUTED(),
+        );
+        p.text(
+            pos2(field.left() + 28.0, field.center().y),
+            Align2::LEFT_CENTER,
+            "Search commands",
+            theme::ui_font(theme::SMALL),
+            theme::TEXT_MUTED(),
+        );
+        let keys = ui.fonts_mut(|f| {
+            f.layout_job(paint::micro_job(
+                "Ctrl Shift P",
+                theme::TEXT_MUTED(),
+                theme::MICRO_TRACKING,
+            ))
+        });
+        p.galley(
+            pos2(
+                field.right() - 9.0 - keys.size().x,
+                field.center().y - keys.size().y / 2.0,
+            ),
+            keys,
+            theme::TEXT_MUTED(),
+        );
+        if resp.clicked() {
+            self.palette.show(Mode::Commands);
+        }
+    }
+
+    /// The empty-state heroes (§4.17, ADR 0015): the chrome mark over the text; `big` (no
+    /// folder) adds the wordmark and the Open folder button.
     fn hero(&mut self, ui: &mut Ui, ctx: &egui::Context, big: bool) {
         let avail = ui.available_rect_before_wrap();
-        let (arc_w, sag, content_h) = if big {
-            ((avail.width() * 0.6).min(520.0), 22.0, 214.0)
-        } else {
-            ((avail.width() * 0.4).min(360.0), 12.0, 140.0)
-        };
+        let (mark, content_h) = if big { (96.0, 330.0) } else { (64.0, 210.0) };
         let top = avail.top() + ((avail.height() - content_h) * 0.5).max(16.0);
-        let painter = ui.painter().clone();
-        let base_y = top + sag + 2.0;
-        if big {
-            paint::arc(
-                &painter,
-                avail.center().x,
-                base_y,
-                arc_w,
-                sag,
-                1.5,
-                0.8,
-                true,
-                40.0,
-                0.06,
-            );
-        } else {
-            paint::arc(
-                &painter,
-                avail.center().x,
-                base_y,
-                arc_w,
-                sag,
-                1.0,
-                0.5,
-                false,
-                24.0,
-                0.04,
-            );
-        }
+        let mark_rect = egui::Rect::from_center_size(
+            egui::pos2(avail.center().x, top + mark / 2.0),
+            egui::vec2(mark, mark),
+        );
+        paint::paint_mark(ui, mark_rect);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(egui::Rect::from_min_max(
-                    egui::pos2(avail.left(), base_y + 18.0),
+                    egui::pos2(avail.left(), mark_rect.bottom() + 16.0),
                     avail.max,
                 ))
                 .layout(Layout::top_down(Align::Center)),
         );
         let ui = &mut child;
-        let (label, title, body) = match (&self.folder, big) {
-            (Some(f), false) => (
-                f.name.clone(),
-                "Nothing open",
-                "Open a file from Files or a script from Instances.",
-            ),
-            _ => (
-                "AtomaCode".to_string(),
-                "Open a folder to start",
-                "Edit the Luau files in a project folder and watch rustudio's Output live.",
-            ),
+        let (title, body) = match (&self.folder, big) {
+            (Some(f), false) => {
+                paint::micro_label(ui, &f.name, theme::TEXT_MUTED());
+                ui.add_space(10.0);
+                (
+                    "Nothing open",
+                    "Open a file from Files or a script from Instances.",
+                )
+            }
+            _ => {
+                ui.label(
+                    RichText::new("AtomaCode")
+                        .font(theme::display(34.0))
+                        .color(theme::TEXT_PRIMARY()),
+                );
+                ui.add_space(10.0);
+                (
+                    "Open a folder to start",
+                    "Edit the Luau files in a project folder and watch rustudio's Output live.",
+                )
+            }
         };
-        let job = paint::micro_job(
-            &label,
-            theme::TEXT_MUTED(),
-            if big { 2.4 } else { theme::MICRO_TRACKING },
-        );
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-        ui.painter().galley(r.min, galley, theme::TEXT_MUTED());
-        ui.add_space(12.0);
         ui.label(
             RichText::new(title)
-                .font(theme::semibold(22.0))
+                .font(theme::semibold(20.0))
                 .color(theme::TEXT_PRIMARY()),
         );
         ui.add_space(6.0);
@@ -2033,7 +2107,7 @@ impl App {
         let frame = Frame::NONE
             .fill(theme::BG_SURFACE())
             .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
-            .corner_radius(16)
+            .corner_radius(0)
             .inner_margin(Margin::same(20))
             .shadow(ctx.global_style().visuals.window_shadow);
         let area = egui::Modal::default_area(id)
@@ -2250,6 +2324,14 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.auto_save(&ctx);
 
+        // First, so it spans the whole width (ADR 0015).
+        egui::Panel::top("head")
+            .exact_size(46.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(theme::BG_PANEL()))
+            .show(ui, |ui| self.header(ui));
+
         egui::Panel::bottom("status")
             .exact_size(24.0)
             .resizable(false)
@@ -2428,7 +2510,7 @@ fn confirm_sheet(
     let frame = Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
-        .corner_radius(16)
+        .corner_radius(0)
         .inner_margin(Margin::same(20))
         .shadow(ctx.global_style().visuals.window_shadow);
     let area = egui::Modal::default_area(id).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -96.0));

@@ -1622,7 +1622,7 @@ impl Intel {
                                     ui.allocate_exact_size(vec2(352.0, ROW_H), Sense::click());
                                 let p = ui.painter();
                                 if row == c.selected {
-                                    p.rect_filled(r, 6.0, theme::BG_PILL());
+                                    p.rect_filled(r, 0.0, theme::BG_PILL());
                                     resp.scroll_to_me(None);
                                 }
                                 p.rect_filled(
@@ -1759,7 +1759,7 @@ impl Intel {
                 Frame::NONE
                     .fill(theme::BG_CODE())
                     .stroke(Stroke::new(1.0, theme::ACCENT()))
-                    .corner_radius(4)
+                    .corner_radius(0)
                     .inner_margin(Margin::symmetric(4, 3))
                     .show(ui, |ui| {
                         let resp = ui.add(
@@ -1815,7 +1815,7 @@ impl Intel {
                         let (r, resp) = ui.allocate_exact_size(vec2(352.0, ROW_H), Sense::click());
                         let p = ui.painter();
                         if row == a.selected {
-                            p.rect_filled(r, 6.0, theme::BG_PILL());
+                            p.rect_filled(r, 0.0, theme::BG_PILL());
                         }
                         if preferred {
                             p.circle_filled(
@@ -1889,7 +1889,7 @@ fn card_frame() -> Frame {
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
-        .corner_radius(8)
+        .corner_radius(0)
         .inner_margin(Margin::same(10))
         .shadow(egui::epaint::Shadow {
             offset: [0, 4],

@@ -617,10 +617,10 @@ impl Output {
                     c - vec2(0.0, 10.0),
                     vec2(8.0 + 28.0 + 10.0 + g.size().x + 18.0, 44.0),
                 );
-                p.rect_filled(pill, 22.0, theme::BG_SURFACE());
+                p.rect_filled(pill, 0.0, theme::BG_SURFACE());
                 p.rect_stroke(
                     pill,
-                    22.0,
+                    0.0,
                     Stroke::new(1.0, theme::LINE_HAIRLINE()),
                     StrokeKind::Inside,
                 );
@@ -776,10 +776,10 @@ impl Output {
         let rect = Rect::from_min_size(body.max - size - vec2(8.0, 8.0), size);
         let resp = ui.interact(rect, self.id.with("new-lines"), Sense::click());
         let p = ui.painter();
-        p.rect_filled(rect, 11.0, theme::BG_PILL());
+        p.rect_filled(rect, 0.0, theme::BG_PILL());
         p.rect_stroke(
             rect,
-            11.0,
+            0.0,
             Stroke::new(1.0, theme::LINE_STRONG()),
             StrokeKind::Inside,
         );
@@ -930,7 +930,7 @@ fn separator(ui: &Ui, rect: Rect, text: &str, colour: Color32) {
 
 /// The sheet's top edge: corner arc, straight line, corner arc (§4.13).
 fn top_edge(rect: Rect) -> Vec<Pos2> {
-    let r = 16.0;
+    let r = 0.0; // square since ADR 0015
     let arc = |cx: f32, from: f32, to: f32| {
         (0..=8).map(move |i| {
             let a = from + (to - from) * i as f32 / 8.0;
