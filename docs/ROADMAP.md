@@ -142,6 +142,10 @@ Sizes are estimates: S is small, M medium, L large.
   - A manual run on 19044 with real Claude, Codex and Gemini, with their versions recorded.
 
 ### M6: LSP core with luau-lsp (L)
+- **Scope change (owner, 2026-11-13, ADR 0012):**
+  - The client is generic: any language server can be configured in `[lsp.<name>]`, which moves the settings-level language registry here from M12.
+  - luau-lsp 1.70.1 is bundled in the installers.
+  - The Roblox definitions are downloaded on request.
 - **New modules:** `lsp.rs`, `problems.rs`, `completion.rs`.
 - **P0:**
   - lifecycle; incremental `didChange` in UTF-16, from `buffer::Edit` and `Document::position_utf16`;
@@ -236,7 +240,7 @@ Sizes are estimates: S is small, M medium, L large.
   - shell or process tasks, `dependsOn`, background tasks;
   - run in a terminal; Ctrl+Shift+B;
   - problem matchers feed Problems; behind the trust gate.
-- **Language registry in settings:** globs → LSP command and comment tokens, highlighted with semantic tokens.
+- **Language registry in settings:** moved to M6 (ADR 0012). M12 keeps comment tokens per language and highlighting through semantic tokens.
 - **DAP, only if spike S3 says go:**
   - launch configurations, gutter breakpoints;
   - stack, variables, watch, a debug console;

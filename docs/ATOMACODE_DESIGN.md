@@ -1095,6 +1095,106 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 **Performance target** (roadmap M5): 2,000 items draw in under 8 ms per frame. Only items inside the viewport are laid out and drawn; the others count with their last drawn height, or an estimate before that.
 
+### 4.27 Problems tab (M6)
+
+**Status:** with ADR 0012 (accepted 2026-11-13). It is the bottom panel's `PROBLEMS` tab (ADR 0008 decision 3), opened with Ctrl+Shift+M.
+
+**Header.**
+- Right-aligned: counts in the §4.13 format, `{w} warning(s) · {e} error(s)`, for every file in the folder.
+- The `PROBLEMS` tab label carries the error count in error colour when it is above zero, 6px after the label, for example `PROBLEMS 3`. The label shows on the Output tab too.
+
+**Body:** a tree with the §4.7 row metrics.
+- **File row:** a chevron, the file glyph, the file name in text.primary, its folder relative to the root in 11.5px text.muted, and on the right a count pill (11px, bg.raised, radius 8). Expanded by default.
+- **Problem row:** indented one level.
+  - The level glyph (§4.14): error, warning, or for information and hints a 6px hollow circle in text.muted.
+  - The message in 12.5px, in text.code for errors and warnings and text.secondary for the rest.
+  - Then, in text.muted: the source and code (`luau`, `TypeError`), and `{line}:{col}`.
+- **Order:** files by path, then problems by position.
+- **Keys:** Up and Down move; Enter or a click jumps (§5 jump band); Left, Right and Space collapse and expand (§7).
+
+**Empty states.**
+- No language server for any open file: `No problems` (13px text.primary) and `Problems from language servers show here.` (12px text.muted).
+- A server running with nothing reported: `No problems` only.
+
+**F8 / Shift+F8** step through Problems in this order while the tab is shown, and through Output otherwise (ADR 0012 decision 6).
+
+### 4.28 Code intelligence (M6)
+
+**Status:** with ADR 0012 (accepted 2026-11-13). Everything here appears only for a file whose language has a running server.
+
+**Squiggles.** A wavy 1.2px underline under the range: 2px amplitude, 4px period, at the text's baseline + 2.
+- Colours: error, warn, and text.muted for information and hints.
+- An empty range underlines the character after it, or the line's end.
+- Drawn after the text, inside the code view's clip, through the decorations seam (ADR 0012 decision 6).
+
+**Hover card.**
+- Shown after the mouse rests 500 ms over code, or on Ctrl+K Ctrl+I at the caret. It closes when the mouse leaves both the word and the card, or on Esc.
+- bg.surface, 1px line.strong, radius 8, padding 10, the tooltip shadow. At most 480px wide and 320px tall, scrolling inside.
+- Below the word, or above when there is no room.
+- The content is Markdown (`markdown.rs`). Diagnostics at that position come first, one per line, with their level glyph.
+
+**Completion popup.**
+- 360px wide, at most 10 rows of 22px, below the caret (above when there is no room). bg.surface, 1px line.strong, radius 8.
+- **Row:**
+  - a 14px kind glyph: function and method in syn.function; field, variable and property in text.secondary; class and module in glyph.module; keyword in syn.keyword;
+  - the label in 13px mono, with the typed characters in semibold text.primary;
+  - `labelDetails` or `detail` right-aligned, in 12px text.muted, cut with `…`.
+- The selected row has a bg.pill fill. Its documentation shows to the right in a hover-card frame (Markdown), when there is room.
+- **Opening:** a server trigger character; one typed word character; or Ctrl+Space.
+- **Filtering:** as you type, with the palette's fuzzy match (§4.20) on `filterText` or the label.
+- **Keys:** Up and Down move. Enter or Tab inserts. Esc closes. Typing a character that isn't a word character closes it, unless it is a trigger character.
+- **Inserting:**
+  - the item's `textEdit`, or its `insertText`, or its label, plus `additionalTextEdits`, all as one undo step;
+  - snippets become plain text: placeholders keep their text, and the caret goes to `$0` or the end (ADR 0012 decision 7).
+
+**Signature help.**
+- A 1-line card above the caret, in the hover card's frame: `name(a: number, b: string): number`.
+- The active parameter is in semibold text.primary, the rest in text.secondary. With several signatures, `1/3` shows in text.muted, and Alt+Up / Alt+Down switch.
+- It opens on the server's trigger characters, and closes on `)` past the call, on Esc, or when the caret leaves the call.
+
+**Navigation.**
+- **F12 and Ctrl+Click** go to the definition. Ctrl+hover underlines the word in link colour when the server offers definitions.
+  - One result jumps (§5 band).
+  - Several open the palette (§4.20) with `{file}:{line}` rows and the line text.
+  - None: status `No definition found for {word}`.
+- **Shift+F12** shows references in the Search view (§4.23), with the summary `{n} references to {word}`. A new search query replaces them.
+- **Ctrl+Shift+O and Ctrl+T** are palette modes:
+  - hint `Go to symbol in file` or `Go to symbol in folder`;
+  - rows: a kind glyph, the name, and the container or file in text.muted;
+  - fuzzy filtered; for the folder, the server is asked again as you type, 150 ms after the last key.
+
+**Rename (F2).**
+- A field over the word, 24px tall: bg.code with a 1px mint border, holding the word selected.
+- Enter applies and Esc cancels.
+- **The edit:** with more than one file, the Replace-all sheet frame confirms: `Rename {old} to {new} in {f} files?` · `Files that aren't open are saved directly and can't be undone.` A rename inside one open file applies with no sheet.
+- Status: `Renamed {old} to {new} in {f} files`.
+
+**Code actions (Ctrl+.).**
+- A menu at the caret in the completion popup's frame, listing the actions' titles; preferred ones come first, with a mint dot.
+- A light-bulb glyph (a 6px warn dot) in the gutter on the caret line shows that actions exist. It is asked for 300 ms after the caret stops.
+
+**Language server chip** (status bar, after the link chip).
+- 18px, bg.raised, 1px line.strong. The server's name (`Luau`) in 12px text.secondary.
+- **While a `$/progress` runs:** the 14px orb and its title, for example `Luau: Indexing 120/400`.
+- **Crashed beyond the restart limit:** error colours and `Luau stopped`. A click opens its Output channel.
+- **Tooltip:** the server's path and its version from `initialize`, then `Click to show its Output.` or, for a stopped server, `Click to restart it.`
+- **The palette** also has `Restart language server` (every server) and `Show Problems`.
+
+**States** (exact text).
+
+| State | Exact UI text | Treatment |
+|---|---|---|
+| File over the line limit | Status: `{file} is over {n} lines: language features are off for it.` | 4 s, once per file open |
+| File with a lone CR | Status: `{file} has old Mac line endings (CR): language features are off for it.` | 4 s |
+| Server not found | Output › {name}: `{command} was not found on PATH. Set [lsp.{name}] command, or install it.` | Chip in error colours: `{name} not found` |
+| Server crashed, restarting | Output › {name}: `{name} language server exited ({status}). Restarting.` | Chip shows the orb while restarting |
+| Server stopped after 3 crashes | Status: `{name} language server stopped. See Output › {name}.` | Chip `{name} stopped`; its tooltip offers `Restart language server` |
+| No sourcemap (luau) | Output › Luau: `No sourcemap.json: requires between scripts can't be resolved. Turn on [sourcemap] in rustudio.toml.` | Warning row, once per folder |
+| No Roblox definitions (luau) | Output › Luau: `No Roblox type definitions: game and workspace complete nothing. Run "Download Roblox type definitions" from the command palette.` | Info row, once per folder |
+| Downloading definitions | Status: `Downloading Roblox type definitions…`, then `Downloaded Roblox type definitions. Luau restarted.` | On failure: `Couldn't download {file}: {curl's message}` in error colour |
+| StyLua missing | Status: `StyLua isn't installed. Install it, then try again.` | Error colour, 4 s |
+| Formatting failed | Status: `StyLua couldn't format {file}: {first line of its stderr}` | Error colour, 4 s; the buffer is unchanged |
+
 ---
 
 ## 5. States

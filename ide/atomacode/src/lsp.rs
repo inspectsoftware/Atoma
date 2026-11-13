@@ -1,0 +1,1776 @@
+//! The LSP client (ADR 0012): one server per language per folder, started when the first
+//! file it serves opens. JSON-RPC over `rpc.rs` framing, all on the UI thread, never waiting
+//! for the server. Documents sync incrementally in UTF-16 from the edit journal, through a
+//! shadow rope of the text the server knows. Diagnostics are pushed.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use lsp_types::{
+    Diagnostic, InitializeResult, PublishDiagnosticsParams, TextDocumentSyncCapability,
+    TextDocumentSyncKind,
+};
+use ropey::Rope;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::buffer::Document;
+use crate::editor::Editors;
+use crate::link::Level;
+use crate::rpc::Connection;
+
+/// Files over this many lines get no server (ADR 0012 decision 5).
+pub const DEFAULT_MAX_LINES: usize = 100_000;
+/// The Roblox definitions and docs luau-lsp loads, in `definitions/` in the state folder.
+pub const DEFINITIONS: &str = "globalTypes.None.d.luau";
+pub const DOCS: &str = "en-us.json";
+/// Changes to a document go out at most this often while typing.
+const BATCH: Duration = Duration::from_millis(100);
+/// A server that crashes this many times within [`CRASH_WINDOW`] stays off.
+const MAX_CRASHES: usize = 3;
+const CRASH_WINDOW: Duration = Duration::from_secs(60);
+
+// ---------------------------------------------------------------- settings
+
+/// One language server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerSpec {
+    /// The settings key: `luau`, or `[lsp.<name>]`.
+    pub name: String,
+    /// Shown in the status bar and as its Output channel's name.
+    pub label: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// File extensions it serves, lower case, without the dot.
+    pub extensions: Vec<String>,
+    /// What `workspace/configuration` returns for [`ServerSpec::section`].
+    pub settings: Value,
+    pub section: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LspSettings {
+    pub servers: Vec<ServerSpec>,
+    pub max_lines: usize,
+}
+
+/// `definitions/` in the state folder.
+pub fn definitions_dir(state: &Path) -> PathBuf {
+    state.join("definitions")
+}
+
+/// Where luau-lsp's own editor extension fetches the Roblox definitions and docs (research
+/// 0008 §2.1). The content changes over time; whatever is there is what you get.
+const DEFINITION_URLS: [(&str, &str); 2] = [
+    (
+        DEFINITIONS,
+        "https://luau-lsp.pages.dev/type-definitions/globalTypes.None.d.luau",
+    ),
+    (DOCS, "https://luau-lsp.pages.dev/api-docs/en-us.json"),
+];
+
+/// `Download Roblox type definitions` (ADR 0012 decision 9): the system's `curl` fetches
+/// both files into `definitions/` in the state folder. Each goes to a temporary name first,
+/// so a failed download never leaves half a file. Blocks: run it on a thread.
+pub fn download_definitions(state: &Path) -> Result<(), String> {
+    let dir = definitions_dir(state);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    for (name, url) in DEFINITION_URLS {
+        let part = dir.join(format!("{name}.part"));
+        let mut cmd = crate::proc::command("curl").map_err(|_| {
+            "curl was not found on PATH, so the definitions can't be downloaded.".to_owned()
+        })?;
+        cmd.args(["-fsSL", "--retry", "2", "-o"])
+            .arg(&part)
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let mut p = crate::proc::Proc::spawn(cmd).map_err(|e| format!("Couldn't run curl: {e}"))?;
+        let mut err = String::new();
+        if let Some(mut s) = p.child().stderr.take() {
+            use std::io::Read;
+            let _ = s.read_to_string(&mut err);
+        }
+        let ok = p.child().wait().is_ok_and(|s| s.success());
+        if !ok {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!(
+                "Couldn't download {name}: {}",
+                first_line(err.trim())
+            ));
+        }
+        std::fs::rename(&part, dir.join(name)).map_err(|e| format!("Couldn't save {name}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// A program the installers ship with AtomaCode (the bundled luau-lsp, ADR 0012 decision 9):
+/// next to its own executable (Windows, and inside the macOS app), or in
+/// `../lib/atomacode/` (the Linux package keeps it out of `/usr/bin`).
+fn bundled(program: &str) -> Option<PathBuf> {
+    bundled_in(std::env::current_exe().ok()?.parent()?, program)
+}
+
+fn bundled_in(exe_dir: &Path, program: &str) -> Option<PathBuf> {
+    let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    [
+        exe_dir.join(&name),
+        exe_dir.join("..").join("lib").join("atomacode").join(&name),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    name: Option<String>,
+    command: Option<String>,
+    args: Option<Vec<String>>,
+    extensions: Option<Vec<String>>,
+    settings: Option<toml::Table>,
+    settings_section: Option<String>,
+    definitions: Option<String>,
+    docs: Option<String>,
+}
+
+fn to_json(t: Option<toml::Table>) -> Value {
+    t.and_then(|t| serde_json::to_value(t).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// The servers from `[lsp]`: the built-in `luau` (which `[lsp.luau]` adjusts) and any other
+/// `[lsp.<name>]`. Problems come back as messages; a bad entry is skipped on its own.
+pub fn from_settings(
+    table: Option<&toml::Table>,
+    state: Option<&Path>,
+) -> (LspSettings, Vec<String>) {
+    let mut max_lines = DEFAULT_MAX_LINES;
+    let mut problems = Vec::new();
+    let mut entries = BTreeMap::new();
+    for (key, value) in table.into_iter().flatten() {
+        if key == "max_lines" {
+            match value.as_integer() {
+                Some(n) if n > 0 => max_lines = n as usize,
+                _ => problems.push("[lsp] max_lines must be a positive number".to_owned()),
+            }
+            continue;
+        }
+        match value.clone().try_into::<Entry>() {
+            Ok(e) => {
+                entries.insert(key.clone(), e);
+            }
+            Err(e) => problems.push(format!("[lsp.{key}] {}", e.message().trim())),
+        }
+    }
+    let mut servers = vec![luau(entries.remove("luau").unwrap_or_default(), state)];
+    for (name, e) in entries {
+        let Some(command) = e.command else {
+            problems.push(format!("[lsp.{name}] needs command = \"...\""));
+            continue;
+        };
+        let Some(ext) = e.extensions.filter(|x| !x.is_empty()) else {
+            problems.push(format!("[lsp.{name}] needs extensions = [\"...\"]"));
+            continue;
+        };
+        servers.push(ServerSpec {
+            label: e.name.unwrap_or_else(|| name.clone()),
+            name,
+            command,
+            args: e.args.unwrap_or_default(),
+            extensions: ext
+                .iter()
+                .map(|x| x.trim_start_matches('.').to_ascii_lowercase())
+                .collect(),
+            settings: to_json(e.settings),
+            section: e.settings_section,
+        });
+    }
+    (LspSettings { servers, max_lines }, problems)
+}
+
+/// The built-in luau-lsp: the bundled copy, else `luau-lsp` on `PATH`; with the Roblox
+/// definitions and docs when they exist (ADR 0012 decisions 8 and 9).
+fn luau(e: Entry, state: Option<&Path>) -> ServerSpec {
+    let command = e
+        .command
+        .or_else(|| bundled("luau-lsp").map(|p| p.display().to_string()))
+        .unwrap_or_else(|| "luau-lsp".into());
+    let mut args = e.args.unwrap_or_else(|| vec!["lsp".into()]);
+    let dir = state.map(definitions_dir);
+    let file = |set: Option<String>, name: &str| {
+        set.map(PathBuf::from)
+            .or_else(|| dir.as_ref().map(|d| d.join(name)))
+            .filter(|p| p.is_file())
+    };
+    if let Some(d) = file(e.definitions, DEFINITIONS) {
+        args.push(format!("--definitions:@roblox={}", d.display()));
+    }
+    if let Some(d) = file(e.docs, DOCS) {
+        args.push(format!("--docs={}", d.display()));
+    }
+    ServerSpec {
+        name: "luau".into(),
+        label: e.name.unwrap_or_else(|| "Luau".into()),
+        command,
+        args,
+        extensions: e
+            .extensions
+            .unwrap_or_else(|| vec!["luau".into(), "lua".into()]),
+        settings: to_json(e.settings),
+        section: Some(e.settings_section.unwrap_or_else(|| "luau-lsp".into())),
+    }
+}
+
+// ---------------------------------------------------------------- URIs and positions
+
+/// A `file://` URI for a path, percent-encoding everything but unreserved characters, `/`
+/// and the drive's `:`.
+pub fn path_to_uri(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    let mut out = String::from("file://");
+    if !s.starts_with('/') {
+        out.push('/');
+    }
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// The path of a `file://` URI, percent-decoded, with the drive letter in upper case on
+/// Windows: servers answer `file:///c%3A/...` whatever they were sent (research 0008 §2.9).
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let raw = rest.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' {
+            let hex = std::str::from_utf8(raw.get(i + 1..i + 3)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            bytes.push(raw[i]);
+            i += 1;
+        }
+    }
+    let mut s = String::from_utf8(bytes).ok()?;
+    if cfg!(windows) {
+        if s.as_bytes().get(2) == Some(&b':') && s.starts_with('/') {
+            s.remove(0);
+        }
+        s = s.replace('/', "\\");
+    }
+    Some(norm(Path::new(&s)))
+}
+
+/// A path as documents and diagnostics are keyed: the drive letter in upper case on
+/// Windows.
+pub fn norm(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if cfg!(windows) && s.as_bytes().get(1) == Some(&b':') {
+        let mut s = s.into_owned();
+        s[..1].make_ascii_uppercase();
+        PathBuf::from(s)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+/// The LSP position of a char index in `rope`: zero-based line, UTF-16 column.
+fn utf16_pos(rope: &Rope, c: usize) -> Value {
+    let c = c.min(rope.len_chars());
+    let line = rope.char_to_line(c);
+    let col = rope.char_to_utf16_cu(c) - rope.char_to_utf16_cu(rope.line_to_char(line));
+    json!({"line": line, "character": col})
+}
+
+/// An edit whose ends fall between the CR and LF of a CRLF can't be addressed in LSP: a
+/// position there means the line's end, before the CR. Such an end moves outside the pair,
+/// and the replacement text gets back the CR or LF it now covers.
+fn outside_crlf(rope: &Rope, e: crate::buffer::Edit) -> (usize, usize, String) {
+    let inside = |c: usize| {
+        c > 0 && c < rope.len_chars() && rope.char(c - 1) == '\r' && rope.char(c) == '\n'
+    };
+    let (mut start, mut end, mut text) = (e.start, e.old_end, e.text);
+    if inside(start) {
+        start -= 1;
+        text.insert(0, '\r');
+    }
+    if inside(end) {
+        end += 1;
+        text.push('\n');
+    }
+    (start, end, text)
+}
+
+/// Whether `rope` has a CR not followed by LF: luau-lsp and AtomaCode count lines
+/// differently there (research 0008 §2.10).
+fn has_lone_cr(rope: &Rope) -> bool {
+    let mut prev_cr = false;
+    for chunk in rope.chunks() {
+        for b in chunk.bytes() {
+            if prev_cr && b != b'\n' {
+                return true;
+            }
+            prev_cr = b == b'\r';
+        }
+    }
+    prev_cr
+}
+
+// ---------------------------------------------------------------- one server
+
+/// Where a server is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerState {
+    Starting,
+    Ready,
+    /// It crashed and is starting again.
+    Restarting,
+    /// It crashed too often, or its command failed: off until restarted by hand.
+    Stopped,
+    NotFound,
+}
+
+/// What the client tells the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LspEvent {
+    /// A row for the server's Output channel, named after it.
+    Log {
+        server: String,
+        level: Level,
+        text: String,
+    },
+    /// A status-bar message; `true` for an error.
+    Status(String, bool),
+}
+
+/// An open document as the server knows it.
+struct Doc {
+    version: i32,
+    /// The editor's document revision the server has.
+    revision: u64,
+    /// The text the server has, to address each change against.
+    shadow: Rope,
+    sent: Instant,
+    /// The buffer had unsaved edits, so becoming clean means a save (`didSave`).
+    dirty: bool,
+}
+
+/// How a server's connection is made: the real process, or a fake in tests.
+type Connect = Box<dyn FnMut(&ServerSpec, &Path) -> Result<Connection, String>>;
+
+struct Server {
+    spec: ServerSpec,
+    root: PathBuf,
+    conn: Option<Connection>,
+    state: ServerState,
+    next_id: i64,
+    /// Requests sent and not answered, by id: their method.
+    pending: HashMap<i64, &'static str>,
+    initialized: bool,
+    sync: TextDocumentSyncKind,
+    version: Option<String>,
+    docs: HashMap<PathBuf, Doc>,
+    /// File watchers the server registered, by registration id.
+    watchers: Vec<(String, GlobSet)>,
+    /// Work in progress, by token: its title and latest message.
+    progress: BTreeMap<String, String>,
+    crashes: Vec<Instant>,
+    /// This server's diagnostics, by path.
+    diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
+    said_sourcemap: bool,
+}
+
+impl Server {
+    fn new(spec: ServerSpec, root: PathBuf) -> Server {
+        Server {
+            spec,
+            root,
+            conn: None,
+            state: ServerState::Starting,
+            next_id: 1,
+            pending: HashMap::new(),
+            initialized: false,
+            sync: TextDocumentSyncKind::NONE,
+            version: None,
+            docs: HashMap::new(),
+            watchers: Vec::new(),
+            progress: BTreeMap::new(),
+            crashes: Vec::new(),
+            diagnostics: BTreeMap::new(),
+            said_sourcemap: false,
+        }
+    }
+
+    fn log(&self, level: Level, text: impl Into<String>) -> LspEvent {
+        LspEvent::Log {
+            server: self.spec.label.clone(),
+            level,
+            text: text.into(),
+        }
+    }
+
+    fn send(&self, msg: Value) {
+        if let Some(c) = &self.conn {
+            c.send(msg);
+        }
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn request(&mut self, method: &'static str, params: Value) -> i64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.pending.insert(id, method);
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    fn respond(&self, id: &Value, result: Value) {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
+
+    /// Starts the process and sends `initialize`.
+    fn start(&mut self, connect: &mut Connect, out: &mut Vec<LspEvent>) {
+        self.initialized = false;
+        self.pending.clear();
+        self.docs.clear();
+        self.watchers.clear();
+        self.progress.clear();
+        match connect(&self.spec, &self.root) {
+            Ok(c) => self.conn = Some(c),
+            Err(e) => {
+                self.state = ServerState::NotFound;
+                out.push(self.log(
+                    Level::Error,
+                    format!("{e}. Set [lsp.{}] command, or install it.", self.spec.name),
+                ));
+                return;
+            }
+        }
+        let root = path_to_uri(&self.root);
+        let name = self
+            .root
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let params = json!({
+            "processId": std::process::id(),
+            "clientInfo": {"name": "AtomaCode", "version": env!("CARGO_PKG_VERSION")},
+            "rootUri": root,
+            "workspaceFolders": [{"uri": root, "name": name}],
+            "capabilities": {
+                "general": {"positionEncodings": ["utf-16"]},
+                "workspace": {
+                    "configuration": true,
+                    "workspaceFolders": true,
+                    "didChangeConfiguration": {"dynamicRegistration": true},
+                    "didChangeWatchedFiles": {"dynamicRegistration": true}
+                },
+                "window": {"workDoneProgress": true},
+                "textDocument": {
+                    "synchronization": {"didSave": true},
+                    "publishDiagnostics": {"versionSupport": true}
+                }
+            }
+        });
+        self.request("initialize", params);
+    }
+
+    /// What `workspace/configuration` returns for `section`.
+    fn configuration(&self, section: Option<&str>) -> Value {
+        if section.is_some() && section != self.spec.section.as_deref() {
+            return Value::Null;
+        }
+        let mut settings = self.spec.settings.clone();
+        // luau-lsp: rustudio's sourcemap path when it isn't the default (ADR 0012 decision 8).
+        if self.spec.name == "luau" {
+            let map = crate::rustudio::sourcemap_path(&self.root);
+            if map != self.root.join("sourcemap.json")
+                && let Ok(rel) = map.strip_prefix(&self.root)
+            {
+                if !settings.is_object() {
+                    settings = json!({});
+                }
+                let sm = settings.as_object_mut().and_then(|o| {
+                    o.entry("sourcemap")
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                });
+                if let Some(sm) = sm {
+                    sm.entry("sourcemapFile")
+                        .or_insert_with(|| Value::from(rel.to_string_lossy().replace('\\', "/")));
+                }
+            }
+        }
+        settings
+    }
+
+    /// Handles one message from the server.
+    fn handle(&mut self, msg: Value, out: &mut Vec<LspEvent>) {
+        let method = msg.get("method").and_then(Value::as_str).map(str::to_owned);
+        let id = msg.get("id").cloned();
+        match (method, id) {
+            // A response to one of our requests.
+            (None, Some(id)) => {
+                let Some(method) = id.as_i64().and_then(|i| self.pending.remove(&i)) else {
+                    return;
+                };
+                if let Some(err) = msg.get("error") {
+                    let text = err
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("error");
+                    out.push(self.log(Level::Error, format!("{method} failed: {text}")));
+                    if method == "initialize" {
+                        self.state = ServerState::Stopped;
+                    }
+                    return;
+                }
+                if method == "initialize" {
+                    let result: Option<InitializeResult> =
+                        serde_json::from_value(msg["result"].clone()).ok();
+                    self.sync = match result
+                        .as_ref()
+                        .and_then(|r| r.capabilities.text_document_sync.clone())
+                    {
+                        Some(TextDocumentSyncCapability::Kind(k)) => k,
+                        Some(TextDocumentSyncCapability::Options(o)) => {
+                            o.change.unwrap_or(TextDocumentSyncKind::NONE)
+                        }
+                        None => TextDocumentSyncKind::NONE,
+                    };
+                    self.version = result.and_then(|r| r.server_info).and_then(|i| i.version);
+                    self.notify("initialized", json!({}));
+                    self.initialized = true;
+                    self.state = ServerState::Ready;
+                }
+            }
+            // A request from the server: always answered in this frame.
+            (Some(method), Some(id)) => {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                match method.as_str() {
+                    "workspace/configuration" => {
+                        let items = params["items"].as_array().cloned().unwrap_or_default();
+                        let answer: Vec<Value> = items
+                            .iter()
+                            .map(|i| self.configuration(i["section"].as_str()))
+                            .collect();
+                        self.respond(&id, Value::from(answer));
+                    }
+                    "client/registerCapability" => {
+                        for r in params["registrations"].as_array().into_iter().flatten() {
+                            if r["method"] == "workspace/didChangeWatchedFiles" {
+                                self.register_watchers(r);
+                            }
+                        }
+                        self.respond(&id, Value::Null);
+                    }
+                    "client/unregisterCapability" => {
+                        // Servers unregister ids they never registered (research 0008 §2.5).
+                        let gone: HashSet<&str> = params["unregisterations"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|u| u["id"].as_str())
+                            .collect();
+                        self.watchers.retain(|(id, _)| !gone.contains(id.as_str()));
+                        self.respond(&id, Value::Null);
+                    }
+                    "workspace/workspaceFolders" => {
+                        let root = path_to_uri(&self.root);
+                        self.respond(&id, json!([{"uri": root, "name": self.spec.label}]));
+                    }
+                    "window/workDoneProgress/create" | "window/showMessageRequest" => {
+                        self.respond(&id, Value::Null);
+                    }
+                    _ => self.send(json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32601, "message": format!("{method} is not supported")}
+                    })),
+                }
+            }
+            // A notification.
+            (Some(method), None) => {
+                let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                match method.as_str() {
+                    "textDocument/publishDiagnostics" => self.diagnostics_in(params),
+                    "window/logMessage" | "window/showMessage" => {
+                        let kind = params["type"].as_i64().unwrap_or(4);
+                        let text = params["message"].as_str().unwrap_or_default().to_owned();
+                        let level = match kind {
+                            1 => Level::Error,
+                            2 => Level::Warn,
+                            _ => Level::Info,
+                        };
+                        if method == "window/showMessage" && kind == 1 {
+                            out.push(LspEvent::Status(
+                                format!("{}: {}", self.spec.label, first_line(&text)),
+                                true,
+                            ));
+                        }
+                        let sourcemap = self.spec.name == "luau"
+                            && text.contains("sourcemap")
+                            && kind <= 2
+                            && !self.said_sourcemap;
+                        out.push(self.log(level, text));
+                        if sourcemap {
+                            self.said_sourcemap = true;
+                            out.push(self.log(
+                                Level::Warn,
+                                "No sourcemap.json: requires between scripts can't be resolved. \
+                                 Turn on [sourcemap] in rustudio.toml.",
+                            ));
+                        }
+                    }
+                    "$/progress" => self.progress_in(&params),
+                    _ => {}
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    fn register_watchers(&mut self, registration: &Value) {
+        let id = registration["id"].as_str().unwrap_or_default().to_owned();
+        let mut set = GlobSetBuilder::new();
+        for w in registration["registerOptions"]["watchers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            // A string pattern, or a relative pattern {baseUri, pattern} (taken as relative
+            // to the folder).
+            let pattern = w["globPattern"]
+                .as_str()
+                .or_else(|| w["globPattern"]["pattern"].as_str());
+            if let Some(g) = pattern.and_then(|p| Glob::new(p).ok()) {
+                set.add(g);
+            }
+        }
+        if let Ok(set) = set.build() {
+            self.watchers.retain(|(i, _)| *i != id);
+            self.watchers.push((id, set));
+        }
+    }
+
+    fn diagnostics_in(&mut self, params: Value) {
+        let Ok(p) = serde_json::from_value::<PublishDiagnosticsParams>(params) else {
+            return;
+        };
+        let Some(path) = uri_to_path(p.uri.as_str()) else {
+            return;
+        };
+        // The definitions file and anything else outside the folder are dropped.
+        if !path.starts_with(norm(&self.root)) {
+            return;
+        }
+        if p.diagnostics.is_empty() {
+            self.diagnostics.remove(&path);
+        } else {
+            self.diagnostics.insert(path, p.diagnostics);
+        }
+    }
+
+    fn progress_in(&mut self, params: &Value) {
+        let token = match &params["token"] {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let v = &params["value"];
+        match v["kind"].as_str() {
+            Some("begin") => {
+                let title = v["title"].as_str().unwrap_or_default();
+                let text = match v["message"].as_str() {
+                    Some(m) => format!("{title} {m}"),
+                    None => title.to_owned(),
+                };
+                self.progress.insert(token, text);
+            }
+            Some("report") => {
+                if let (Some(entry), Some(m)) =
+                    (self.progress.get_mut(&token), v["message"].as_str())
+                {
+                    let title = entry.split(' ').next().unwrap_or_default().to_owned();
+                    *entry = format!("{title} {m}");
+                }
+            }
+            Some("end") => {
+                self.progress.remove(&token);
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens `path` with the server, or sends its changes, at most once per `batch`, and
+    /// `didSave` when it became clean. Returns how long until a held change is due.
+    fn sync_doc(
+        &mut self,
+        path: &Path,
+        doc: &Document,
+        dirty: bool,
+        now: Instant,
+        batch: Duration,
+    ) -> Option<Duration> {
+        if !self.initialized || self.sync == TextDocumentSyncKind::NONE {
+            return None;
+        }
+        let uri = path_to_uri(path);
+        let key = norm(path);
+        if !self.docs.contains_key(&key) {
+            self.notify(
+                "textDocument/didOpen",
+                json!({"textDocument": {
+                    "uri": uri, "languageId": self.spec.name, "version": 1, "text": doc.text()
+                }}),
+            );
+            self.docs.insert(
+                key,
+                Doc {
+                    version: 1,
+                    revision: doc.revision(),
+                    shadow: doc.rope().clone(),
+                    sent: now,
+                    dirty,
+                },
+            );
+            return None;
+        }
+        let d = self.docs.get_mut(&key)?;
+        let mut wait = None;
+        if d.revision != doc.revision() {
+            let since = now.duration_since(d.sent);
+            if since < batch {
+                wait = Some(batch - since);
+            } else {
+                let changes = if self.sync == TextDocumentSyncKind::FULL {
+                    d.shadow = doc.rope().clone();
+                    vec![json!({"text": doc.text()})]
+                } else {
+                    match doc.changes_since(d.revision) {
+                        Some(sets) => {
+                            let mut v = Vec::new();
+                            for cs in sets {
+                                // Last first, in the coordinates before the change: each one
+                                // is addressed against the shadow, then applied to it.
+                                for e in cs.edits() {
+                                    let (start, end, text) = outside_crlf(&d.shadow, e);
+                                    let range = json!({
+                                        "start": utf16_pos(&d.shadow, start),
+                                        "end": utf16_pos(&d.shadow, end),
+                                    });
+                                    d.shadow.remove(start..end);
+                                    d.shadow.insert(start, &text);
+                                    v.push(json!({"range": range, "text": text}));
+                                }
+                            }
+                            v
+                        }
+                        // The journal moved on: resync with the whole text.
+                        None => {
+                            d.shadow = doc.rope().clone();
+                            vec![json!({"text": doc.text()})]
+                        }
+                    }
+                };
+                debug_assert!(d.shadow == *doc.rope(), "the shadow follows the buffer");
+                d.version += 1;
+                d.revision = doc.revision();
+                d.sent = now;
+                let version = d.version;
+                self.notify(
+                    "textDocument/didChange",
+                    json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": changes}),
+                );
+            }
+        }
+        let Some(d) = self.docs.get_mut(&key) else {
+            return wait;
+        };
+        let saved = d.dirty && !dirty && d.revision == doc.revision();
+        d.dirty = dirty;
+        if saved {
+            self.notify(
+                "textDocument/didSave",
+                json!({"textDocument": {"uri": uri}}),
+            );
+        }
+        wait
+    }
+
+    fn close_doc(&mut self, key: &Path) {
+        if self.docs.remove(key).is_some() {
+            self.notify(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": path_to_uri(key)}}),
+            );
+        }
+    }
+
+    /// Takes in what the server sent; restarts it after a crash (ADR 0012 decision 3).
+    fn poll(&mut self, connect: &mut Connect, out: &mut Vec<LspEvent>) {
+        let Some(conn) = &mut self.conn else {
+            return;
+        };
+        let stderr: Vec<String> = conn.stderr.try_iter().collect();
+        let mut msgs = Vec::new();
+        while let Some(m) = conn.try_recv() {
+            msgs.push(m);
+        }
+        let closed = conn.is_closed();
+        for line in stderr {
+            out.push(self.log(Level::Info, line));
+        }
+        for m in msgs {
+            match m {
+                Ok(v) => self.handle(v, out),
+                Err(e) => out.push(self.log(Level::Error, format!("Bad message: {e}"))),
+            }
+        }
+        if !closed {
+            return;
+        }
+        let status = self
+            .conn
+            .as_mut()
+            .and_then(Connection::exit_status)
+            .map_or_else(|| "no exit status".to_owned(), |s| s.to_string());
+        if let Some(c) = self.conn.take() {
+            std::thread::spawn(move || c.stop(Duration::from_secs(1)));
+        }
+        self.diagnostics.clear();
+        let now = Instant::now();
+        self.crashes
+            .retain(|t| now.duration_since(*t) < CRASH_WINDOW);
+        self.crashes.push(now);
+        let label = self.spec.label.clone();
+        if self.crashes.len() >= MAX_CRASHES {
+            self.state = ServerState::Stopped;
+            out.push(self.log(
+                Level::Error,
+                format!("{label} language server exited ({status}). It stays off after {MAX_CRASHES} crashes in a minute."),
+            ));
+            out.push(LspEvent::Status(
+                format!("{label} language server stopped. See Output › {label}."),
+                true,
+            ));
+        } else {
+            out.push(self.log(
+                Level::Warn,
+                format!("{label} language server exited ({status}). Restarting."),
+            ));
+            self.state = ServerState::Restarting;
+            self.start(connect, out);
+        }
+    }
+
+    /// Asks the server to shut down and stops it in the background.
+    fn shutdown(&mut self) {
+        if self.conn.is_some() && self.initialized {
+            self.request("shutdown", Value::Null);
+            self.notify("exit", Value::Null);
+        }
+        if let Some(c) = self.conn.take() {
+            std::thread::spawn(move || c.stop(Duration::from_secs(1)));
+        }
+        self.initialized = false;
+        self.docs.clear();
+        self.diagnostics.clear();
+    }
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines().next().unwrap_or_default()
+}
+
+// ---------------------------------------------------------------- the client
+
+/// A server as the status bar shows it (design §4.28).
+pub struct Chip {
+    pub label: String,
+    pub state: ServerState,
+    /// Work in progress, for example `Luau: Indexing`.
+    pub progress: Option<String>,
+    pub command: String,
+    pub version: Option<String>,
+}
+
+/// Every language server of the open folder.
+pub struct Lsp {
+    settings: LspSettings,
+    root: Option<PathBuf>,
+    servers: Vec<Server>,
+    /// Paths already checked against the limits, and those that failed them.
+    checked: HashSet<PathBuf>,
+    skipped: HashSet<PathBuf>,
+    connect: Connect,
+    /// Changes to a document go out at most this often while typing ([`BATCH`]).
+    batch: Duration,
+}
+
+impl Lsp {
+    pub fn new(ctx: Option<egui::Context>) -> Lsp {
+        let connect: Connect = Box::new(move |spec, root| {
+            let mut cmd = crate::proc::command(&spec.command)?;
+            cmd.args(&spec.args).current_dir(root);
+            Connection::start(cmd, ctx.clone())
+                .map_err(|e| format!("Couldn't start {}: {e}", spec.command))
+        });
+        Lsp {
+            settings: LspSettings {
+                servers: Vec::new(),
+                max_lines: DEFAULT_MAX_LINES,
+            },
+            root: None,
+            servers: Vec::new(),
+            checked: HashSet::new(),
+            skipped: HashSet::new(),
+            connect,
+            batch: BATCH,
+        }
+    }
+
+    /// New settings: servers whose spec changed are stopped, and start again when needed.
+    pub fn set_settings(&mut self, settings: LspSettings) {
+        if settings == self.settings {
+            return;
+        }
+        self.servers.retain_mut(|s| {
+            let keep = settings.servers.contains(&s.spec);
+            if !keep {
+                s.shutdown();
+            }
+            keep
+        });
+        self.settings = settings;
+        self.checked.clear();
+        self.skipped.clear();
+    }
+
+    /// Another folder (or none): every server stops.
+    pub fn set_folder(&mut self, root: Option<PathBuf>) {
+        self.shutdown();
+        self.root = root;
+        self.checked.clear();
+        self.skipped.clear();
+    }
+
+    pub fn shutdown(&mut self) {
+        for s in &mut self.servers {
+            s.shutdown();
+        }
+        self.servers.clear();
+    }
+
+    /// Stops and starts a server again (the chip's `Restart language server`, a new
+    /// definitions download).
+    pub fn restart(&mut self, name: &str) {
+        self.servers.retain_mut(|s| {
+            let keep = s.spec.name != name;
+            if !keep {
+                s.shutdown();
+            }
+            keep
+        });
+        self.checked.clear();
+        self.skipped.clear();
+    }
+
+    fn spec_for(&self, path: &Path) -> Option<usize> {
+        let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+        self.settings
+            .servers
+            .iter()
+            .position(|s| s.extensions.contains(&ext))
+    }
+
+    /// The running server for spec `i`, started if needed.
+    fn server(&mut self, i: usize, out: &mut Vec<LspEvent>) -> Option<&mut Server> {
+        let root = self.root.clone()?;
+        let spec = &self.settings.servers[i];
+        let at = match self.servers.iter().position(|s| s.spec.name == spec.name) {
+            Some(at) => at,
+            None => {
+                let mut s = Server::new(spec.clone(), root);
+                s.start(&mut self.connect, out);
+                self.servers.push(s);
+                self.servers.len() - 1
+            }
+        };
+        Some(&mut self.servers[at])
+    }
+
+    /// Brings every server in line with the open buffers: opens new ones, sends their
+    /// changes, closes the ones whose tabs closed. Returns how long until a held change is
+    /// due, for a repaint.
+    pub fn sync(&mut self, editors: &Editors, out: &mut Vec<LspEvent>) -> Option<Duration> {
+        self.root.as_ref()?;
+        let now = Instant::now();
+        let batch = self.batch;
+        let mut open: HashMap<String, HashSet<PathBuf>> = HashMap::new();
+        let mut wait: Option<Duration> = None;
+        for b in &editors.bufs {
+            let Some(i) = self.spec_for(&b.path) else {
+                continue;
+            };
+            let key = norm(&b.path);
+            if self.skipped.contains(&key) {
+                continue;
+            }
+            if self.checked.insert(key.clone()) {
+                let rope = b.text.rope();
+                let name = b.path.file_name().unwrap_or_default().to_string_lossy();
+                let reason = if rope.len_lines() > self.settings.max_lines {
+                    Some(format!(
+                        "{name} is over {} lines: language features are off for it.",
+                        self.settings.max_lines
+                    ))
+                } else if has_lone_cr(rope) {
+                    Some(format!(
+                        "{name} has old Mac line endings (CR): language features are off for it."
+                    ))
+                } else {
+                    None
+                };
+                if let Some(r) = reason {
+                    out.push(LspEvent::Status(r, false));
+                    self.skipped.insert(key);
+                    continue;
+                }
+            }
+            let name = self.settings.servers[i].name.clone();
+            let Some(server) = self.server(i, out) else {
+                continue;
+            };
+            if server.conn.is_none() {
+                continue;
+            }
+            open.entry(name).or_default().insert(key);
+            if let Some(w) = server.sync_doc(&b.path, &b.text, b.dirty, now, batch) {
+                wait = Some(wait.map_or(w, |x| x.min(w)));
+            }
+        }
+        for s in &mut self.servers {
+            let keep = open.get(&s.spec.name);
+            let gone: Vec<PathBuf> = s
+                .docs
+                .keys()
+                .filter(|k| keep.is_none_or(|o| !o.contains(*k)))
+                .cloned()
+                .collect();
+            for k in gone {
+                s.close_doc(&k);
+            }
+        }
+        // Closed tabs are checked again when they open again.
+        let open_keys: HashSet<PathBuf> = editors.bufs.iter().map(|b| norm(&b.path)).collect();
+        self.checked.retain(|k| open_keys.contains(k));
+        self.skipped.retain(|k| open_keys.contains(k));
+        wait
+    }
+
+    /// Files changed on disk: sent to every server that watches them
+    /// (`workspace/didChangeWatchedFiles`, ADR 0012 decision 8).
+    pub fn files_changed(&mut self, paths: &[PathBuf]) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        for s in &mut self.servers {
+            if !s.initialized || s.watchers.is_empty() {
+                continue;
+            }
+            let changes: Vec<Value> = paths
+                .iter()
+                .filter(|p| {
+                    let rel = p.strip_prefix(&root).unwrap_or(p);
+                    s.watchers.iter().any(|(_, set)| set.is_match(rel))
+                })
+                .map(|p| {
+                    // 2 Changed, 3 Deleted: a watcher event doesn't say "created".
+                    let kind = if p.exists() { 2 } else { 3 };
+                    json!({"uri": path_to_uri(p), "type": kind})
+                })
+                .collect();
+            if !changes.is_empty() {
+                s.notify(
+                    "workspace/didChangeWatchedFiles",
+                    json!({"changes": changes}),
+                );
+            }
+        }
+    }
+
+    /// Takes in what every server sent.
+    pub fn poll(&mut self, out: &mut Vec<LspEvent>) {
+        for s in &mut self.servers {
+            s.poll(&mut self.connect, out);
+        }
+    }
+
+    /// Every diagnostic for `path`, from every server.
+    pub fn diagnostics_for(&self, path: &Path) -> impl Iterator<Item = &Diagnostic> {
+        let key = norm(path);
+        self.servers
+            .iter()
+            .filter_map(move |s| s.diagnostics.get(&key))
+            .flatten()
+    }
+
+    /// Every file's diagnostics, merged across servers, sorted by path.
+    pub fn all_diagnostics(&self) -> BTreeMap<&Path, Vec<&Diagnostic>> {
+        let mut all: BTreeMap<&Path, Vec<&Diagnostic>> = BTreeMap::new();
+        for s in &self.servers {
+            for (p, d) in &s.diagnostics {
+                all.entry(p.as_path()).or_default().extend(d);
+            }
+        }
+        all
+    }
+
+    /// The servers for the status bar.
+    pub fn chips(&self) -> Vec<Chip> {
+        self.servers
+            .iter()
+            .map(|s| Chip {
+                label: s.spec.label.clone(),
+                state: s.state.clone(),
+                progress: s
+                    .progress
+                    .values()
+                    .next()
+                    .map(|p| format!("{}: {p}", s.spec.label)),
+                command: s.spec.command.clone(),
+                version: s.version.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether any server is running (for the Problems tab's empty state).
+    pub fn any_running(&self) -> bool {
+        self.servers.iter().any(|s| s.state == ServerState::Ready)
+    }
+
+    /// The settings names of the servers, for `Restart language server`.
+    pub fn names(&self) -> Vec<(String, String)> {
+        self.servers
+            .iter()
+            .map(|s| (s.spec.name.clone(), s.spec.label.clone()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::{ChangeSet, EditKind};
+    use crate::rpc::{read_message, write_message};
+    use std::io::{BufReader, PipeReader, PipeWriter};
+    use std::sync::{Arc, Mutex};
+
+    /// What the fake server saw.
+    #[derive(Default)]
+    struct Seen {
+        /// Each open document's text, as the server rebuilt it from the changes.
+        texts: HashMap<String, String>,
+        methods: Vec<String>,
+        /// Answers to the server's own requests, by method.
+        answers: HashMap<String, Value>,
+        watched: Vec<Value>,
+    }
+
+    /// Applies one LSP content change to `text`: lines end at LF, CRLF or CR (LSP 3.17), and
+    /// columns count UTF-16 code units.
+    fn apply_change(text: &mut String, change: &Value) {
+        let new = change["text"].as_str().unwrap();
+        let Some(range) = change.get("range") else {
+            *text = new.to_owned();
+            return;
+        };
+        let offset = |pos: &Value| -> usize {
+            let (line, col) = (
+                pos["line"].as_u64().unwrap() as usize,
+                pos["character"].as_u64().unwrap() as usize,
+            );
+            // Byte offset of the line's start.
+            let mut l = 0;
+            let mut i = 0;
+            let b = text.as_bytes();
+            while l < line && i < b.len() {
+                if b[i] == b'\r' {
+                    i += if b.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+                    l += 1;
+                } else if b[i] == b'\n' {
+                    i += 1;
+                    l += 1;
+                } else {
+                    i += 1;
+                }
+            }
+            let mut units = 0;
+            for (j, c) in text[i..].char_indices() {
+                if units >= col || c == '\n' || c == '\r' {
+                    return i + j;
+                }
+                units += c.len_utf16();
+            }
+            text.len()
+        };
+        let (s, e) = (offset(&range["start"]), offset(&range["end"]));
+        text.replace_range(s..e, new);
+    }
+
+    /// A fake language server over OS pipes. `crash` makes it exit right after answering
+    /// `initialize`.
+    fn fake_server(
+        read: PipeReader,
+        mut write: PipeWriter,
+        seen: Arc<Mutex<Seen>>,
+        crash: bool,
+        sync: u8,
+    ) {
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(read);
+            let mut next = 100;
+            let out = |w: &mut PipeWriter, v: Value| {
+                let _ = write_message(w, &v);
+            };
+            while let Ok(Some(msg)) = read_message(&mut r) {
+                let method = msg["method"].as_str().unwrap_or_default().to_owned();
+                let mut s = seen.lock().unwrap();
+                if !method.is_empty() {
+                    s.methods.push(method.clone());
+                }
+                match method.as_str() {
+                    "initialize" => {
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                                "capabilities": {"textDocumentSync": sync},
+                                "serverInfo": {"name": "fake", "version": "9.9"}
+                            }}),
+                        );
+                        if crash {
+                            return;
+                        }
+                    }
+                    "initialized" => {
+                        for (method, params) in [
+                            (
+                                "workspace/configuration",
+                                json!({"items": [{"section": "fake"}, {"section": "other"}]}),
+                            ),
+                            (
+                                "client/unregisterCapability",
+                                json!({"unregisterations": [{"id": "never", "method": "x"}]}),
+                            ),
+                            (
+                                "client/registerCapability",
+                                json!({"registrations": [{
+                                    "id": "w", "method": "workspace/didChangeWatchedFiles",
+                                    "registerOptions": {"watchers": [{"globPattern": "**/sourcemap.json"}]}
+                                }]}),
+                            ),
+                            ("window/workDoneProgress/create", json!({"token": "idx"})),
+                        ] {
+                            next += 1;
+                            out(
+                                &mut write,
+                                json!({"jsonrpc": "2.0", "id": next, "method": method, "params": params}),
+                            );
+                        }
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "idx", "value": {"kind": "begin", "title": "Indexing"}}}),
+                        );
+                    }
+                    "textDocument/didOpen" => {
+                        let doc = &msg["params"]["textDocument"];
+                        s.texts.insert(
+                            doc["uri"].as_str().unwrap().to_owned(),
+                            doc["text"].as_str().unwrap().to_owned(),
+                        );
+                    }
+                    "textDocument/didChange" => {
+                        let uri = msg["params"]["textDocument"]["uri"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned();
+                        let text = s.texts.get_mut(&uri).unwrap();
+                        for c in msg["params"]["contentChanges"].as_array().unwrap() {
+                            apply_change(text, c);
+                        }
+                    }
+                    "textDocument/didClose" => {
+                        s.texts
+                            .remove(msg["params"]["textDocument"]["uri"].as_str().unwrap());
+                    }
+                    "workspace/didChangeWatchedFiles" => s.watched.push(msg["params"].clone()),
+                    "shutdown" => out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": null}),
+                    ),
+                    "exit" => return,
+                    _ => {}
+                }
+                // An answer to one of the server's requests.
+                if method.is_empty() && msg.get("result").is_some() {
+                    let n = msg["id"].as_i64().unwrap_or(0);
+                    let which = [
+                        "",
+                        "workspace/configuration",
+                        "client/unregisterCapability",
+                        "client/registerCapability",
+                        "window/workDoneProgress/create",
+                    ];
+                    if let Some(m) = which.get((n - 100) as usize) {
+                        s.answers.insert((*m).to_owned(), msg["result"].clone());
+                    }
+                }
+                // Diagnostics after every open or change: one per line holding "bad".
+                if matches!(
+                    method.as_str(),
+                    "textDocument/didOpen" | "textDocument/didChange"
+                ) {
+                    let uri = msg["params"]["textDocument"]["uri"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                    let text = s.texts[&uri].clone();
+                    let diags: Vec<Value> = text.lines().enumerate().filter_map(|(i, l)| {
+                        l.find("bad").map(|c| json!({
+                            "range": {"start": {"line": i, "character": c}, "end": {"line": i, "character": c + 3}},
+                            "severity": 1, "message": "bad thing", "source": "fake"
+                        }))
+                    }).collect();
+                    // Answer in luau-lsp's URI form: a lower-case drive and an encoded colon.
+                    let theirs = match uri.as_bytes().get(9) {
+                        Some(b':') => {
+                            format!("file:///{}%3A{}", uri[8..9].to_lowercase(), &uri[10..])
+                        }
+                        _ => uri.clone(),
+                    };
+                    out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": theirs, "diagnostics": diags}}),
+                    );
+                    // And one for a file outside the folder, which must be dropped.
+                    out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": "file:///elsewhere/defs.d.luau", "diagnostics": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "message": "x"}]}}),
+                    );
+                }
+            }
+        });
+    }
+
+    fn temp_folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("atomacode-lsp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        norm(&std::fs::canonicalize(&d).unwrap_or(d))
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .into()
+    }
+
+    /// A client whose servers are fake ones; returns what they saw and how many started.
+    fn fake_lsp(root: &Path, crash: bool, sync: u8) -> (Lsp, Arc<Mutex<Seen>>, Arc<Mutex<usize>>) {
+        let seen: Arc<Mutex<Seen>> = Arc::default();
+        let starts: Arc<Mutex<usize>> = Arc::default();
+        let (s2, n2) = (seen.clone(), starts.clone());
+        let mut lsp = Lsp::new(None);
+        lsp.connect = Box::new(move |_, _| {
+            *n2.lock().unwrap() += 1;
+            let (server_r, client_w) = std::io::pipe().unwrap();
+            let (client_r, server_w) = std::io::pipe().unwrap();
+            fake_server(server_r, server_w, s2.clone(), crash, sync);
+            Ok(Connection::over(client_r, client_w, None))
+        });
+        lsp.set_settings(LspSettings {
+            servers: vec![ServerSpec {
+                name: "fake".into(),
+                label: "Fake".into(),
+                command: "fake".into(),
+                args: vec![],
+                extensions: vec!["luau".into()],
+                settings: json!({"answer": 42}),
+                section: Some("fake".into()),
+            }],
+            max_lines: 1_000,
+        });
+        lsp.set_folder(Some(root.to_path_buf()));
+        (lsp, seen, starts)
+    }
+
+    /// Polls and syncs until `done`, as the app does each frame; fails after 10 s.
+    fn pump(lsp: &mut Lsp, e: &Editors, done: impl Fn(&Lsp) -> bool) -> Vec<LspEvent> {
+        let mut out = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            lsp.poll(&mut out);
+            lsp.sync(e, &mut out);
+            if done(lsp) {
+                return out;
+            }
+            assert!(Instant::now() < until, "timed out: {out:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open(root: &Path, name: &str, text: &str) -> (Editors, PathBuf) {
+        let p = root.join(name);
+        std::fs::write(&p, text).unwrap();
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        (e, p)
+    }
+
+    #[test]
+    fn the_bundled_server_is_found_where_the_installers_put_it() {
+        let name = format!("luau-lsp{}", std::env::consts::EXE_SUFFIX);
+        // Windows and macOS: next to the executable.
+        let flat = temp_folder("bundled-flat");
+        assert_eq!(bundled_in(&flat, "luau-lsp"), None);
+        std::fs::write(flat.join(&name), "").unwrap();
+        assert_eq!(bundled_in(&flat, "luau-lsp"), Some(flat.join(&name)));
+        // The Linux package: /usr/bin/atomacode and /usr/lib/atomacode/luau-lsp.
+        let usr = temp_folder("bundled-usr");
+        let bin = usr.join("bin");
+        let lib = usr.join("lib").join("atomacode");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join(&name), "").unwrap();
+        let found = bundled_in(&bin, "luau-lsp").unwrap();
+        assert_eq!(
+            std::fs::canonicalize(found).unwrap(),
+            std::fs::canonicalize(lib.join(&name)).unwrap()
+        );
+    }
+
+    #[test]
+    fn uris_round_trip_in_the_server_form() {
+        let p = if cfg!(windows) {
+            PathBuf::from(r"C:\proj é x\Main.luau")
+        } else {
+            PathBuf::from("/proj é x/Main.luau")
+        };
+        let uri = path_to_uri(&p);
+        assert!(uri.starts_with("file:///"), "{uri}");
+        assert!(uri.contains("%20%C3%A9%20"), "{uri}");
+        assert_eq!(uri_to_path(&uri).unwrap(), p);
+        if cfg!(windows) {
+            // luau-lsp's form: lower-case drive, encoded colon.
+            assert_eq!(
+                uri_to_path("file:///c%3A/proj%20%C3%A9%20x/Main.luau").unwrap(),
+                p
+            );
+        }
+        assert!(uri_to_path("https://x").is_none());
+    }
+
+    #[test]
+    fn lifecycle_sync_diagnostics_and_server_requests() {
+        let root = temp_folder("life");
+        let (mut e, p) = open(&root, "Main.luau", "local ok = 1\nlocal bad = 2\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        pump(&mut lsp, &e, |l| l.diagnostics_for(&p).count() == 1);
+        let d = lsp.diagnostics_for(&p).next().unwrap();
+        assert_eq!((d.range.start.line, d.range.start.character), (1, 6));
+        // Outside the folder: dropped.
+        assert_eq!(lsp.all_diagnostics().len(), 1);
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!(
+                s.answers["workspace/configuration"],
+                json!([{"answer": 42}, null])
+            );
+            assert_eq!(s.answers["client/unregisterCapability"], Value::Null);
+            assert_eq!(s.answers["client/registerCapability"], Value::Null);
+        }
+        assert_eq!(lsp.chips()[0].progress.as_deref(), Some("Fake: Indexing"));
+        assert_eq!(lsp.chips()[0].version.as_deref(), Some("9.9"));
+        // An edit that removes the bad line clears the diagnostic.
+        let b = &mut e.bufs[0];
+        let len = b.text.rope().len_chars();
+        b.text.edit(
+            ChangeSet::replace(len, [(13..len, "local fine = 2\n")]).unwrap(),
+            EditKind::Other,
+            0.0,
+        );
+        pump(&mut lsp, &e, |l| l.diagnostics_for(&p).count() == 0);
+        assert_eq!(
+            seen.lock().unwrap().texts.values().next().unwrap(),
+            "local ok = 1\nlocal fine = 2\n"
+        );
+        // Watched files.
+        lsp.files_changed(&[root.join("sourcemap.json"), root.join("other.txt")]);
+        pump(&mut lsp, &e, |_| !seen.lock().unwrap().watched.is_empty());
+        let w = seen.lock().unwrap().watched[0].clone();
+        assert_eq!(w["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(w["changes"][0]["type"], 3, "a missing file is deleted");
+        // Closing the tab closes the document.
+        e.close(0);
+        pump(&mut lsp, &e, |_| seen.lock().unwrap().texts.is_empty());
+        lsp.shutdown();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !seen.lock().unwrap().methods.iter().any(|m| m == "exit") {
+            assert!(Instant::now() < until, "no exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn full_sync_sends_the_whole_text() {
+        let root = temp_folder("full");
+        let (mut e, _) = open(&root, "A.luau", "a\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 1);
+        pump(&mut lsp, &e, |_| !seen.lock().unwrap().texts.is_empty());
+        e.bufs[0].text.insert("xyz", 0.0);
+        pump(&mut lsp, &e, |_| {
+            seen.lock()
+                .unwrap()
+                .texts
+                .values()
+                .next()
+                .is_some_and(|t| t == "xyza\n")
+        });
+    }
+
+    /// The roadmap M6 property: after random edits, the text the server rebuilds from the
+    /// sent changes equals the buffer, byte for byte.
+    #[test]
+    fn random_edits_reach_the_server_exactly() {
+        let root = temp_folder("prop");
+        let (mut e, _) = open(
+            &root,
+            "P.luau",
+            "local a = 1\r\nlocal b = \"é😀\"\n\nreturn a\n",
+        );
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        // No batching: each round's changes go out at once.
+        lsp.batch = Duration::ZERO;
+        pump(&mut lsp, &e, |_| !seen.lock().unwrap().texts.is_empty());
+        let pieces = ["", "x", "é", "😀", "\n", "\r\n", "ab cd", "\t"];
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1)) as usize
+        };
+        for round in 0..300 {
+            // Several edits per round, so batches of changes go out together.
+            for _ in 0..1 + next(4) {
+                let doc = &mut e.bufs[0].text;
+                let len = doc.rope().len_chars();
+                let a = next(len as u64 + 1);
+                let b = (a + next(4)).min(len);
+                let text = pieces[next(pieces.len() as u64)];
+                if let Some(cs) = ChangeSet::replace(len, [(a..b, text)]) {
+                    doc.edit(cs, EditKind::Other, round as f64);
+                }
+            }
+            if round % 3 == 0 {
+                // Undo too: it goes through the journal like any edit.
+                let _ = e.bufs[0].text.undo();
+            }
+            let want = e.bufs[0].text.text();
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut out = Vec::new();
+            loop {
+                lsp.poll(&mut out);
+                lsp.sync(&e, &mut out);
+                let got = seen
+                    .lock()
+                    .unwrap()
+                    .texts
+                    .values()
+                    .next()
+                    .cloned()
+                    .unwrap_or_default();
+                if got == want {
+                    break;
+                }
+                if Instant::now() > until {
+                    assert_eq!(got, want, "round {round}");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn a_crashing_server_restarts_then_stays_off() {
+        let root = temp_folder("crash");
+        let (e, _) = open(&root, "C.luau", "x\n");
+        let (mut lsp, _, starts) = fake_lsp(&root, true, 2);
+        let out = pump(&mut lsp, &e, |l| {
+            l.chips()
+                .first()
+                .is_some_and(|c| c.state == ServerState::Stopped)
+        });
+        assert_eq!(*starts.lock().unwrap(), MAX_CRASHES);
+        assert!(
+            out.iter()
+                .any(|ev| matches!(ev, LspEvent::Status(t, true) if t.contains("stopped")))
+        );
+        assert!(
+            out.iter()
+                .any(|ev| matches!(ev, LspEvent::Log { text, .. } if text.contains("Restarting")))
+        );
+    }
+
+    #[test]
+    fn big_files_and_lone_crs_get_no_server() {
+        let root = temp_folder("limits");
+        let big = "x\n".repeat(1_001);
+        let (mut e, _) = open(&root, "Big.luau", &big);
+        let cr = root.join("Cr.luau");
+        std::fs::write(&cr, "a\rb\n").unwrap();
+        e.open(&cr).unwrap();
+        let (mut lsp, seen, starts) = fake_lsp(&root, false, 2);
+        let mut out = Vec::new();
+        lsp.sync(&e, &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(matches!(&out[0], LspEvent::Status(t, false) if t.contains("over 1000 lines")));
+        assert!(matches!(&out[1], LspEvent::Status(t, false) if t.contains("(CR)")));
+        assert_eq!(
+            *starts.lock().unwrap(),
+            0,
+            "no server for files it can't take"
+        );
+        // Reported once, not every frame.
+        let mut again = Vec::new();
+        lsp.sync(&e, &mut again);
+        assert!(again.is_empty());
+        assert!(seen.lock().unwrap().methods.is_empty());
+    }
+
+    #[test]
+    fn settings_build_servers() {
+        let t: toml::Table = "max_lines = 5000\n\
+             [luau]\ncommand = 'C:/x/luau-lsp.exe'\nsettings = { platform = { type = 'standard' } }\n\
+             [rust]\nname = 'Rust'\ncommand = 'rust-analyzer'\nextensions = ['.rs']\n\
+             [broken]\ncommand = 'x'\n"
+            .parse()
+            .unwrap();
+        let (s, problems) = from_settings(Some(&t), None);
+        assert_eq!(s.max_lines, 5000);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(s.servers[0].command, "C:/x/luau-lsp.exe");
+        assert_eq!(
+            s.servers[0].args,
+            ["lsp"],
+            "no definitions without the files"
+        );
+        assert_eq!(
+            s.servers[0].settings,
+            json!({"platform": {"type": "standard"}})
+        );
+        assert_eq!(s.servers[0].section.as_deref(), Some("luau-lsp"));
+        let rust = &s.servers[1];
+        assert_eq!(
+            (rust.label.as_str(), rust.extensions.as_slice()),
+            ("Rust", &["rs".to_string()][..])
+        );
+        // With downloaded definitions, luau-lsp gets them on its command line.
+        let state = temp_folder("defs");
+        std::fs::create_dir_all(definitions_dir(&state)).unwrap();
+        std::fs::write(definitions_dir(&state).join(DEFINITIONS), "").unwrap();
+        let (s, _) = from_settings(None, Some(&state));
+        assert!(s.servers[0].args[1].starts_with("--definitions:@roblox="));
+        assert_eq!(s.servers[0].args.len(), 2, "no docs file: no --docs");
+    }
+
+    /// Against the real luau-lsp on the S2 fixture (research 0008): a cross-file type error
+    /// through the sourcemap, then an incremental edit that fixes it. Needs the server:
+    /// `ATOMACODE_LUAU_LSP=path\to\luau-lsp.exe cargo test -p atomacode real_luau -- --ignored`
+    #[test]
+    #[ignore]
+    fn real_luau_lsp_reports_and_clears_a_cross_file_error() {
+        let exe = std::env::var("ATOMACODE_LUAU_LSP").expect("ATOMACODE_LUAU_LSP");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/luau-project");
+        let root = temp_folder("real");
+        for f in [
+            "default.project.json",
+            "rustudio.toml",
+            "sourcemap.json",
+            "src/server/Main.server.luau",
+            "src/shared/Util.luau",
+            "src/client/Hello.client.luau",
+        ] {
+            let to = root.join(f);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(fixture.join(f), &to).unwrap();
+        }
+        let main = root.join("src").join("server").join("Main.server.luau");
+        let mut e = Editors::new();
+        e.open(&main).unwrap();
+        let mut lsp = Lsp::new(None);
+        let (mut s, _) = from_settings(None, None);
+        s.servers[0].command = exe;
+        lsp.set_settings(s);
+        lsp.set_folder(Some(root.clone()));
+        let wrong = |l: &Lsp| {
+            l.diagnostics_for(&main)
+                .any(|d| d.message.contains("Expected this to be 'number'"))
+        };
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut out = Vec::new();
+        while !wrong(&lsp) {
+            assert!(Instant::now() < until, "no type error: {out:?}");
+            lsp.poll(&mut out);
+            lsp.sync(&e, &mut out);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // `Util2.add(1, "two")` becomes `Util2.add(1, 2)`.
+        let doc = &mut e.bufs[0].text;
+        let text = doc.text();
+        let at = text.find("\"two\"").unwrap();
+        let (a, b) = (text[..at].chars().count(), text[..at + 5].chars().count());
+        let len = doc.rope().len_chars();
+        doc.edit(
+            ChangeSet::replace(len, [(a..b, "2")]).unwrap(),
+            EditKind::Other,
+            0.0,
+        );
+        let until = Instant::now() + Duration::from_secs(30);
+        while wrong(&lsp) {
+            assert!(Instant::now() < until, "the error stayed: {out:?}");
+            lsp.poll(&mut out);
+            lsp.sync(&e, &mut out);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        lsp.shutdown();
+    }
+
+    #[test]
+    fn luau_gets_rustudios_sourcemap_path() {
+        let root = temp_folder("sourcemap");
+        std::fs::write(
+            root.join("rustudio.toml"),
+            "[sourcemap]\nenabled = true\npath = \"out/map.json\"\n",
+        )
+        .unwrap();
+        let (s, _) = from_settings(None, None);
+        let server = Server::new(s.servers[0].clone(), root);
+        assert_eq!(
+            server.configuration(Some("luau-lsp")),
+            json!({"sourcemap": {"sourcemapFile": "out/map.json"}})
+        );
+        assert_eq!(server.configuration(Some("other")), Value::Null);
+    }
+}

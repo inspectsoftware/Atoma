@@ -2,6 +2,7 @@
 # Builds the AtomaCode installer for this OS into dist/:
 #   macOS: AtomaCode-<version>.dmg, holding AtomaCode.app (unsigned) and an Applications link.
 #   Linux: atomacode_<version>_<arch>.deb, installing /usr/bin/atomacode and a desktop entry.
+# Both bundle the pinned luau-lsp (installer/luau-lsp.txt) and its licence notices.
 # Prints the installer's path, size and SHA-256. Windows: scripts\build-installer.ps1.
 #
 #   bash scripts/build-installer.sh
@@ -19,6 +20,29 @@ cargo build --release -p atomacode --manifest-path "$root/Cargo.toml"
 bin="${CARGO_TARGET_DIR:-$root/target}/release/atomacode"
 [ -x "$bin" ] || fail "no executable at $bin" 'run the cargo build yourself to see why'
 
+# The bundled luau-lsp (ADR 0012 decision 9): the pinned release, checked by SHA-256 before it
+# goes in. installer/luau-lsp.txt holds the version and the hashes.
+pin() { awk -F= -v k="$1" '$1 == k { print $2 }' "$root/installer/luau-lsp.txt"; }
+sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+case "$(uname -s)-$(uname -m)" in
+Darwin-*) asset=luau-lsp-macos.zip ;; # a universal binary
+Linux-x86_64) asset=luau-lsp-linux-x86_64.zip ;;
+Linux-aarch64) asset=luau-lsp-linux-arm64.zip ;;
+*) fail "no luau-lsp build for $(uname -s) $(uname -m)" 'build on macOS, or Linux x86_64 or arm64' ;;
+esac
+lsp_version=$(pin version)
+want=$(pin "$asset")
+lsp_dir="${CARGO_TARGET_DIR:-$root/target}/luau-lsp-$lsp_version"
+zip="$lsp_dir/$asset"
+mkdir -p "$lsp_dir"
+if [ ! -f "$zip" ] || [ "$(sha "$zip")" != "$want" ]; then
+    curl -fsSL --retry 2 -o "$zip" "https://github.com/JohnnyMorganz/luau-lsp/releases/download/$lsp_version/$asset"
+    [ "$(sha "$zip")" = "$want" ] || fail "$asset does not match its SHA-256 in installer/luau-lsp.txt" 'check the download; never change the pinned hash without reviewing the new release'
+fi
+unzip -o -q "$zip" -d "$lsp_dir"
+luau_lsp="$lsp_dir/luau-lsp"
+chmod +x "$luau_lsp"
+
 dist="$root/dist"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
@@ -27,8 +51,10 @@ mkdir -p "$dist"
 case "$(uname -s)" in
 Darwin)
     app="$stage/AtomaCode.app/Contents"
-    mkdir -p "$app/MacOS"
+    mkdir -p "$app/MacOS" "$app/Resources/third-party"
     cp "$bin" "$app/MacOS/atomacode"
+    cp "$luau_lsp" "$app/MacOS/luau-lsp"
+    cp "$root"/installer/third-party/*.txt "$app/Resources/third-party/"
     cat > "$app/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -59,6 +85,10 @@ Linux)
     pkg="$stage/pkg"
     install -Dm755 "$bin" "$pkg/usr/bin/atomacode"
     strip "$pkg/usr/bin/atomacode"
+    # Not in /usr/bin, so it never shadows a luau-lsp the user installed themselves.
+    install -Dm755 "$luau_lsp" "$pkg/usr/lib/atomacode/luau-lsp"
+    install -d "$pkg/usr/share/doc/atomacode/third-party"
+    install -m644 "$root"/installer/third-party/*.txt "$pkg/usr/share/doc/atomacode/third-party/"
     install -d "$pkg/usr/share/applications"
     cat > "$pkg/usr/share/applications/atomacode.desktop" <<'EOF'
 [Desktop Entry]

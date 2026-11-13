@@ -60,10 +60,35 @@ pub struct CodeView {
     scratch: Vec<(Range<usize>, Tok)>,
     /// Find matches to outline (§4.21), sorted char ranges.
     highlights: Vec<Range<usize>>,
+    /// Decorations from outside the editor (ADR 0012 decision 6): today diagnostics'
+    /// squiggles, later the git gutter (M9) and breakpoints (M12).
+    pub decorations: Decorations,
     /// Scroll the primary caret into view on the next frame (find, reload).
     reveal: bool,
     /// The vertical scroll offset last shown, for session restore.
     top: f32,
+}
+
+/// What other parts of AtomaCode draw over the code.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Decorations {
+    /// Wavy underlines (§4.28): char ranges sorted by start, and their colour. An empty
+    /// range underlines the char after it.
+    pub squiggles: Vec<(Range<usize>, egui::Color32)>,
+}
+
+/// A wavy underline from `x0` to `x1` at `y`: 2px amplitude, 4px period.
+fn squiggle(painter: &egui::Painter, x0: f32, x1: f32, y: f32, colour: egui::Color32) {
+    let mut pts = Vec::new();
+    let mut x = x0;
+    let mut up = true;
+    while x < x1 {
+        pts.push(pos2(x, if up { y } else { y + 2.0 }));
+        x += 2.0;
+        up = !up;
+    }
+    pts.push(pos2(x1, if up { y } else { y + 2.0 }));
+    painter.add(egui::Shape::line(pts, egui::Stroke::new(1.2, colour)));
 }
 
 /// The 1-based (line, column in chars) of the primary caret, for the status bar (§4.2).
@@ -88,6 +113,7 @@ impl CodeView {
             view_size: vec2(800.0, 600.0),
             scratch: Vec::new(),
             highlights: Vec::new(),
+            decorations: Decorations::default(),
             reveal: false,
             top: 0.0,
         }
@@ -612,6 +638,30 @@ impl CodeView {
                 );
             }
             painter.galley(pos2(tx, y), g.clone(), theme::SYN_DEFAULT);
+            // Squiggles on this line, after the text (§4.28).
+            // Ranges can overlap, so only their sorted starts bound the scan.
+            let on_line = self
+                .decorations
+                .squiggles
+                .iter()
+                .take_while(|(r, _)| r.start <= lr.end)
+                .filter(|(r, _)| r.end.max(r.start + 1) > lr.start);
+            for (r, colour) in on_line {
+                let end = r.end.max(r.start + 1);
+                let x0 = x_at(r.start.clamp(lr.start, lr.end));
+                let x1 = if end > lr.end {
+                    g.size().x + m.advance * 0.5
+                } else {
+                    x_at(end)
+                };
+                squiggle(
+                    &painter,
+                    tx + x0,
+                    tx + x1.max(x0 + 4.0),
+                    y + LINE_H - 4.0,
+                    *colour,
+                );
+            }
             if focused {
                 for s in doc.selections().iter() {
                     if rope.char_to_line(s.head) != l {

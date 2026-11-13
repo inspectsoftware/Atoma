@@ -49,7 +49,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Replace all refuses when the results hit the 10,000 cap,** and asks you to narrow the search.
 - **Files that aren't open have no undo after Replace all** (ADR 0008, by design); the confirmation says so.
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
-- **The bottom panel tabs are not built.** With only Output shipped, the header looks as before (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
+- **The bottom panel has two of its four tabs:** Output, and Problems (M6). Terminal (M8) and Debug (M12) come later (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
 
 ## AtomaCode processes and foundations (ADR 0009)
 
@@ -64,7 +64,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Line diffs (`diff.rs`)** split lines at `\n`. A file with only CR line breaks diffs as one line, which is correct but coarse.
 - **The edit journal keeps the last 1,024 changes,** including whole-file ones such as a reload. A large reloaded file is held there, as well as in undo.
 - **The shown Output channel is not remembered across restarts.** AtomaCode channel rows have no time in the panel; the log file has UTC times.
-- **`rpc.rs` and the edit journal have no user yet.** They are the seams M6 and M9 build on, tested on their own. `proc.rs`, `diff.rs` and `markdown.rs` are used by the agent harness since M5.
+- **The edit journal and `rpc.rs` are used by the LSP client since M6.** `proc.rs`, `diff.rs` and `markdown.rs` are used by the agent harness since M5.
 - **Undo is limited:**
   - The history has no size limit.
   - Every Backspace or Delete press is its own undo step. Only typed word characters group, per ADR 0006.
@@ -90,6 +90,17 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Agent Output channels:**
   - They appear on an agent's first line and are not remembered across restarts.
   - Their rows have no time, like the AtomaCode channel's.
+
+## AtomaCode language servers (ADR 0012)
+
+- **Only diagnostics so far (M6a).** Completion, hover, signature help and navigation come in M6b; symbols, rename, code actions and StyLua in M6c.
+- **A file that gains a lone CR while open** keeps its server. luau-lsp counts lines differently there (research 0008 §2.10), so its diagnostics can be a line off until the file is reopened. Files that have one when opened get no server.
+- **Problem columns count UTF-16 units as chars** when jumping (`problems.rs`, `shortcut:` on `jump_of`): off by one per astral char before the problem on its line. Squiggles are exact.
+- **Squiggles show only in the active tab;** other tabs get theirs when they become active.
+- **Diagnostics can lag edits.** They belong to the version the server last checked, and luau-lsp takes about 1.2 s per recheck of a 100k-line module (research 0008 §2.11).
+- **Watched-file events can't say "created":** the client sends "changed" for a file that exists and "deleted" for one that doesn't.
+- **The Roblox definitions download needs `curl`** on `PATH` (Windows 10 1803+, macOS and most Linux have it). It saves whatever luau-lsp's CDN holds that day; the files are not pinned.
+- **The bundled luau-lsp is unsigned** [V, research 0008]. Signing and notarization are M13.
 
 ## AtomaCode settings, keymap, sessions and saving (ADR 0007)
 

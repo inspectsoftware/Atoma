@@ -59,7 +59,26 @@ if ($imports -match '(?i)(vcruntime140|msvcp140)[_0-9]*\.dll') {
     Stop-Build "$exe imports $($Matches[0])" 'the static C runtime did not take effect; check RUSTFLAGS and .cargo\config.toml'
 }
 
-Invoke-Native $iscc @('/Q', "/DAppVersion=$version", "/DBin=$bin", "$root\installer\AtomaCode.iss") 'run ISCC yourself on installer\AtomaCode.iss to see the error'
+# The bundled luau-lsp (ADR 0012 decision 9): the pinned release, checked by SHA-256 before
+# it goes in. installer\luau-lsp.txt holds the version and the hashes.
+$pins = @{}
+foreach ($line in Get-Content "$root\installer\luau-lsp.txt") {
+    if ($line -match '^([^=]+)=(.+)$') { $pins[$Matches[1]] = $Matches[2] }
+}
+$asset = 'luau-lsp-win64.zip'
+$lspDir = Join-Path $targetDir "luau-lsp-$($pins['version'])"
+$zip = Join-Path $lspDir $asset
+New-Item -ItemType Directory -Force $lspDir | Out-Null
+$hashOk = { (Test-Path $zip) -and (Get-FileHash $zip -Algorithm SHA256).Hash -eq $pins[$asset].ToUpper() }
+if (-not (& $hashOk)) {
+    $url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/$($pins['version'])/$asset"
+    Invoke-Native 'curl.exe' @('-fsSL', '--retry', '2', '-o', $zip, $url) "download $url yourself into $lspDir"
+    if (-not (& $hashOk)) { Stop-Build "$asset does not match its SHA-256 in installer\luau-lsp.txt" 'check the download; never change the pinned hash without reviewing the new release' }
+}
+Expand-Archive -Force $zip $lspDir
+$luauLsp = Join-Path $lspDir 'luau-lsp.exe'
+
+Invoke-Native $iscc @('/Q', "/DAppVersion=$version", "/DBin=$bin", "/DLuauLsp=$luauLsp", "/DNotices=$root\installer\third-party", "$root\installer\AtomaCode.iss") 'run ISCC yourself on installer\AtomaCode.iss to see the error'
 
 $setup = Get-Item (Join-Path $root "dist\AtomaCode-Setup-$version.exe")
 $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash

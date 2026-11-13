@@ -19,9 +19,11 @@ use crate::editor::{Editors, Status};
 use crate::files::{FileTree, Watcher};
 use crate::index::FileIndex;
 use crate::link::{Level, Link, LinkEvent};
-use crate::output::{self, LinkStatus, Output, OutputAction, Target};
+use crate::lsp::{Lsp, LspEvent, ServerState};
+use crate::output::{self, BottomTabs, LinkStatus, Output, OutputAction, TAB_PROBLEMS, Target};
 use crate::paint::ViewGlyph;
 use crate::paint::{self, ChipGlyph, ChipStyle, PillKind, PillSize};
+use crate::problems::ProblemsView;
 use crate::rustudio::{self, InstanceTree, STUDIO_NAME};
 use crate::search::{SearchAction, SearchView};
 use crate::session::{self, Session};
@@ -85,9 +87,18 @@ pub struct App {
     /// The `AtomaCode` Output channel: settings problems and AtomaCode's own errors, also
     /// written to the log file (ADR 0009 decision 6).
     app_log: Output,
-    /// One Output channel per agent, named after it: each agent's stderr and problems
-    /// (ADR 0009 decision 6).
-    agent_logs: Vec<Output>,
+    /// One Output channel per program AtomaCode runs (agents, language servers), named after
+    /// it: its stderr and problems (ADR 0009 decision 6).
+    program_logs: Vec<Output>,
+    /// The language servers (ADR 0012) and the Problems tab (§4.27).
+    lsp: Lsp,
+    problems_view: ProblemsView,
+    /// The bottom panel's tabs (ADR 0008 decision 3).
+    tabs: BottomTabs,
+    /// The `[lsp]` settings problems last shown.
+    lsp_problems: Vec<String>,
+    /// A running `Download Roblox type definitions`, reporting when it is done.
+    definitions: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// The Output channel shown: 0 rustudio, 1 AtomaCode, then the agents' channels.
     channel: usize,
     /// The agent panel (§4.26) on the right dock, its visibility and width (ADR 0008).
@@ -158,7 +169,12 @@ impl App {
             connected_at: None,
             output: Output::new(),
             app_log: Output::channel("AtomaCode", false),
-            agent_logs: Vec::new(),
+            program_logs: Vec::new(),
+            lsp: Lsp::new(Some(ctx.clone())),
+            problems_view: ProblemsView::default(),
+            tabs: BottomTabs::default(),
+            lsp_problems: Vec::new(),
+            definitions: None,
             channel: 0,
             agent: AgentPanel::new(),
             show_agent: false,
@@ -276,13 +292,127 @@ impl App {
             self.log_text(Level::Error, format!("Settings: {p}"));
         }
         self.agent_problems = problems;
+        // The language servers (ADR 0012): a changed server restarts when next needed.
+        let (lsp, problems) =
+            crate::lsp::from_settings(self.settings.lsp.as_ref(), self.state.as_deref());
+        self.lsp.set_settings(lsp);
+        let fresh: Vec<String> = problems
+            .iter()
+            .filter(|p| !self.lsp_problems.contains(p))
+            .cloned()
+            .collect();
+        for p in fresh {
+            self.log_text(Level::Error, format!("Settings: {p}"));
+        }
+        self.lsp_problems = problems;
+    }
+
+    /// A row on a program's own Output channel, made on its first line.
+    fn program_log(&mut self, name: &str, level: Level, text: String) {
+        let i = match self.program_logs.iter().position(|o| o.name == name) {
+            Some(i) => i,
+            None => {
+                self.program_logs.push(Output::channel(name, false));
+                self.program_logs.len() - 1
+            }
+        };
+        self.program_logs[i].push(output::Line {
+            level,
+            at: String::new(),
+            text,
+            span: None,
+            target: None,
+        });
+    }
+
+    fn lsp_events(&mut self, events: Vec<LspEvent>) {
+        for e in events {
+            match e {
+                LspEvent::Log {
+                    server,
+                    level,
+                    text,
+                } => self.program_log(&server, level, text),
+                LspEvent::Status(text, error) => self.set_status(text, error),
+            }
+        }
+    }
+
+    /// The language servers: their messages in, the open buffers' changes out, and the
+    /// active buffer's squiggles (§4.28).
+    fn tick_lsp(&mut self, ctx: &egui::Context) {
+        let mut ev = Vec::new();
+        self.lsp.poll(&mut ev);
+        if let Some(wait) = self.lsp.sync(&self.editors, &mut ev) {
+            ctx.request_repaint_after(wait);
+        }
+        self.lsp_events(ev);
+        if let Some(b) = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+        {
+            let doc = &b.text;
+            let mut squiggles: Vec<(std::ops::Range<usize>, Color32)> = self
+                .lsp
+                .diagnostics_for(&b.path)
+                .map(|d| {
+                    let at = |p: lsp_types::Position| {
+                        doc.char_at_utf16(p.line as usize, p.character as usize)
+                    };
+                    let colour = match d.severity {
+                        Some(lsp_types::DiagnosticSeverity::WARNING) => theme::WARN,
+                        Some(lsp_types::DiagnosticSeverity::INFORMATION)
+                        | Some(lsp_types::DiagnosticSeverity::HINT) => theme::TEXT_MUTED,
+                        _ => theme::ERROR,
+                    };
+                    (at(d.range.start)..at(d.range.end), colour)
+                })
+                .collect();
+            squiggles.sort_by_key(|(r, _)| r.start);
+            b.view.decorations.squiggles = squiggles;
+        }
+        self.tabs.errors = crate::problems::counts(&self.lsp).0;
+        // A finished definitions download: new settings restart luau-lsp with them.
+        if let Some(rx) = &self.definitions
+            && let Ok(result) = rx.try_recv()
+        {
+            self.definitions = None;
+            match result {
+                Ok(()) => {
+                    self.reload_settings();
+                    self.set_status("Downloaded Roblox type definitions. Luau restarted.", false);
+                }
+                Err(e) => self.set_status(e, true),
+            }
+        }
+    }
+
+    /// `Download Roblox type definitions` (ADR 0012 decision 9): the system's curl fetches
+    /// both files into `definitions/` in the state folder, on a background thread.
+    fn download_definitions(&mut self, ctx: &egui::Context) {
+        let Some(state) = self.state.clone() else {
+            self.set_status("There is no state folder on this system.", true);
+            return;
+        };
+        if self.definitions.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.definitions = Some(rx);
+        self.set_status("Downloading Roblox type definitions…", false);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::lsp::download_definitions(&state));
+            ctx.request_repaint();
+        });
     }
 
     /// The Output channel on screen (F8 and Ctrl+Shift+U act on it).
     fn shown_channel(&mut self) -> &mut Output {
         match self.channel {
             0 => &mut self.output,
-            n if n >= 2 && n - 2 < self.agent_logs.len() => &mut self.agent_logs[n - 2],
+            n if n >= 2 && n - 2 < self.program_logs.len() => &mut self.program_logs[n - 2],
             _ => &mut self.app_log,
         }
     }
@@ -292,20 +422,7 @@ impl App {
         for e in events {
             match e {
                 PanelEvent::AgentLog { agent, level, text } => {
-                    let i = match self.agent_logs.iter().position(|o| o.name == agent) {
-                        Some(i) => i,
-                        None => {
-                            self.agent_logs.push(Output::channel(&agent, false));
-                            self.agent_logs.len() - 1
-                        }
-                    };
-                    self.agent_logs[i].push(output::Line {
-                        level,
-                        at: String::new(),
-                        text,
-                        span: None,
-                        target: None,
-                    });
+                    self.program_log(&agent, level, text)
                 }
                 PanelEvent::Log(level, text) => self.log_text(level, text),
                 PanelEvent::Jump(path, line) => self.jump(&path, line, 1),
@@ -606,6 +723,7 @@ impl App {
             .agent
             .set_folder(Some(root.clone()), self.state.clone());
         self.panel_events(ev);
+        self.lsp.set_folder(Some(root.clone()));
         self.folder = Some(Folder {
             files: FileTree::new(root.clone()),
             instances: InstanceTree::new(&root),
@@ -659,6 +777,8 @@ impl App {
                 folder.index.on_changed(&in_folder, ctx);
                 folder.search.on_changed(&in_folder);
                 reload |= in_folder.contains(&settings::workspace_file(&folder.root));
+                // Above all the sourcemap: luau-lsp never re-reads it otherwise (ADR 0012).
+                self.lsp.files_changed(&in_folder);
                 changed.extend(in_folder);
             }
         }
@@ -807,7 +927,8 @@ impl App {
             When::Editor
         } else if f == self.output.id()
             || f == self.app_log.id()
-            || self.agent_logs.iter().any(|o| o.id() == f)
+            || f == self.problems_view.id()
+            || self.program_logs.iter().any(|o| o.id() == f)
         {
             When::Output
         } else if tree {
@@ -907,10 +1028,27 @@ impl App {
                 } else {
                     -1
                 };
-                if let Some(a) = self.shown_channel().step(dir) {
+                // The shown bottom tab decides: Problems, else Output (ADR 0012 decision 6).
+                if self.show_output && self.tabs.selected == TAB_PROBLEMS {
+                    if let Some(j) = self.problems_view.step(&self.lsp, dir) {
+                        self.jump(&j.path, j.line, j.col);
+                    }
+                } else if let Some(a) = self.shown_channel().step(dir) {
                     self.act(a);
                 }
             }
+            Command::ShowProblems => {
+                self.show_output = true;
+                self.tabs.selected = TAB_PROBLEMS;
+                self.problems_view.request_focus();
+            }
+            Command::RestartLanguageServer => {
+                for (name, _) in self.lsp.names() {
+                    self.lsp.restart(&name);
+                }
+                self.set_status("Language servers restarted.", false);
+            }
+            Command::DownloadDefinitions => self.download_definitions(ctx),
             Command::TrustFolder => {
                 let Some(f) = &self.folder else {
                     self.set_status("Open a folder first.", true);
@@ -980,6 +1118,7 @@ impl App {
         // Quitting for real: the agent stops and its thread is written out whole.
         let ev = self.agent.shutdown();
         self.panel_events(ev);
+        self.lsp.shutdown();
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -1066,6 +1205,74 @@ impl App {
             if matches!(status, LinkStatus::PortBusy) && r.clicked() {
                 self.retrying = true;
                 self.link.retry();
+            }
+
+            // Language server chips (§4.28): a click shows the server's Output channel, or
+            // restarts a server that stopped.
+            for chip in self.lsp.chips() {
+                let failed = matches!(chip.state, ServerState::Stopped | ServerState::NotFound);
+                let (text, glyph, style) = if failed {
+                    let what = if chip.state == ServerState::NotFound {
+                        "not found"
+                    } else {
+                        "stopped"
+                    };
+                    (
+                        format!("{} {what}", chip.label),
+                        ChipGlyph::Dot(theme::ERROR),
+                        ChipStyle {
+                            fill: theme::ERROR_WASH,
+                            border: theme::WINE,
+                            text: theme::ERROR,
+                            hover_fill: Some(theme::BG_RAISED),
+                        },
+                    )
+                } else {
+                    let busy = chip.progress.is_some()
+                        || matches!(chip.state, ServerState::Starting | ServerState::Restarting);
+                    (
+                        chip.progress.clone().unwrap_or_else(|| chip.label.clone()),
+                        if busy {
+                            ChipGlyph::DottedRing
+                        } else {
+                            ChipGlyph::Dot(theme::MINT_DOT)
+                        },
+                        ChipStyle {
+                            fill: theme::BG_RAISED,
+                            border: theme::LINE_STRONG,
+                            text: theme::TEXT_SECONDARY,
+                            hover_fill: Some(theme::BG_PILL),
+                        },
+                    )
+                };
+                let tip = format!(
+                    "{}{}\n{}",
+                    chip.command,
+                    chip.version.map(|v| format!(" {v}")).unwrap_or_default(),
+                    if failed {
+                        "Click to restart it."
+                    } else {
+                        "Click to show its Output."
+                    }
+                );
+                let r = paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
+                    .on_hover_text(tip);
+                if r.clicked() {
+                    if failed {
+                        for (name, label) in self.lsp.names() {
+                            if label == chip.label {
+                                self.lsp.restart(&name);
+                            }
+                        }
+                    } else {
+                        self.show_output = true;
+                        self.tabs.selected = output::TAB_OUTPUT;
+                        if let Some(i) = self.program_logs.iter().position(|o| o.name == chip.label)
+                        {
+                            self.channel = i + 2;
+                        }
+                    }
+                }
             }
 
             ui.add_space(8.0);
@@ -1613,6 +1820,7 @@ impl eframe::App for App {
         self.handle_close_request(&ctx);
         self.poll_watcher(&ctx);
         self.poll_link(&ctx);
+        self.tick_lsp(&ctx);
         // The agent runs whether or not its panel is shown.
         let ev = self.agent.poll(&mut self.editors);
         self.panel_events(ev);
@@ -1665,18 +1873,28 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .frame(Frame::NONE.fill(theme::BG_CODE))
                 .show(ui, |ui| {
+                    if self.tabs.selected == TAB_PROBLEMS {
+                        let root = self.folder.as_ref().map(|f| f.root.clone());
+                        let jump =
+                            self.problems_view
+                                .ui(ui, &self.lsp, root.as_deref(), &mut self.tabs);
+                        if let Some(j) = jump {
+                            self.jump(&j.path, j.line, j.col);
+                        }
+                        return;
+                    }
                     let status = self.link_status();
                     let port = self.link.port();
                     let mut names = vec![self.output.name.clone(), self.app_log.name.clone()];
-                    names.extend(self.agent_logs.iter().map(|o| o.name.clone()));
+                    names.extend(self.program_logs.iter().map(|o| o.name.clone()));
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     let mut channel = self.channel.min(names.len() - 1);
                     let shown = match channel {
                         0 => &mut self.output,
                         1 => &mut self.app_log,
-                        n => &mut self.agent_logs[n - 2],
+                        n => &mut self.program_logs[n - 2],
                     };
-                    let action = shown.ui(ui, &status, port, &names, &mut channel);
+                    let action = shown.ui(ui, &status, port, &names, &mut channel, &mut self.tabs);
                     self.channel = channel;
                     if let Some(a) = action {
                         self.act(a);

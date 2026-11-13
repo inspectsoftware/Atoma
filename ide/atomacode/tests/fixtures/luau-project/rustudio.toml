@@ -1,0 +1,4 @@
+[sourcemap]
+enabled = true
+path = "sourcemap.json"
+include_non_scripts = false

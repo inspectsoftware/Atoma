@@ -1,4 +1,5 @@
-; AtomaCode for Windows: one executable, installed per user by default.
+; AtomaCode for Windows: atomacode.exe and the bundled luau-lsp.exe, installed per user by
+; default.
 ; Build it with scripts\build-installer.ps1, which passes the version and the release build.
 
 #ifndef AppVersion
@@ -8,6 +9,14 @@
 ; Visual C++ runtime DLLs ship with it).
 #ifndef Bin
   #error Pass /DBin=<folder with atomacode.exe>, or build with scripts\build-installer.ps1
+#endif
+; The pinned luau-lsp.exe (ADR 0012 decision 9), checked by SHA-256 in the build script, and
+; the folder of third-party licence notices.
+#ifndef LuauLsp
+  #error Pass /DLuauLsp=<path to luau-lsp.exe>, or build with scripts\build-installer.ps1
+#endif
+#ifndef Notices
+  #error Pass /DNotices=<installer\third-party folder>, or build with scripts\build-installer.ps1
 #endif
 
 [Setup]
@@ -37,6 +46,8 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 
 [Files]
 Source: "{#Bin}\atomacode.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LuauLsp}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Notices}\*.txt"; DestDir: "{app}\third-party"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\AtomaCode"; Filename: "{app}\atomacode.exe"

@@ -18,9 +18,9 @@ $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "smoke: nothing installed at $Exe" }
 
 # Exit code and combined output of one run, with a timeout so a window that opens fails fast.
-function Invoke-Installed([string]$Arguments) {
+function Invoke-Installed([string]$Arguments, [string]$Program = $Exe) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Exe
+    $psi.FileName = $Program
     $psi.Arguments = $Arguments
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -46,4 +46,16 @@ foreach ($c in $checks) {
     }
     Write-Host "smoke: $($c.Args) ok"
 }
+
+# The bundled luau-lsp (ADR 0012): where AtomaCode looks for it, at the pinned version.
+$pinned = (Get-Content (Join-Path $PSScriptRoot '..\installer\luau-lsp.txt') | Where-Object { $_ -like 'version=*' }) -replace '^version=', ''
+$dir = Split-Path -Parent $Exe
+$name = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'luau-lsp.exe' } else { 'luau-lsp' }
+$lsp = @((Join-Path $dir $name), (Join-Path $dir "../lib/atomacode/$name")) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+if (-not $lsp) { throw "smoke: no bundled $name next to $Exe or in ../lib/atomacode" }
+$r = Invoke-Installed '--version' $lsp
+if ($r.Code -ne 0 -or $r.Text.Trim() -ne $pinned) {
+    throw "smoke: '$lsp --version' exited $($r.Code) with: $($r.Text) (want $pinned)"
+}
+Write-Host "smoke: bundled luau-lsp $pinned ok"
 Write-Host "smoke: $Exe passed"

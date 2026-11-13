@@ -115,7 +115,86 @@ fn utc(secs: u64) -> String {
     )
 }
 const ROW_H: f32 = theme::OUTPUT_ROW;
-const HEADER_H: f32 = 28.0;
+pub const HEADER_H: f32 = 28.0;
+
+/// The bottom panel's tabs (ADR 0008 decision 3, §4.13): `OUTPUT`, then `PROBLEMS` (§4.27).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BottomTabs {
+    /// 0 Output, 1 Problems.
+    pub selected: usize,
+    /// Shown after `PROBLEMS` in error colour when above zero.
+    pub errors: usize,
+}
+
+pub const TAB_OUTPUT: usize = 0;
+pub const TAB_PROBLEMS: usize = 1;
+
+/// The bottom panel's sheet (§4.13): the code-coloured backdrop, then bg.panel with 16px top
+/// corners and a hairline top edge.
+pub fn sheet(painter: &egui::Painter, rect: Rect) {
+    painter.rect_filled(rect, 0.0, theme::BG_CODE);
+    let corners = CornerRadius {
+        nw: 16,
+        ne: 16,
+        sw: 0,
+        se: 0,
+    };
+    painter.rect_filled(rect, corners, theme::BG_PANEL);
+    painter.add(Shape::line(
+        top_edge(rect),
+        Stroke::new(1.0, theme::LINE_HAIRLINE),
+    ));
+}
+
+/// The tab labels at the left of the 28px header, 16px apart from x = 16 (ADR 0008 decision
+/// 3). The selected one is text.primary with a 2px mint underline; a click selects one.
+/// Returns where the selected tab's own header starts.
+pub fn bottom_tabs(ui: &mut Ui, header: Rect, tabs: &mut BottomTabs) -> f32 {
+    let p = ui.painter().clone();
+    let cy = header.center().y;
+    let mut x = header.left() + 16.0;
+    for (i, name) in ["Output", "Problems"].into_iter().enumerate() {
+        let selected = tabs.selected == i;
+        let mut job = paint::micro_job(name, theme::TEXT_MUTED, theme::MICRO_TRACKING);
+        if i == TAB_PROBLEMS && tabs.errors > 0 {
+            job.append(
+                &tabs.errors.to_string(),
+                6.0,
+                TextFormat {
+                    font_id: theme::semibold(theme::MICRO),
+                    color: theme::ERROR,
+                    ..Default::default()
+                },
+            );
+        }
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        let r = Rect::from_min_size(pos2(x, header.top()), vec2(g.size().x, HEADER_H));
+        let resp = ui.interact(r, Id::unique(("bottom-tab", i)), Sense::click());
+        let colour = if selected {
+            theme::TEXT_PRIMARY
+        } else if resp.hovered() {
+            theme::TEXT_SECONDARY
+        } else {
+            theme::TEXT_MUTED
+        };
+        p.galley(pos2(x, cy - g.size().y / 2.0), g.clone(), colour);
+        if selected {
+            p.rect_filled(
+                Rect::from_center_size(pos2(r.center().x, header.bottom() - 1.0), vec2(12.0, 2.0)),
+                1.0,
+                theme::MINT,
+            );
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            tabs.selected = i;
+        }
+        x += g.size().x + 16.0;
+    }
+    x
+}
 
 enum RowKind {
     Line {
@@ -314,6 +393,7 @@ impl Output {
         port: u16,
         channels: &[&str],
         selected: &mut usize,
+        tabs: &mut BottomTabs,
     ) -> Option<OutputAction> {
         let status = if self.studio {
             status
@@ -323,23 +403,12 @@ impl Output {
         };
         let rect = ui.max_rect();
         let painter = ui.painter().clone();
-        painter.rect_filled(rect, 0.0, theme::BG_CODE);
-        let sheet = CornerRadius {
-            nw: 16,
-            ne: 16,
-            sw: 0,
-            se: 0,
-        };
-        painter.rect_filled(rect, sheet, theme::BG_PANEL);
-        painter.add(Shape::line(
-            top_edge(rect),
-            Stroke::new(1.0, theme::LINE_HAIRLINE),
-        ));
+        sheet(&painter, rect);
         if matches!(status, LinkStatus::Connected { .. }) {
             live_edge(&painter, rect);
         }
         let header = Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_H));
-        self.header(ui, header, status, channels, selected);
+        self.header(ui, header, status, channels, selected, tabs);
 
         let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
         let focus = ui.interact(body, self.id, Sense::focusable_noninteractive());
@@ -440,17 +509,17 @@ impl Output {
         status: &LinkStatus,
         channels: &[&str],
         selected: &mut usize,
+        tabs: &mut BottomTabs,
     ) {
         let p = &ui.painter().clone();
         let cy = header.center().y;
-        let mut x = header.left() + 16.0;
         let micro = |p: &egui::Painter, x: f32, text: &str, c: Color32| {
             let g = p.layout_job(paint::micro_job(text, c, theme::MICRO_TRACKING));
             let w = g.size().x;
             p.galley(pos2(x, cy - g.size().y / 2.0), g, c);
             w
         };
-        x += micro(p, x, "Output", theme::TEXT_MUTED) + 8.0;
+        let mut x = bottom_tabs(ui, header, tabs);
         x += self.channel_chip(ui, x, header, channels, selected) + 8.0;
         let small = theme::ui_font(theme::SMALL);
         let (tag, tag_c, sub, sub_c) = match status {
@@ -1029,6 +1098,7 @@ mod tests {
         theme::install(&ctx);
         let mut o = Output::new();
         let mut selected = 0;
+        let mut tabs = BottomTabs::default();
         let mut frame = |o: &mut Output, status: &LinkStatus, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 200.0))),
@@ -1038,7 +1108,7 @@ mod tests {
             let mut action = None;
             let channels = [STUDIO_NAME, "AtomaCode"];
             let mut out = ctx.run_ui(input, |ui| {
-                action = o.ui(ui, status, 47801, &channels, &mut selected)
+                action = o.ui(ui, status, 47801, &channels, &mut selected, &mut tabs)
             });
             out.textures_delta.clear();
             action

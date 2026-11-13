@@ -271,6 +271,64 @@ Record each decision as an ADR in `docs/decisions/`.
       - a Changes card with 4 files: an expanded diff, a created file in a subfolder, a file changed since (Reject off) and a rejected file;
       - the agent-reported note.
     - **Still open for M5's exit gate:** the manual run on Windows 10 19044 with real Claude, Codex and Gemini, which also finishes S1's open rows. It needs the owner to log in to each agent, and it uses their quota.
+- **M6 started (2026-11-13): the LSP client.**
+  - **ADR 0012, accepted 2026-11-13:**
+    - a generic client, which moves the language registry here from M12 (roadmap updated);
+    - luau-lsp 1.70.1 bundled;
+    - the Roblox definitions downloaded on request;
+    - `lsp-types` 0.97.0 and a direct `globset`.
+  - **Design spec:** §4.27 Problems tab and §4.28 code intelligence.
+  - **M6a done (2026-11-13): the core.**
+    - **`lsp.rs`:**
+      - `[lsp]` settings: the luau preset plus any `[lsp.<name>]`, and `max_lines`.
+      - One server per language, started when its first file opens.
+      - The JSON-RPC envelope on the UI thread. It answers `workspace/configuration` (luau-lsp gets rustudio's sourcemap path), register and unregister (an unknown id is accepted), `workDoneProgress/create` and `workspaceFolders`.
+      - Sync: incremental UTF-16 `didChange` from the edit journal, through a shadow rope, batched to 100 ms, plus `didSave`.
+      - Push diagnostics, keyed by path. luau-lsp's `file:///c%3A/` URIs are normalised, and publishes outside the folder are dropped.
+      - Watched files (`globset`) fed from the existing watcher.
+      - `$/progress`.
+      - Restart after a crash, at most 3 in 60 s.
+      - Files over 100,000 lines or with a lone CR get no server.
+      - `Download Roblox type definitions` through the system's curl.
+    - **`problems.rs`:** the Problems tab, with files and counts, keys, F8 / Shift+F8 while it is shown, and empty states.
+    - **The bottom-panel tabs** (ADR 0008 decision 3) are built: `OUTPUT` and `PROBLEMS n`.
+    - **The decorations seam** in `code_view.rs` draws squiggles for the active buffer.
+    - **The status-bar chip:** progress, stopped and not-found states. A click shows the server's Output channel, or restarts a stopped server.
+    - **Palette:** `Show Problems` (Ctrl+Shift+M), `Restart language server` and `Download Roblox type definitions`.
+    - **`rpc.rs`:** a connection can run over any streams, and reports when it closed.
+    - **A bug found by the property test:** an edit whose end falls between the CR and LF of a CRLF can't be addressed in LSP. Servers clamp such a position to before the CR, so the server's text drifted. Such edits now widen to cover the pair.
+    - **Installers bundle luau-lsp 1.70.1:**
+      - **Windows:** next to `atomacode.exe`.
+      - **macOS:** inside the app (a universal binary).
+      - **Linux `.deb`:** `/usr/lib/atomacode/luau-lsp`.
+      - Each build downloads the release and checks its SHA-256 against `installer/luau-lsp.txt`.
+      - The MIT notices for luau-lsp and Luau ship in `third-party/`.
+      - The smoke test checks that the bundled `luau-lsp --version` prints `1.70.1`.
+      - The Windows installer is 10.8 MB, up from 7.5 MB.
+    - **Tests:** 161 pass (13 new); 8 ignored. `cargo fmt` and clippy `-D warnings` are clean. The LSP tests passed 10 runs in a row.
+      - They run against an in-process fake server:
+        - lifecycle, configuration, register and unregister, and progress;
+        - diagnostics in luau-lsp's URI form, plus one outside the folder that is dropped;
+        - an edit clearing a diagnostic, and watched files;
+        - close and shutdown;
+        - full sync;
+        - a crash restart limit;
+        - the size and lone-CR limits;
+        - the settings, the sourcemap path, and URIs with spaces and non-ASCII;
+        - where the bundled server is found.
+      - **The property test** (roadmap M6): 300 rounds of random edits and undos with CRLF, `é` and `😀`. The text the server rebuilt equals the buffer byte for byte.
+      - **The real luau-lsp 1.70.1** (ignored test, `ATOMACODE_LUAU_LSP`) on the S2 fixture, now in `ide/atomacode/tests/fixtures/luau-project`: the cross-file TypeError through the sourcemap, then an incremental edit that clears it.
+    - **Visual check** of the release build with the real luau-lsp, from screenshots taken with a temporary hook (reverted):
+      - the squiggle under `"two"`;
+      - Problems showing `TypeError: Expected this to be 'number', but got 'string'  Luau 1000  6:26` under `Main.server.luau  src\server`;
+      - `PROBLEMS 1` in the tabs, and the Luau chip.
+      - No luau-lsp process was left after quitting.
+      - One fix came from it: the spacing of the tab's count.
+    - **Not checked yet:**
+      - typing and clicking in the running app;
+      - the definitions download (it fetches from the network);
+      - the macOS and Linux installers, which CI covers.
+      - The rest is in `docs/KNOWN_ISSUES.md`.
       - M5b adds nothing the installed app needs at run time: agents are the user's own installs (ADR 0011).
       - Not installed on this machine. CI does the install and uninstall on all 3 OSes once the commits are pushed.
 2. Owner decisions from research 0005, section 4: all settled.

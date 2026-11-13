@@ -45,6 +45,9 @@ pub enum Command {
     GoToFile,
     GoToLine,
     ToggleAgentPanel,
+    ShowProblems,
+    RestartLanguageServer,
+    DownloadDefinitions,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -228,6 +231,24 @@ pub const COMMANDS: &[Entry] = &[
         id: "toggle_agent_panel",
         title: "Toggle agent panel",
         keys: &[key(CMD_ALT, Key::B)],
+    },
+    Entry {
+        command: Command::ShowProblems,
+        id: "show_problems",
+        title: "Show Problems",
+        keys: &[key(CMD_SHIFT, Key::M)],
+    },
+    Entry {
+        command: Command::RestartLanguageServer,
+        id: "restart_language_server",
+        title: "Restart language server",
+        keys: &[],
+    },
+    Entry {
+        command: Command::DownloadDefinitions,
+        id: "download_roblox_definitions",
+        title: "Download Roblox type definitions",
+        keys: &[],
     },
 ];
 
