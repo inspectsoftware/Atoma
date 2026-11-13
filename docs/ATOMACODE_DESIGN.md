@@ -142,7 +142,7 @@ x=0                 x=248                                                       
 | Region | Placement | Size | Contents |
 |---|---|---|---|
 | Side panel | Left, full height above the status bar | As today: 248px, 180–420px, Ctrl+B | Header 36px: the icon switch (§4.5). Then the label row with the view's micro label, then the view. |
-| Agent panel | Right, full height above the status bar | 400px default, 320–720px, Ctrl+Alt+B. Hidden until M5. | Specified in M5. M2b reserves only the slot. |
+| Agent panel | Right, full height above the status bar | 400px default, 320–720px, Ctrl+Alt+B. Hidden until M5. | §4.26 (M5). M2b reserves only the slot. |
 | Bottom panel | Bottom, editor column only (between the docks) | As Output today: 180px, 96px to 60% of the client height. Ctrl+J. | Header 28px with tabs (§4.13), then the selected tab's body. |
 | Central panel | The rest | — | Tab strip, banner slot, find bar, code view, as today |
 
@@ -980,6 +980,112 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - Enter jumps as §5 does: a static band, and the past-the-end status if needed.
 - Esc closes. Text that is not a number shows the row `Type a line number between 1 and {m}` in text.muted.
 
+### 4.26 Agent panel (M5)
+
+**Status:** proposed with ADR 0010 (architecture) and ADR 0011 (agent policy). The panel fills the right dock reserved by ADR 0008. In M5 it shows one thread at a time.
+
+**Container.**
+- Right panel `agent`: 400px default, 320–720px, Ctrl+Alt+B. Fill bg.panel, with a 1px line.hairline on its left edge.
+- The session remembers whether it is shown and its width (ADR 0008 decision 5).
+- From top to bottom: the header, the transcript, then the composer.
+
+**Header** (36px; 12px side padding, 8px gaps).
+- **The agent chip:** 24px tall, radius 12, bg.raised, 1px line.strong.
+  - Contents: a 6px status dot, the agent name in 12px text.primary, then a down chevron.
+  - Dot colours: mint when running; text.muted when not started; warn when not logged in; error when not installed, when it failed to start, or when it exited.
+  - A click opens a menu of the agents (presets, then custom ones), each with its state in text.muted (`Ready`, `Not installed`, `Not logged in`). Picking one starts a new thread with it.
+  - The chip's tooltip shows the program path and the agent's own `agentInfo` name and version once known (ADR 0011 decision 1).
+- **The thread title:** 13px text.secondary, cut with `…`. A new thread reads `New thread`.
+- **On the right**, two 22px ghost icon buttons:
+  - History (a clock glyph): a menu of this folder's threads, newest first. Each row shows the title, then the agent and a relative time in text.muted.
+  - New thread (`+`): starts a new thread with the current agent.
+  - While a turn runs, both buttons are disabled, with the tooltip `Stop the turn first`.
+
+**Transcript.**
+- A vertical scroll area with 12px side padding and 12px between items. It sticks to the bottom while it is at the bottom, as Output does (§4.13). Only visible items are laid out, as in `markdown.rs`.
+- **User message:** a bg.raised block, radius 10, padding 8×10, 13px text.primary. Any attached selection shows under it as a chip, 11.5px text.muted, for example `Main.server.luau 12–18`.
+- **Agent message:** Markdown (`markdown.rs`), 13px text.code, with no block around it.
+- **Thought:** one collapsed row: a chevron, then the micro label `THOUGHT`.
+  - While it streams, the 14px orb and `Thinking…` (12px text.secondary).
+  - Expanded: 12.5px text.muted.
+- **Tool call card:** bg.surface, 1px line.hairline, radius 8.
+  - The header row is 28px:
+    - a status glyph: pending is a hollow 7px ring in text.muted; in progress is the 14px orb; completed is the mint check; failed is a filled error circle;
+    - the title, 12.5px text.primary, cut with `…`;
+    - on the right, the first location as `{file}:{line}` in link colour, which jumps there (§5).
+  - A click on the header expands the card:
+    - text content shows in 12px mono text.code, up to 12 lines, then a ghost `Show all`;
+    - diff content shows as a unified diff (below).
+- **Plan:** one row per entry, 12.5px. Pending is an outline box in text.muted, in progress a mint ring, completed the mint check with the text in text.muted.
+- **Permission card:** bg.surface, 1px warn.line, radius 10, padding 10.
+  - The micro label `PERMISSION` in warn, then the tool call's title in 13px text.primary. If the tool call carries a diff, it shows the first 12 lines of it.
+  - Then the agent's options, in its order, as inline pills. The first `allow_once` option is the primary pill; the other allow options are outlined; reject options are danger outlined.
+  - Once answered, the card shrinks to one line in text.muted: `Allowed once`, `Always allowed`, `Rejected`, `Always rejected` or `Cancelled`.
+- **Turn end:** nothing for `end_turn`. Otherwise, one row in text.muted:
+  - `Stopped` for `cancelled`;
+  - `Stopped: the token limit was reached` for `max_tokens`;
+  - `Stopped: the request limit was reached` for `max_turn_requests`;
+  - `The agent refused this request` for `refusal`.
+- **Error row:** error.wash fill, the error glyph, and the message in error colour (§4.14 style, 13px, wrapping).
+
+**Changes card** (ADR 0010 decision 8). It ends any turn that changed files.
+- bg.surface, 1px line.hairline, radius 8. Micro label `CHANGES · {n} FILES`.
+- **One row per file:**
+  - a chevron, the file glyph and the file name in text.primary;
+  - the folder in text.muted;
+  - `+{a}` in mint and `−{d}` in error, 12px.
+  - Right-aligned: a ghost `Open` and a danger outlined `Reject file`.
+- **Expanded:** a unified diff in 12px mono with 18px rows.
+  - Hunk headers like `@@ -12,4 +12,6 @@` in text.muted.
+  - Added lines on mint.wash, removed lines on error.wash, both in text.code. Context lines in text.secondary.
+  - The diff shows up to 400 lines per file, then the row `{n} more lines. Open the file to see them.`
+- **`Reject file`:**
+  - It asks first, with the unsaved-changes sheet's frame: `Reject the agent's changes to {name}?` and `Cancel` / `Reject`. For a created file, the text is `Delete {name}? The agent created it in this turn.`
+  - Disabled with the tooltip `Changed since the agent wrote it` when the file no longer matches.
+  - Once done, the row shows `Rejected` in text.muted.
+- **When the agent wrote files itself,** the card ends with `Only changes the agent reported are listed.` in 12px text.muted.
+
+**Composer** (bottom; 12px padding; a 1px line.hairline above).
+- **The field:** multi-line, 3 lines tall, growing to 10 lines and then scrolling. 13px text.primary on bg.code, radius 10, 1px line.strong, and the mint focus ring.
+  - Hint: `Ask {agent}…`. While a turn runs, the hint is `{agent} is working…` and Enter does nothing.
+- **A 28px row under the field:**
+  - **Selection chip:** shown while the editor has a non-empty selection, as `+ Selection · {file} {a}–{b}` (ghost style). A click attaches it, and it becomes a bg.pill chip with a ×. The attached text is the selection at the moment of sending.
+  - **Mode chip:** 22px, bg.raised, the mode's name in 12px, then a chevron. A click lists the session's modes.
+    - The chip is in warn colour (text and a 1px warn.line border) when the mode is not the agent's ask mode (ADR 0011 decision 7).
+    - The chip is hidden when the agent offers no modes.
+  - **On the right:** the primary pill `Send`, disabled while the field is empty. While a turn runs it becomes the outlined `Stop`. After one `Stop`, it becomes the danger outlined `Stop agent`.
+
+**States** (exact text).
+
+| State | Exact UI text | Treatment |
+|---|---|---|
+| No folder open | `Open a folder to start a thread.` | 13px text.secondary, centred. Composer disabled. |
+| Empty thread | `New thread with {agent}` · `{agent} uses your own {agent} settings, including its MCP servers and hooks.` | Centred: 13px text.primary, then 12px text.muted. |
+| Not installed | `{agent} isn't installed` · `Install it, then send again:` · `{install command}` · `Copy` | Card with an error dot. The command is in 12px mono on bg.code. `Copy` is a ghost pill. Composer disabled. |
+| Claude CLI missing | `The Claude CLI isn't installed` · `The Claude agent runs on your own claude CLI. Install it, then send again.` | As above (ADR 0011 decision 3). |
+| Node.js missing | `{agent} needs Node.js. Install it from nodejs.org, then reopen AtomaCode.` | As above. |
+| Starting (over 150 ms) | `Starting {agent}…` | 14px orb row. |
+| Not logged in | `Not logged in to {agent}` · `Run this in a terminal, then send again:` · `{login command}` · `Copy` | Card with a warn.line border. The unsent prompt stays in the composer. |
+| Failed to start | `Couldn't start {agent}: {error}` | Error row. |
+| Agent exited | `{agent} stopped unexpectedly ({exit status}). See Output › {agent}.` · `Restart` | Error row with an outlined pill. `Restart` starts the agent again and re-attaches with `session/load` when it is offered. |
+| Agent stopped by `Stop agent` | `{agent} was stopped.` · `Restart` | Row in text.muted with an outlined pill. |
+| Past thread, agent without `loadSession` | `This thread can't be continued: {agent} can't reload past sessions.` | 12px text.muted above the disabled composer. |
+| Past thread, not live | — | The composer is enabled. Sending starts the agent and re-attaches with `session/load`. |
+| Path refused | Tool card status failed; Output row `Refused {path}: outside {folder}` in the agent's channel | Error answer to the agent (ADR 0010 decision 7). |
+
+**Keyboard.**
+- Ctrl+Alt+B shows the panel and focuses the composer. Pressed again, it hides the panel.
+- In the composer: Enter sends, and Shift+Enter adds a line.
+  - Esc stops a running turn. With no turn running, it returns focus to the editor.
+- Tab moves through the cards' buttons. Enter or Space activates the focused one, as on the banner (§4.10).
+
+**Repaints.**
+- Events from the agent call `request_repaint`.
+- While a turn runs, the orb animates at the §6 loading-orb rate, and only while an in-progress tool call or thought is visible.
+- An idle thread requests no repaints.
+
+**Performance target** (roadmap M5): 2,000 items draw in under 8 ms per frame.
+
 ---
 
 ## 5. States
@@ -1084,7 +1190,8 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Ctrl+P | **M2b.** Go to file (§4.24) |
 | Ctrl+G | **M2b.** Go to line (§4.25) |
 | Ctrl+Shift+F | **M2b.** Show the Search view and focus its query (§4.23) |
-| Ctrl+Alt+B | **M5.** Show or hide the agent panel (ADR 0008) |
+| Ctrl+Alt+B | **M5.** Show the agent panel and focus its composer; pressed again, hide it (ADR 0008, §4.26) |
+| Agent composer, focused | **M5.** Enter sends, Shift+Enter adds a line, and Esc stops a running turn or returns to the editor (§4.26) |
 | Ctrl+F / Ctrl+H | Find / find and replace (§4.21) |
 | F3 / Shift+F3 | Next / previous find match |
 | Ctrl+O | Open folder |

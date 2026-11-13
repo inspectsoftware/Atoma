@@ -132,6 +132,7 @@ Record each decision as an ADR in `docs/decisions/`.
     | Code view, no regression from the journal | 100,000 lines with the journal on and off, A/B in one session: median 0.18 ms, p95 2.6–2.8 ms, max 36–39 ms; matches research 0006's egui 0.37 numbers. |
   - **Tests:** 112 pass (15 new), 6 benchmarks ignored. `cargo fmt` and clippy `-D warnings` are clean on Windows. The Unix code paths are compiled and tested only in CI: no Linux target is installed here.
   - **Visual check:** the Output channel chip, the status message pointing to the AtomaCode channel, and the log file with UTC times, on the release build.
+  - **CI run for M4 (commit 11f9131): green on Windows, macOS and Ubuntu.** The grandchild test passed on all three, as did the xvfb window smoke test. Installers from that build: `dist\AtomaCode-Setup-0.1.0.exe` (built locally), plus the `.dmg` and `.deb` from the CI artifacts.
 - AtomaCode installers (2026-11-12):
   - **Windows:** `installer/AtomaCode.iss` (Inno Setup, per user by default) and `scripts/build-installer.ps1`. The build uses the static C runtime, so no VC++ DLLs ship, and it is a GUI-subsystem release build.
   - **macOS and Linux:** `scripts/build-installer.sh` builds an unsigned `AtomaCode.app` inside a `.dmg` on macOS, and a `.deb` with a desktop entry on Linux.
@@ -157,6 +158,62 @@ Record each decision as an ADR in `docs/decisions/`.
   - **Visual check** of the release build with a hand-made session and broken config files: the last folder reopened, both unsaved tabs came back dirty with CHANGED ON DISK and DELETED ON DISK, and Output showed 2 errors and 1 warning with short links. Quitting rewrote the session with the unsaved text and showed no sheet. One bug found and fixed: problems were shown twice at startup.
   - Not checked by hand yet: chords, `when` and auto-save timing in the running app (headless tests only), and the trust command.
   - CI run for M3 (commit 365c399): green on Windows, macOS and Ubuntu, and the xvfb window smoke test passed.
-2. Owner decisions still open from research 0005, section 4: the egui 0.37 upgrade (before or right after M1), the async runtime, the agent model, and Claude subscription use.
+- **Spikes S1–S3 done (2026-11-12), research docs written:**
+  - **S1, ACP on Windows** (`docs/research/0007-acp-spike.md`):
+    - The crate runs from a plain thread with no tokio.
+    - A Job Object is needed: the crate's own process wrapper orphans grandchildren.
+    - Per their source, Claude and Codex write to disk themselves; Gemini uses the client's fs methods.
+    - **Not run yet:** the logged-in turns, because no agent was logged in. That run finishes in M5's manual check.
+  - **S2, luau-lsp** (`docs/research/0008-luau-lsp-spike.md`):
+    - rustudio's sourcemap works as it is.
+    - Roblox definitions must be passed on the command line.
+    - There is no formatter, so StyLua stays the plan.
+    - Two client traps: URI normalisation, and a lone CR not counted as a line break.
+  - **S3, Luau debug adapter** (`docs/research/0009-luau-debug-adapter.md`): a conditional go. It needs rustudio-side work with `unsafe` FFI and a prototype first.
+- **M5 started (2026-11-13): the harness MVP over ACP.**
+  - ADR 0010, harness architecture: **accepted** 2026-11-13.
+  - ADR 0011, agent policy: **accepted** 2026-11-13, with ask mode on Windows only (the owner's change).
+  - Design spec §4.26, the agent panel.
+  - Crates approved: `agent-client-protocol` 5.2.x and `futures` 0.3.
+  - Build order: M5a (core, no UI), M5b (the panel), M5c (review and the gates).
+  - **M5a done (2026-11-13): the harness core, with no UI yet.**
+    - **`agent.rs`:**
+      - the Claude, Codex and Gemini presets, plus custom agents from `[agents]`;
+      - `wire_log`;
+      - detection (not installed, no Claude CLI, no Node.js);
+      - the command, with `CLAUDE_CODE_EXECUTABLE` set to the user's own `claude` and the host-session variables removed.
+    - **`acp.rs`:**
+      - our own line transport over `proc.rs`, and one connection thread per agent running `futures::executor::block_on`;
+      - `initialize`, `session/new` or `session/load`, ask mode, prompt, cancel and set mode;
+      - permission and file requests handed to the UI with their responders;
+      - folder confinement after resolving `..` and symlinks;
+      - not-logged-in detected at `session/new` or at the prompt;
+      - the opt-in wire log.
+    - **`thread.rs`:**
+      - the Thread/Item model built from `session/update`;
+      - append-only JSONL, written per settled item;
+      - recovery from a torn last line and from crash gaps (the file is rewritten once).
+    - **`proc.rs`:** `find` and `NODE_MISSING` added, for detection.
+    - **Tests:** 141 pass (29 new); 6 benchmarks stay ignored. `cargo fmt` and clippy `-D warnings` are clean, and the release build works, on Windows.
+      - The ACP tests run against an in-process fake agent over OS pipes (ADR 0010, Verification). Scenarios:
+        - streaming;
+        - allow and reject;
+        - exact bytes (CRLF and `é`) with a line-range read back;
+        - an unsaved buffer read;
+        - `..` refused, plus a symlink out of the folder (where creating one is allowed);
+        - cancel answering a pending permission;
+        - not logged in at `session/new` and at the prompt;
+        - the ask mode and a mode change;
+        - `session/load` without a duplicated history;
+        - a selection sent as an embedded resource.
+      - Real processes: one that isn't an agent fails cleanly, with its stderr kept; Kill stops a hung program at once.
+      - The new tests passed 10 runs in a row.
+    - `cargo tree` shows no tokio.
+    - **Not done yet:** none of this is wired to the UI (M5b), so the modules carry `expect(dead_code)` until then. The Unix-only test paths (`sleep`, `symlink`) are compiled and run only in CI.
+2. Owner decisions from research 0005, section 4: all settled.
+   - egui 0.37: M2a.
+   - The async runtime: ADR 0009, none in the UI process.
+   - The agent model: ADR 0010.
+   - Claude subscription use: ADR 0011 decision 3.
 
 Paused: `ARCHITECTURE.md` for the Week 4 prototype (subset S0).

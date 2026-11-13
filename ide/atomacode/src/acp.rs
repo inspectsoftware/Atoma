@@ -1,0 +1,1635 @@
+//! The ACP client (ADR 0010): one agent process per thread, started through `proc.rs`, with
+//! our own line transport and one connection thread running a `futures` executor (no async
+//! runtime). Handlers never wait: every request from the agent goes to the UI as an event
+//! carrying its responder, and the UI answers on a later frame.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired to the agent panel in M5b")
+)]
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::Responder;
+use agent_client_protocol::v1::schema::{
+    AuthCapabilities, AuthMethod, CancelNotification, ClientCapabilities, ContentBlock,
+    EmbeddedResource, EmbeddedResourceResource, FileSystemCapabilities, Implementation,
+    InitializeRequest, LoadSessionRequest, NewSessionRequest, PermissionOption, PromptRequest,
+    ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionModeState, SessionNotification,
+    SessionUpdate, SetSessionModeRequest, StopReason, TextContent, TextResourceContents,
+    ToolCallUpdate, WriteTextFileRequest, WriteTextFileResponse,
+};
+use agent_client_protocol::{self as acp, Agent, Client, ConnectTo, ErrorCode};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::future::{Either, select};
+use futures::{SinkExt, StreamExt};
+
+use crate::proc::{self, Proc};
+use crate::thread::{Answer, Thread};
+
+// ---------------------------------------------------------------- transport
+
+/// The opt-in wire log (ADR 0010 decision 10): one JSON line per message in either direction.
+#[derive(Clone)]
+struct Wire(Arc<Mutex<std::fs::File>>);
+
+impl Wire {
+    fn open(path: &Path) -> io::Result<Wire> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        Ok(Wire(Arc::new(Mutex::new(f))))
+    }
+
+    fn log(&self, dir: &str, line: &str) {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        // A line that isn't JSON is kept as a string, so the log stays valid JSONL.
+        let msg = if serde_json::from_str::<serde_json::Value>(line).is_ok() {
+            line.to_owned()
+        } else {
+            serde_json::Value::from(line).to_string()
+        };
+        if let Ok(mut f) = self.0.lock() {
+            let _ = writeln!(f, r#"{{"t":{ms},"dir":"{dir}","msg":{msg}}}"#);
+        }
+    }
+}
+
+/// ACP's stdio transport, newline-delimited JSON, over any reader and writer: a reader
+/// thread and a writer thread around the crate's `Lines`. Dropping the transport closes
+/// `write`, so a child agent sees EOF on its stdin.
+fn lines_transport(
+    read: impl Read + Send + 'static,
+    write: impl Write + Send + 'static,
+    wire: Option<Wire>,
+) -> io::Result<
+    acp::Lines<
+        impl futures::Sink<String, Error = io::Error> + Send + 'static,
+        impl futures::Stream<Item = io::Result<String>> + Send + 'static,
+    >,
+> {
+    let (in_tx, in_rx) = unbounded::<io::Result<String>>();
+    let read_wire = wire.clone();
+    std::thread::Builder::new()
+        .name("acp-read".into())
+        .spawn(move || {
+            let mut r = BufReader::new(read);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match r.read_until(b'\n', &mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let line = String::from_utf8_lossy(&buf);
+                        let line = line.trim_end_matches(['\n', '\r']);
+                        if line.is_empty() {
+                            continue;
+                        }
+                        if let Some(w) = &read_wire {
+                            w.log("in", line);
+                        }
+                        if in_tx.unbounded_send(Ok(line.to_owned())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = in_tx.unbounded_send(Err(e));
+                        break;
+                    }
+                }
+            }
+        })?;
+    let (out_tx, out_rx) = unbounded::<String>();
+    std::thread::Builder::new()
+        .name("acp-write".into())
+        .spawn(move || {
+            let mut write = write;
+            for line in futures::executor::block_on_stream(out_rx) {
+                if let Some(w) = &wire {
+                    w.log("out", &line);
+                }
+                // ACP frames end with `\n`, never CRLF.
+                let sent = write
+                    .write_all(line.as_bytes())
+                    .and_then(|()| write.write_all(b"\n"))
+                    .and_then(|()| write.flush());
+                if sent.is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(acp::Lines::new(
+        out_tx.sink_map_err(io::Error::other),
+        in_rx,
+    ))
+}
+
+// ---------------------------------------------------------------- connection
+
+/// How a thread's session starts.
+#[derive(Clone, Debug)]
+pub struct Start {
+    /// The thread's folder: the agent's working folder and the session's `cwd`.
+    pub folder: PathBuf,
+    /// A past session to re-attach with `session/load`, when the agent offers it.
+    pub load: Option<String>,
+    /// The mode to switch to right after the session starts (ADR 0011 decision 7).
+    pub ask_mode: Option<String>,
+}
+
+/// What the agent said about itself in `initialize`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Info {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub load_session: bool,
+    pub embedded_context: bool,
+    /// The args of each terminal login method, appended to the agent's own command.
+    pub login: Vec<Vec<String>>,
+}
+
+enum Cmd {
+    Prompt(Vec<ContentBlock>),
+    Cancel,
+    SetMode(String),
+}
+
+/// What the connection thread tells the UI.
+enum Event {
+    Ready {
+        info: Info,
+        session_id: String,
+        modes: Option<SessionModeState>,
+    },
+    /// `session/new` (or `session/load`) failed with `-32000`.
+    NotLoggedIn(Info),
+    Update(SessionUpdate),
+    Permission {
+        tool_call: ToolCallUpdate,
+        options: Vec<PermissionOption>,
+        responder: Responder<RequestPermissionResponse>,
+    },
+    Read {
+        path: PathBuf,
+        line: Option<u32>,
+        limit: Option<u32>,
+        responder: Responder<ReadTextFileResponse>,
+    },
+    Write {
+        path: PathBuf,
+        content: String,
+        responder: Responder<WriteTextFileResponse>,
+    },
+    TurnEnded(Result<StopReason, acp::Error>),
+    ModeSet(Result<String, acp::Error>),
+    /// The connection ended; with the reason when it failed.
+    Closed(Option<String>),
+    /// The agent process is gone (`None` without a process or status).
+    Exited(Option<ExitStatus>),
+}
+
+#[derive(Clone)]
+struct Events {
+    tx: Sender<Event>,
+    ctx: Option<egui::Context>,
+}
+
+impl Events {
+    fn send(&self, e: Event) {
+        let _ = self.tx.send(e);
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// A running agent: its process and the thread that speaks ACP to it. Dropping it ends the
+/// connection; the agent then sees EOF and is stopped after 1 s (ADR 0009).
+pub struct Connection {
+    cmds: UnboundedSender<Cmd>,
+    events: Receiver<Event>,
+    stderr: Option<Receiver<String>>,
+    proc: Arc<Mutex<Option<Proc>>>,
+}
+
+impl Connection {
+    /// Starts `cmd` (from `agent::command`) in `start.folder` and connects to it.
+    pub fn spawn(
+        mut cmd: Command,
+        start: Start,
+        wire_log: Option<&Path>,
+        ctx: Option<egui::Context>,
+    ) -> io::Result<Connection> {
+        cmd.current_dir(&start.folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut proc = Proc::spawn(cmd)?;
+        let child = proc.child();
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err(io::Error::other("the agent's pipes are missing"));
+        };
+        // A wire log that can't be opened only loses the log.
+        let wire = wire_log.and_then(|p| Wire::open(p).ok());
+        let transport = lines_transport(stdout, stdin, wire)?;
+        let stderr = proc::lines(stderr, ctx.clone());
+        Connection::start(transport, start, Some(proc), Some(stderr), ctx)
+    }
+
+    fn start(
+        transport: impl ConnectTo<Client> + 'static,
+        start: Start,
+        proc: Option<Proc>,
+        stderr: Option<Receiver<String>>,
+        ctx: Option<egui::Context>,
+    ) -> io::Result<Connection> {
+        let (cmds, cmd_rx) = unbounded();
+        let (tx, events) = channel();
+        let ev = Events { tx, ctx };
+        let proc = Arc::new(Mutex::new(proc));
+        let thread_proc = proc.clone();
+        std::thread::Builder::new()
+            .name("acp".into())
+            .spawn(move || {
+                let r = futures::executor::block_on(client(transport, start, cmd_rx, ev.clone()));
+                ev.send(Event::Closed(r.err().map(|e| e.message)));
+                let p = thread_proc.lock().ok().and_then(|mut p| p.take());
+                ev.send(Event::Exited(
+                    p.and_then(|p| p.stop(Duration::from_secs(1))),
+                ));
+            })?;
+        Ok(Connection {
+            cmds,
+            events,
+            stderr,
+            proc,
+        })
+    }
+
+    fn send(&self, cmd: Cmd) {
+        let _ = self.cmds.unbounded_send(cmd);
+    }
+
+    /// Kills the agent and everything it started, now.
+    pub fn kill(&self) {
+        if let Ok(mut p) = self.proc.lock()
+            && let Some(p) = p.as_mut()
+        {
+            let _ = p.kill();
+        }
+    }
+}
+
+/// The client side of one connection: handlers that hand everything to the UI, then the
+/// session setup and the command loop.
+async fn client(
+    transport: impl ConnectTo<Client> + 'static,
+    start: Start,
+    cmds: UnboundedReceiver<Cmd>,
+    ev: Events,
+) -> acp::Result<()> {
+    let (e1, e2, e3, e4) = (ev.clone(), ev.clone(), ev.clone(), ev.clone());
+    Client
+        .v1()
+        .name("atomacode")
+        .on_receive_notification(
+            async move |n: SessionNotification, _cx| {
+                e1.send(Event::Update(n.update));
+                Ok(())
+            },
+            acp::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |r: RequestPermissionRequest,
+                        responder: Responder<RequestPermissionResponse>,
+                        _cx| {
+                e2.send(Event::Permission {
+                    tool_call: r.tool_call,
+                    options: r.options,
+                    responder,
+                });
+                Ok(())
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: ReadTextFileRequest, responder: Responder<ReadTextFileResponse>, _cx| {
+                e3.send(Event::Read {
+                    path: r.path,
+                    line: r.line,
+                    limit: r.limit,
+                    responder,
+                });
+                Ok(())
+            },
+            acp::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |r: WriteTextFileRequest,
+                        responder: Responder<WriteTextFileResponse>,
+                        _cx| {
+                e4.send(Event::Write {
+                    path: r.path,
+                    content: r.content,
+                    responder,
+                });
+                Ok(())
+            },
+            acp::on_receive_request!(),
+        )
+        .connect_with(transport, async move |cx: acp::v1::ConnectionTo<Agent>| {
+            session(cx, start, cmds, ev).await
+        })
+        .await
+}
+
+async fn session(
+    cx: acp::v1::ConnectionTo<Agent>,
+    start: Start,
+    mut cmds: UnboundedReceiver<Cmd>,
+    ev: Events,
+) -> acp::Result<()> {
+    let caps = ClientCapabilities::new()
+        .fs(FileSystemCapabilities::new()
+            .read_text_file(true)
+            .write_text_file(true))
+        .terminal(false)
+        // Claude lists its login methods only when this is set (research 0007 §3.2).
+        .auth(AuthCapabilities::new().terminal(true));
+    let init = cx
+        .send_request(
+            InitializeRequest::new(ProtocolVersion::V1)
+                .client_capabilities(caps)
+                .client_info(Implementation::new("atomacode", env!("CARGO_PKG_VERSION"))),
+        )
+        .block_task()
+        .await?;
+    let info = Info {
+        name: init.agent_info.as_ref().map(|i| i.name.clone()),
+        version: init.agent_info.as_ref().map(|i| i.version.clone()),
+        load_session: init.agent_capabilities.load_session,
+        embedded_context: init.agent_capabilities.prompt_capabilities.embedded_context,
+        login: init
+            .auth_methods
+            .iter()
+            .filter_map(|m| match m {
+                AuthMethod::Terminal(t) => Some(t.args.clone()),
+                _ => None,
+            })
+            .collect(),
+    };
+    let opened = match start.load.clone().filter(|_| info.load_session) {
+        Some(id) => cx
+            .send_request(LoadSessionRequest::new(id.clone(), start.folder.clone()))
+            .block_task()
+            .await
+            .map(|r| (id, r.modes)),
+        None => cx
+            .send_request(NewSessionRequest::new(start.folder.clone()))
+            .block_task()
+            .await
+            .map(|r| (r.session_id.0.to_string(), r.modes)),
+    };
+    let (sid, mut modes) = match opened {
+        Ok(o) => o,
+        Err(e) if e.code == ErrorCode::AUTH_REQUIRED => {
+            ev.send(Event::NotLoggedIn(info));
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    if let (Some(want), Some(m)) = (&start.ask_mode, modes.as_mut())
+        && *m.current_mode_id.0 != **want
+        && m.available_modes.iter().any(|x| *x.id.0 == **want)
+        && cx
+            .send_request(SetSessionModeRequest::new(sid.clone(), want.clone()))
+            .block_task()
+            .await
+            .is_ok()
+    {
+        m.current_mode_id = want.clone().into();
+    }
+    ev.send(Event::Ready {
+        info,
+        session_id: sid.clone(),
+        modes,
+    });
+    loop {
+        let ended = Box::pin(select(
+            Box::pin(cx.incoming_closed()),
+            Box::pin(cx.terminated()),
+        ));
+        let cmd = match select(cmds.next(), ended).await {
+            Either::Left((Some(cmd), _)) => cmd,
+            _ => break,
+        };
+        match cmd {
+            Cmd::Prompt(blocks) => {
+                let (cx2, ev2, sid2) = (cx.clone(), ev.clone(), sid.clone());
+                cx.spawn(async move {
+                    let r = cx2
+                        .send_request(PromptRequest::new(sid2, blocks))
+                        .block_task()
+                        .await;
+                    ev2.send(Event::TurnEnded(r.map(|r| r.stop_reason)));
+                    Ok(())
+                })?;
+            }
+            Cmd::Cancel => cx.send_notification(CancelNotification::new(sid.clone()))?,
+            Cmd::SetMode(id) => {
+                let (cx2, ev2, sid2) = (cx.clone(), ev.clone(), sid.clone());
+                cx.spawn(async move {
+                    let r = cx2
+                        .send_request(SetSessionModeRequest::new(sid2, id.clone()))
+                        .block_task()
+                        .await;
+                    ev2.send(Event::ModeSet(r.map(|_| id)));
+                    Ok(())
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- files
+
+/// `path` if it is absolute and inside `folder` once `..` and symlinks are resolved
+/// (ADR 0010 decision 7). The deepest part of `path` that exists is canonicalised; the rest
+/// must be plain names.
+pub fn confine(folder: &Path, path: &Path) -> Result<PathBuf, String> {
+    let refuse = || format!("Refused {}: outside {}", path.display(), folder.display());
+    if !path.is_absolute() {
+        return Err(format!("Refused {}: not an absolute path", path.display()));
+    }
+    let root = std::fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let mut existing = path;
+    let mut rest = Vec::new();
+    while std::fs::symlink_metadata(existing).is_err() {
+        // `file_name` is `None` for a path ending in `..`: refuse what can't be resolved.
+        rest.push(existing.file_name().ok_or_else(refuse)?);
+        existing = existing.parent().ok_or_else(refuse)?;
+    }
+    let mut real = std::fs::canonicalize(existing).map_err(|_| refuse())?;
+    real.extend(rest.iter().rev());
+    if real.starts_with(&root) {
+        Ok(path.to_path_buf())
+    } else {
+        Err(refuse())
+    }
+}
+
+/// `text` from 1-based `line`, at most `limit` lines (`fs/read_text_file`).
+fn slice_lines(text: &str, line: Option<u32>, limit: Option<u32>) -> String {
+    if line.is_none() && limit.is_none() {
+        return text.to_owned();
+    }
+    let skip = line.unwrap_or(1).max(1) as usize - 1;
+    let take = limit.map_or(usize::MAX, |l| l as usize);
+    text.split_inclusive('\n').skip(skip).take(take).collect()
+}
+
+/// An agent's `fs/read_text_file`, inside the folder. The UI answers with the open buffer's
+/// text when the file is open, else from disk.
+pub struct ReadRequest {
+    pub path: PathBuf,
+    line: Option<u32>,
+    limit: Option<u32>,
+    responder: Responder<ReadTextFileResponse>,
+}
+
+impl ReadRequest {
+    /// Answers with the file's whole text; `line` and `limit` are applied here.
+    pub fn respond(self, text: &str) {
+        let part = slice_lines(text, self.line, self.limit);
+        let _ = self.responder.respond(ReadTextFileResponse::new(part));
+    }
+
+    pub fn respond_from_disk(self) {
+        match std::fs::read_to_string(&self.path) {
+            Ok(t) => self.respond(&t),
+            Err(e) => {
+                let msg = format!("Couldn't read {}: {e}", self.path.display());
+                self.fail(&msg);
+            }
+        }
+    }
+
+    pub fn fail(self, msg: &str) {
+        let _ = self
+            .responder
+            .respond_with_error(acp::Error::new(ErrorCode::INTERNAL_ERROR, msg));
+    }
+}
+
+/// An agent's `fs/write_text_file`, inside the folder. The UI puts the text into the open
+/// buffer as one undo step and saves it, or writes it to disk when the file isn't open.
+pub struct WriteRequest {
+    pub path: PathBuf,
+    pub content: String,
+    responder: Responder<WriteTextFileResponse>,
+}
+
+impl WriteRequest {
+    pub fn done(self) {
+        let _ = self.responder.respond(WriteTextFileResponse::new());
+    }
+
+    /// Writes exactly the agent's bytes with the crash-safe save, creating folders as needed.
+    pub fn write_to_disk(self) {
+        let r = self
+            .path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| crate::files::write_atomic(&self.path, self.content.as_bytes()));
+        match r {
+            Ok(()) => self.done(),
+            Err(e) => {
+                let msg = format!("Couldn't write {}: {e}", self.path.display());
+                self.fail(&msg);
+            }
+        }
+    }
+
+    pub fn fail(self, msg: &str) {
+        let _ = self
+            .responder
+            .respond_with_error(acp::Error::new(ErrorCode::INTERNAL_ERROR, msg));
+    }
+}
+
+// ---------------------------------------------------------------- session
+
+/// Where a thread's agent is (design §4.26 states).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    /// No agent process: it starts with the first message.
+    Idle,
+    Starting,
+    Ready,
+    /// The agent needs a login; `Info::login` holds its terminal login methods, if any.
+    NotLoggedIn,
+    /// It couldn't start, or exited before it was ready.
+    Failed(String),
+    /// It exited while running.
+    Exited(String),
+    /// The user stopped it.
+    Stopped,
+}
+
+/// An editor selection attached to a prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub path: PathBuf,
+    /// 1-based, inclusive.
+    pub first: usize,
+    pub last: usize,
+    pub text: String,
+}
+
+impl Selection {
+    /// `Main.server.luau 12–18` (design §4.26).
+    fn label(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        format!("{name} {}–{}", self.first, self.last)
+    }
+}
+
+/// A `file://` URI for a local path.
+fn file_uri(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    let mut out = String::from(if s.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    });
+    for c in s.chars() {
+        match c {
+            ' ' => out.push_str("%20"),
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The prompt's content blocks: the text, then the selection as an embedded resource when
+/// the agent takes them, else as a fenced block in the text.
+fn prompt_blocks(text: &str, sel: Option<&Selection>, embedded: bool) -> Vec<ContentBlock> {
+    let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+    if let Some(s) = sel {
+        if embedded {
+            // The `#L` fragment is a common convention for a line range, not part of ACP.
+            let uri = format!("{}#L{}-{}", file_uri(&s.path), s.first, s.last);
+            blocks.push(ContentBlock::Resource(EmbeddedResource::new(
+                EmbeddedResourceResource::TextResourceContents(TextResourceContents::new(
+                    s.text.clone(),
+                    uri,
+                )),
+            )));
+        } else {
+            blocks.push(ContentBlock::Text(TextContent::new(format!(
+                "\n\n{}:{}-{}\n```\n{}\n```",
+                s.path.display(),
+                s.first,
+                s.last,
+                s.text
+            ))));
+        }
+    }
+    blocks
+}
+
+/// What a poll hands to the UI.
+pub enum Note {
+    Read(ReadRequest),
+    Write(WriteRequest),
+    /// A line from the agent's stderr, for its Output channel.
+    Stderr(String),
+    /// A path outside the folder was refused; the message is for the agent's Output channel.
+    Refused(String),
+    /// A problem for the AtomaCode channel, such as a thread file that can't be written.
+    Log(String),
+}
+
+/// One thread with its agent: the model, the connection and the answers still owed to the
+/// agent. The UI calls [`Session::poll`] once per frame.
+pub struct Session {
+    pub thread: Thread,
+    pub state: State,
+    pub info: Info,
+    pub modes: Option<SessionModeState>,
+    conn: Option<Connection>,
+    /// Permission requests not answered yet, by item index.
+    pending: Vec<(usize, Responder<RequestPermissionResponse>)>,
+    /// A prompt sent before the session was ready.
+    queued: Option<(String, Option<Selection>)>,
+    /// `session/load` is replaying history the thread already has.
+    loading: bool,
+}
+
+impl Session {
+    pub fn new(thread: Thread) -> Session {
+        Session {
+            thread,
+            state: State::Idle,
+            info: Info::default(),
+            modes: None,
+            conn: None,
+            pending: Vec::new(),
+            queued: None,
+            loading: false,
+        }
+    }
+
+    /// Uses `conn` for this thread. `loading` when it re-attaches with `session/load`, whose
+    /// replay the thread's file already holds.
+    pub fn attach(&mut self, conn: Connection, loading: bool) {
+        self.conn = Some(conn);
+        self.state = State::Starting;
+        self.loading = loading;
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.conn.is_some()
+    }
+
+    /// Sends a message, or queues it until the session is ready. `false` with no agent
+    /// attached or while a turn runs.
+    pub fn prompt(&mut self, text: &str, selection: Option<Selection>) -> bool {
+        if self.conn.is_none() || self.thread.is_turn_running() {
+            return false;
+        }
+        self.thread
+            .begin_turn(text, selection.as_ref().map(Selection::label));
+        if self.state == State::Ready {
+            self.send_prompt(text, selection.as_ref());
+        } else {
+            self.queued = Some((text.to_owned(), selection));
+        }
+        true
+    }
+
+    fn send_prompt(&self, text: &str, selection: Option<&Selection>) {
+        if let Some(c) = &self.conn {
+            let blocks = prompt_blocks(text, selection, self.info.embedded_context);
+            c.send(Cmd::Prompt(blocks));
+        }
+    }
+
+    /// Stops the running turn: `session/cancel`, and every pending permission request is
+    /// answered `cancelled`, as ACP requires.
+    pub fn cancel(&mut self) {
+        if self.queued.take().is_some() {
+            self.finish(Ok(StopReason::Cancelled));
+            return;
+        }
+        if let Some(c) = &self.conn {
+            c.send(Cmd::Cancel);
+        }
+        self.cancel_pending();
+    }
+
+    fn cancel_pending(&mut self) {
+        for (index, responder) in self.pending.drain(..) {
+            let _ = responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Cancelled,
+            ));
+            self.thread.answer(index, Answer::Cancelled);
+        }
+    }
+
+    /// Answers the permission request at item `index` with the option `option_id`.
+    pub fn answer(&mut self, index: usize, option_id: &str) {
+        if let Some(at) = self.pending.iter().position(|(i, _)| *i == index) {
+            let (_, responder) = self.pending.remove(at);
+            let _ = responder.respond(RequestPermissionResponse::new(
+                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                    option_id.to_owned(),
+                )),
+            ));
+            self.thread
+                .answer(index, Answer::Selected(option_id.to_owned()));
+        }
+    }
+
+    pub fn set_mode(&self, id: &str) {
+        if let Some(c) = &self.conn {
+            c.send(Cmd::SetMode(id.to_owned()));
+        }
+    }
+
+    /// Ends the connection; the agent is stopped in the background.
+    pub fn stop(&mut self) {
+        self.conn = None;
+        self.pending.clear();
+        self.queued = None;
+        self.finish(Ok(StopReason::Cancelled));
+        self.state = State::Stopped;
+    }
+
+    /// Kills the agent now (`Stop agent`, design §4.26).
+    pub fn kill(&mut self) {
+        if let Some(c) = &self.conn {
+            c.kill();
+        }
+        self.stop();
+    }
+
+    /// Ends the running turn, once.
+    fn finish(&mut self, result: Result<StopReason, String>) {
+        if self.thread.is_turn_running() {
+            self.thread.end_turn(result);
+        }
+    }
+
+    /// Takes in everything the agent sent since the last call. File requests and log lines
+    /// come back for the UI to handle.
+    pub fn poll(&mut self) -> Vec<Note> {
+        let mut notes = Vec::new();
+        let Some(conn) = &self.conn else {
+            return notes;
+        };
+        let events: Vec<Event> = conn.events.try_iter().collect();
+        let mut exited = false;
+        for e in events {
+            exited |= self.handle(e, &mut notes);
+        }
+        // After the events, so the last lines before an exit are not lost with the connection.
+        if let Some(stderr) = self.conn.as_ref().and_then(|c| c.stderr.as_ref()) {
+            notes.extend(stderr.try_iter().map(Note::Stderr));
+        }
+        if exited {
+            self.conn = None;
+        }
+        if let Err(e) = self.thread.flush() {
+            notes.push(Note::Log(e));
+        }
+        notes
+    }
+
+    /// Applies one event; `true` when the agent process is gone.
+    fn handle(&mut self, e: Event, notes: &mut Vec<Note>) -> bool {
+        match e {
+            Event::Ready {
+                info,
+                session_id,
+                modes,
+            } => {
+                let mode = modes.as_ref().map(|m| m.current_mode_id.0.to_string());
+                self.thread.set_session(&session_id, mode);
+                self.info = info;
+                self.modes = modes;
+                self.state = State::Ready;
+                self.loading = false;
+                if let Some((text, sel)) = self.queued.take() {
+                    self.send_prompt(&text, sel.as_ref());
+                }
+            }
+            Event::NotLoggedIn(info) => {
+                self.info = info;
+                self.state = State::NotLoggedIn;
+                self.queued = None;
+                self.finish(Err("Not logged in".into()));
+            }
+            Event::Update(u) => {
+                if let SessionUpdate::CurrentModeUpdate(m) = &u
+                    && let Some(modes) = &mut self.modes
+                {
+                    modes.current_mode_id = m.current_mode_id.clone();
+                }
+                if !self.loading {
+                    self.thread.apply(u);
+                }
+            }
+            Event::Permission {
+                tool_call,
+                options,
+                responder,
+            } => {
+                let index = self.thread.ask(tool_call, options);
+                self.pending.push((index, responder));
+            }
+            Event::Read {
+                path,
+                line,
+                limit,
+                responder,
+            } => match confine(&self.thread.meta.folder, &path) {
+                Ok(path) => notes.push(Note::Read(ReadRequest {
+                    path,
+                    line,
+                    limit,
+                    responder,
+                })),
+                Err(msg) => {
+                    let _ = responder
+                        .respond_with_error(acp::Error::new(ErrorCode::INVALID_PARAMS, &msg));
+                    notes.push(Note::Refused(msg));
+                }
+            },
+            Event::Write {
+                path,
+                content,
+                responder,
+            } => match confine(&self.thread.meta.folder, &path) {
+                Ok(path) => notes.push(Note::Write(WriteRequest {
+                    path,
+                    content,
+                    responder,
+                })),
+                Err(msg) => {
+                    let _ = responder
+                        .respond_with_error(acp::Error::new(ErrorCode::INVALID_PARAMS, &msg));
+                    notes.push(Note::Refused(msg));
+                }
+            },
+            Event::TurnEnded(r) => {
+                // Anything still pending can no longer be answered usefully.
+                self.cancel_pending();
+                match r {
+                    Ok(stop) => self.finish(Ok(stop)),
+                    Err(e) if e.code == ErrorCode::AUTH_REQUIRED => {
+                        self.state = State::NotLoggedIn;
+                        self.finish(Err("Not logged in".into()));
+                    }
+                    Err(e) => self.finish(Err(e.message)),
+                }
+            }
+            Event::ModeSet(Ok(id)) => {
+                if let Some(m) = &mut self.modes {
+                    m.current_mode_id = id.clone().into();
+                }
+                self.thread.set_mode(&id);
+            }
+            Event::ModeSet(Err(e)) => {
+                self.thread
+                    .error(format!("Couldn't change the mode: {}", e.message));
+            }
+            Event::Closed(reason) => {
+                self.pending.clear();
+                self.queued = None;
+                let why = reason
+                    .clone()
+                    .unwrap_or_else(|| "The agent closed the connection.".into());
+                self.finish(Err(why));
+                if let (Some(r), State::Starting) = (reason, &self.state) {
+                    self.state = State::Failed(r);
+                }
+            }
+            Event::Exited(status) => {
+                let status = status.map_or_else(|| "no exit status".into(), |s| s.to_string());
+                self.state = match &self.state {
+                    State::Starting => {
+                        State::Failed(format!("it exited during startup ({status})"))
+                    }
+                    State::Ready => State::Exited(status),
+                    other => other.clone(),
+                };
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::thread::Item;
+    use agent_client_protocol::v1::schema::{
+        AgentCapabilities, AuthMethodTerminal, ContentChunk, InitializeResponse,
+        LoadSessionResponse, NewSessionResponse, PermissionOptionKind, PromptCapabilities,
+        PromptResponse, SessionMode, SetSessionModeResponse, ToolCall, ToolCallStatus,
+        ToolCallUpdateFields,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    #[derive(Clone, Copy, Default)]
+    struct Fake {
+        auth_at_new: bool,
+        load_session: bool,
+    }
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    /// A fake ACP agent on the crate's agent side, over OS pipes (ADR 0010, Verification).
+    /// What each prompt does depends on its first word.
+    fn fake_agent(cfg: Fake, read: io::PipeReader, write: io::PipeWriter) -> Log {
+        let log: Log = Arc::default();
+        let cwd: Arc<Mutex<PathBuf>> = Arc::default();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (l1, l2, l3, l4) = (log.clone(), log.clone(), log.clone(), log.clone());
+        let (cwd1, cwd2, cwd3) = (cwd.clone(), cwd.clone(), cwd);
+        let (c1, c2) = (cancelled.clone(), cancelled);
+        let modes = || {
+            SessionModeState::new(
+                "code",
+                vec![
+                    SessionMode::new("ask", "Ask"),
+                    SessionMode::new("code", "Code"),
+                ],
+            )
+        };
+        std::thread::spawn(move || {
+            let transport = lines_transport(read, write, None).unwrap();
+            let r = futures::executor::block_on(
+                Agent
+                    .v1()
+                    .name("fake")
+                    .on_receive_request(
+                        async move |r: InitializeRequest,
+                                    responder: Responder<acp::v1::schema::InitializeResponse>,
+                                    _cx| {
+                            let caps = AgentCapabilities::new()
+                                .load_session(cfg.load_session)
+                                .prompt_capabilities(
+                                    PromptCapabilities::new().embedded_context(true),
+                                );
+                            let login = AuthMethodTerminal::new("login", "Log in")
+                                .args(vec!["--login".to_owned()]);
+                            responder.respond(
+                                InitializeResponse::new(r.protocol_version)
+                                    .agent_capabilities(caps)
+                                    .auth_methods(vec![AuthMethod::Terminal(login)])
+                                    .agent_info(Implementation::new("fake", "1.0")),
+                            )
+                        },
+                        acp::on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |r: NewSessionRequest,
+                                    responder: Responder<NewSessionResponse>,
+                                    _cx| {
+                            if cfg.auth_at_new {
+                                return responder.respond_with_error(acp::Error::auth_required());
+                            }
+                            *cwd1.lock().unwrap() = r.cwd;
+                            responder.respond(NewSessionResponse::new("s1").modes(modes()))
+                        },
+                        acp::on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |r: LoadSessionRequest,
+                                    responder: Responder<LoadSessionResponse>,
+                                    cx: acp::v1::ConnectionTo<Client>| {
+                            l1.lock().unwrap().push(format!("load {}", r.session_id.0));
+                            *cwd2.lock().unwrap() = r.cwd;
+                            for u in [
+                                SessionUpdate::UserMessageChunk(ContentChunk::new(text("earlier"))),
+                                SessionUpdate::AgentMessageChunk(ContentChunk::new(text("reply"))),
+                            ] {
+                                cx.send_notification(SessionNotification::new(
+                                    r.session_id.clone(),
+                                    u,
+                                ))?;
+                            }
+                            responder.respond(LoadSessionResponse::new().modes(modes()))
+                        },
+                        acp::on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |r: SetSessionModeRequest,
+                                    responder: Responder<
+                            acp::v1::schema::SetSessionModeResponse,
+                        >,
+                                    _cx| {
+                            l2.lock().unwrap().push(format!("mode {}", r.mode_id.0));
+                            responder.respond(SetSessionModeResponse::new())
+                        },
+                        acp::on_receive_request!(),
+                    )
+                    .on_receive_notification(
+                        async move |_n: CancelNotification, _cx| {
+                            c1.store(true, Ordering::SeqCst);
+                            l3.lock().unwrap().push("cancel".into());
+                            Ok(())
+                        },
+                        acp::on_receive_notification!(),
+                    )
+                    .on_receive_request(
+                        async move |r: PromptRequest,
+                                    responder: Responder<PromptResponse>,
+                                    cx: acp::v1::ConnectionTo<Client>| {
+                            c2.store(false, Ordering::SeqCst);
+                            let (cx2, cwd, cancelled, log) = (
+                                cx.clone(),
+                                cwd3.lock().unwrap().clone(),
+                                c2.clone(),
+                                l4.clone(),
+                            );
+                            // Never block the dispatch loop: the turn runs as its own task.
+                            cx.spawn(async move {
+                                match prompt_work(cx2, r, cwd, cancelled, log).await {
+                                    Ok(stop) => responder.respond(PromptResponse::new(stop)),
+                                    Err(e) => responder.respond_with_error(e),
+                                }
+                            })
+                        },
+                        acp::on_receive_request!(),
+                    )
+                    .connect_to(transport),
+            );
+            if let Err(e) = r {
+                eprintln!("fake agent: {e:?}");
+            }
+        });
+        log
+    }
+
+    fn text(t: &str) -> ContentBlock {
+        ContentBlock::Text(TextContent::new(t))
+    }
+
+    async fn prompt_work(
+        cx: acp::v1::ConnectionTo<Client>,
+        r: PromptRequest,
+        cwd: PathBuf,
+        cancelled: Arc<AtomicBool>,
+        log: Log,
+    ) -> acp::Result<StopReason> {
+        let sid = r.session_id.clone();
+        let say = |t: String| {
+            cx.send_notification(SessionNotification::new(
+                sid.clone(),
+                SessionUpdate::AgentMessageChunk(ContentChunk::new(text(&t))),
+            ))
+        };
+        let ask = || {
+            cx.send_request(RequestPermissionRequest::new(
+                sid.clone(),
+                ToolCallUpdate::new("t1", ToolCallUpdateFields::new().title("Write".to_owned())),
+                vec![
+                    PermissionOption::new("allow", "Allow", PermissionOptionKind::AllowOnce),
+                    PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+                ],
+            ))
+            .block_task()
+        };
+        let first = match r.prompt.first() {
+            Some(ContentBlock::Text(t)) => t.text.clone(),
+            _ => String::new(),
+        };
+        log.lock().unwrap().push(format!("prompt {first}"));
+        match first.split_whitespace().next().unwrap_or("") {
+            "stream" => {
+                cx.send_notification(SessionNotification::new(
+                    sid.clone(),
+                    SessionUpdate::AgentThoughtChunk(ContentChunk::new(text("hm"))),
+                ))?;
+                say("Hel".into())?;
+                say("lo".into())?;
+                cx.send_notification(SessionNotification::new(
+                    sid.clone(),
+                    SessionUpdate::ToolCall(ToolCall::new("t9", "Read file")),
+                ))?;
+                cx.send_notification(SessionNotification::new(
+                    sid.clone(),
+                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        "t9",
+                        ToolCallUpdateFields::new().status(ToolCallStatus::Completed),
+                    )),
+                ))?;
+                Ok(StopReason::EndTurn)
+            }
+            "write" => match ask().await?.outcome {
+                RequestPermissionOutcome::Selected(s) if &*s.option_id.0 == "allow" => {
+                    let path = cwd.join("sub").join("out.txt");
+                    cx.send_request(WriteTextFileRequest::new(
+                        sid.clone(),
+                        path.clone(),
+                        "a\r\nb é\n",
+                    ))
+                    .block_task()
+                    .await?;
+                    let back = cx
+                        .send_request(ReadTextFileRequest::new(sid.clone(), path).line(2).limit(1))
+                        .block_task()
+                        .await?;
+                    say(format!("read back {:?}", back.content))?;
+                    Ok(StopReason::EndTurn)
+                }
+                RequestPermissionOutcome::Selected(_) => {
+                    say("rejected".into())?;
+                    Ok(StopReason::EndTurn)
+                }
+                _ => Ok(StopReason::Cancelled),
+            },
+            "unsaved" => {
+                let back = cx
+                    .send_request(ReadTextFileRequest::new(sid.clone(), cwd.join("open.luau")))
+                    .block_task()
+                    .await?;
+                say(format!("saw {:?}", back.content))?;
+                Ok(StopReason::EndTurn)
+            }
+            "escape" => {
+                let outside = cwd.join("..").join("atomacode-outside.txt");
+                let r = cx
+                    .send_request(WriteTextFileRequest::new(sid.clone(), outside, "x"))
+                    .block_task()
+                    .await;
+                say(if r.is_err() { "refused" } else { "wrote" }.into())?;
+                Ok(StopReason::EndTurn)
+            }
+            "wait" => {
+                let outcome = ask().await?.outcome;
+                if matches!(outcome, RequestPermissionOutcome::Cancelled)
+                    || cancelled.load(Ordering::SeqCst)
+                {
+                    Ok(StopReason::Cancelled)
+                } else {
+                    Ok(StopReason::EndTurn)
+                }
+            }
+            "auth" => Err(acp::Error::auth_required()),
+            "blocks" => {
+                let resource = matches!(r.prompt.get(1), Some(ContentBlock::Resource(_)));
+                say(format!("blocks={} resource={resource}", r.prompt.len()))?;
+                Ok(StopReason::EndTurn)
+            }
+            other => Err(acp::Error::new(
+                ErrorCode::INVALID_PARAMS,
+                format!("unknown {other}"),
+            )),
+        }
+    }
+
+    fn temp_folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir()
+            .join(format!("atomacode-acp-{name}-{}", std::process::id()))
+            .join("project");
+        let _ = std::fs::remove_dir_all(d.parent().unwrap());
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A session connected to the fake agent.
+    fn connect(cfg: Fake, folder: &Path, start: Start, loading: bool) -> (Session, Log) {
+        let (agent_r, client_w) = io::pipe().unwrap();
+        let (client_r, agent_w) = io::pipe().unwrap();
+        let log = fake_agent(cfg, agent_r, agent_w);
+        let transport = lines_transport(client_r, client_w, None).unwrap();
+        let conn = Connection::start(transport, start, None, None, None).unwrap();
+        let mut s = Session::new(Thread::new("fake", folder, None));
+        s.attach(conn, loading);
+        (s, log)
+    }
+
+    fn start(folder: &Path) -> Start {
+        Start {
+            folder: folder.to_path_buf(),
+            load: None,
+            ask_mode: None,
+        }
+    }
+
+    /// Polls until `done`, handing notes to `on_note`; fails after 10 s.
+    fn pump(s: &mut Session, done: impl Fn(&Session) -> bool, mut on_note: impl FnMut(Note)) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !done(s) {
+            assert!(Instant::now() < until, "timed out in state {:?}", s.state);
+            for n in s.poll() {
+                on_note(n);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn turn_done(s: &Session) -> bool {
+        !s.thread.is_turn_running()
+    }
+
+    fn last_agent_text(s: &Session) -> String {
+        s.thread
+            .items
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                Item::Agent { text } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn streams_a_turn() {
+        let folder = temp_folder("stream");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        assert!(s.prompt("stream please", None));
+        pump(&mut s, turn_done, |_| {});
+        assert_eq!(s.state, State::Ready);
+        assert_eq!(s.info.name.as_deref(), Some("fake"));
+        assert_eq!(s.thread.meta.session_id.as_deref(), Some("s1"));
+        let items = &s.thread.items;
+        assert!(matches!(&items[0], Item::User { text, .. } if text == "stream please"));
+        assert_eq!(items[1], Item::Thought { text: "hm".into() });
+        assert_eq!(
+            items[2],
+            Item::Agent {
+                text: "Hello".into()
+            }
+        );
+        assert!(
+            matches!(&items[3], Item::Tool { call } if call.status == ToolCallStatus::Completed)
+        );
+        assert_eq!(
+            items[4],
+            Item::TurnEnd {
+                stop: Some(StopReason::EndTurn)
+            }
+        );
+    }
+
+    #[test]
+    fn allowed_write_is_exact_bytes_and_reads_back() {
+        let folder = temp_folder("write");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        s.prompt("write it", None);
+        pump(
+            &mut s,
+            |s| {
+                s.thread
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, Item::Permission { .. }))
+            },
+            |_| {},
+        );
+        let index = s
+            .thread
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Permission { .. }))
+            .unwrap();
+        s.answer(index, "allow");
+        pump(&mut s, turn_done, |n| match n {
+            Note::Write(w) => w.write_to_disk(),
+            Note::Read(r) => r.respond_from_disk(),
+            _ => {}
+        });
+        let bytes = std::fs::read(folder.join("sub").join("out.txt")).unwrap();
+        assert_eq!(bytes, "a\r\nb é\n".as_bytes());
+        assert_eq!(last_agent_text(&s), "read back \"b é\\n\"");
+        assert!(matches!(
+            &s.thread.items[index],
+            Item::Permission { answer: Some(Answer::Selected(id)), .. } if id == "allow"
+        ));
+    }
+
+    #[test]
+    fn rejected_write_writes_nothing() {
+        let folder = temp_folder("reject");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        s.prompt("write it", None);
+        pump(&mut s, |s| !s.pending.is_empty(), |_| {});
+        let index = s.pending[0].0;
+        s.answer(index, "reject");
+        pump(&mut s, turn_done, |n| {
+            assert!(!matches!(n, Note::Write(_)), "no write after a reject");
+        });
+        assert_eq!(last_agent_text(&s), "rejected");
+        assert!(!folder.join("sub").exists());
+    }
+
+    #[test]
+    fn reads_get_the_unsaved_buffer() {
+        let folder = temp_folder("unsaved");
+        std::fs::write(folder.join("open.luau"), "on disk").unwrap();
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        s.prompt("unsaved", None);
+        pump(&mut s, turn_done, |n| {
+            if let Note::Read(r) = n {
+                // The editor's buffer, with edits not saved yet.
+                r.respond("local x = 1 -- unsaved");
+            }
+        });
+        assert_eq!(last_agent_text(&s), "saw \"local x = 1 -- unsaved\"");
+    }
+
+    #[test]
+    fn writes_outside_the_folder_are_refused() {
+        let folder = temp_folder("escape");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        s.prompt("escape", None);
+        let mut refused = Vec::new();
+        pump(&mut s, turn_done, |n| match n {
+            Note::Refused(msg) => refused.push(msg),
+            Note::Write(w) => w.write_to_disk(),
+            _ => {}
+        });
+        assert_eq!(refused.len(), 1);
+        assert!(refused[0].starts_with("Refused "), "{}", refused[0]);
+        assert_eq!(last_agent_text(&s), "refused");
+        assert!(
+            !folder
+                .parent()
+                .unwrap()
+                .join("atomacode-outside.txt")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn cancel_answers_pending_permissions() {
+        let folder = temp_folder("cancel");
+        let (mut s, log) = connect(Fake::default(), &folder, start(&folder), false);
+        s.prompt("wait", None);
+        pump(&mut s, |s| !s.pending.is_empty(), |_| {});
+        let index = s.pending[0].0;
+        s.cancel();
+        pump(&mut s, turn_done, |_| {});
+        assert!(matches!(
+            &s.thread.items[index],
+            Item::Permission {
+                answer: Some(Answer::Cancelled),
+                ..
+            }
+        ));
+        assert_eq!(
+            s.thread.items.last(),
+            Some(&Item::TurnEnd {
+                stop: Some(StopReason::Cancelled)
+            })
+        );
+        assert!(log.lock().unwrap().iter().any(|l| l == "cancel"));
+    }
+
+    #[test]
+    fn not_logged_in_at_session_new() {
+        let folder = temp_folder("auth-new");
+        let cfg = Fake {
+            auth_at_new: true,
+            ..Fake::default()
+        };
+        let (mut s, _) = connect(cfg, &folder, start(&folder), false);
+        s.prompt("hi", None);
+        pump(&mut s, |s| s.state == State::NotLoggedIn, |_| {});
+        assert_eq!(s.info.login, [vec!["--login".to_owned()]]);
+        assert!(turn_done(&s));
+        assert!(matches!(&s.thread.items[1], Item::Error { text } if text == "Not logged in"));
+    }
+
+    #[test]
+    fn not_logged_in_at_prompt() {
+        let folder = temp_folder("auth-prompt");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        s.prompt("auth", None);
+        pump(&mut s, turn_done, |_| {});
+        assert_eq!(s.state, State::NotLoggedIn);
+        assert_eq!(s.info.login, [vec!["--login".to_owned()]]);
+    }
+
+    #[test]
+    fn switches_to_the_ask_mode() {
+        let folder = temp_folder("mode");
+        let st = Start {
+            ask_mode: Some("ask".into()),
+            ..start(&folder)
+        };
+        let (mut s, log) = connect(Fake::default(), &folder, st, false);
+        pump(&mut s, |s| s.state == State::Ready, |_| {});
+        assert_eq!(
+            s.modes.as_ref().map(|m| m.current_mode_id.0.to_string()),
+            Some("ask".into())
+        );
+        assert_eq!(s.thread.meta.mode.as_deref(), Some("ask"));
+        assert!(log.lock().unwrap().iter().any(|l| l == "mode ask"));
+        // And back, from the mode chip.
+        s.set_mode("code");
+        pump(
+            &mut s,
+            |s| s.thread.meta.mode.as_deref() == Some("code"),
+            |_| {},
+        );
+    }
+
+    #[test]
+    fn load_reattaches_without_duplicating_history() {
+        let folder = temp_folder("load");
+        let cfg = Fake {
+            load_session: true,
+            ..Fake::default()
+        };
+        let st = Start {
+            load: Some("old-1".into()),
+            ..start(&folder)
+        };
+        let (mut s, log) = connect(cfg, &folder, st, true);
+        pump(&mut s, |s| s.state == State::Ready, |_| {});
+        assert_eq!(s.thread.meta.session_id.as_deref(), Some("old-1"));
+        assert!(
+            s.thread.items.is_empty(),
+            "the replay is already in the file"
+        );
+        assert!(log.lock().unwrap().iter().any(|l| l == "load old-1"));
+    }
+
+    #[test]
+    fn a_selection_goes_as_an_embedded_resource() {
+        let folder = temp_folder("blocks");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        let sel = Selection {
+            path: folder.join("Main.luau"),
+            first: 3,
+            last: 4,
+            text: "local a\nlocal b".into(),
+        };
+        s.prompt("blocks", Some(sel));
+        pump(&mut s, turn_done, |_| {});
+        assert_eq!(last_agent_text(&s), "blocks=2 resource=true");
+        assert!(matches!(
+            &s.thread.items[0],
+            Item::User { selection: Some(l), .. } if l == "Main.luau 3–4"
+        ));
+    }
+
+    #[test]
+    fn a_process_that_is_not_an_agent_fails_cleanly() {
+        let folder = temp_folder("notagent");
+        // The test binary itself with a bad flag: it writes an error to stderr and exits.
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("--atomacode-bogus-flag");
+        let conn = Connection::spawn(cmd, start(&folder), None, None).unwrap();
+        let mut s = Session::new(Thread::new("x", &folder, None));
+        s.attach(conn, false);
+        s.prompt("hi", None);
+        let mut stderr = Vec::new();
+        pump(
+            &mut s,
+            |s| !s.is_live(),
+            |n| {
+                if let Note::Stderr(l) = n {
+                    stderr.push(l);
+                }
+            },
+        );
+        assert!(matches!(s.state, State::Failed(_)), "{:?}", s.state);
+        assert!(turn_done(&s));
+        assert!(
+            stderr.iter().any(|l| l.contains("atomacode-bogus-flag")),
+            "{stderr:?}"
+        );
+    }
+
+    #[test]
+    fn kill_stops_a_hung_agent_now() {
+        let folder = temp_folder("kill");
+        // A program that never answers and would run for a minute.
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = Command::new("ping");
+            c.args(["-n", "60", "127.0.0.1"]);
+            c
+        };
+        #[cfg(unix)]
+        let cmd = {
+            let mut c = Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        let conn = Connection::spawn(cmd, start(&folder), None, None).unwrap();
+        let begun = Instant::now();
+        conn.kill();
+        let exited = loop {
+            match conn.events.recv_timeout(Duration::from_secs(10)) {
+                Ok(Event::Exited(status)) => break status,
+                Ok(_) => {}
+                Err(e) => panic!("no exit: {e}"),
+            }
+        };
+        assert!(exited.is_some_and(|s| !s.success()));
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        // The session side: `Stop agent` leaves it stopped and not live.
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        pump(&mut s, |s| s.state == State::Ready, |_| {});
+        s.prompt("wait", None);
+        s.kill();
+        assert_eq!(s.state, State::Stopped);
+        assert!(!s.is_live() && turn_done(&s));
+    }
+
+    #[test]
+    fn a_thread_file_problem_is_reported() {
+        let folder = temp_folder("log");
+        // A file where the threads folder should be, so it can't be created.
+        let blocker = folder.join("blocker");
+        std::fs::write(&blocker, "").unwrap();
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        s.thread = Thread::new("fake", &folder, Some(&blocker.join("threads")));
+        s.prompt("stream", None);
+        let mut logs = Vec::new();
+        pump(&mut s, turn_done, |n| {
+            if let Note::Log(l) = n {
+                logs.push(l);
+            }
+        });
+        assert!(!logs.is_empty());
+    }
+
+    #[test]
+    fn confine_checks_the_real_path() {
+        let folder = temp_folder("confine");
+        std::fs::create_dir_all(folder.join("a")).unwrap();
+        assert!(confine(&folder, &folder.join("a").join("new.txt")).is_ok());
+        assert!(confine(&folder, &folder.join("new").join("deeper.txt")).is_ok());
+        assert!(confine(&folder, &folder.join("a").join("..").join("x")).is_ok());
+        assert!(confine(&folder, &folder.join("..").join("x")).is_err());
+        assert!(
+            confine(
+                &folder,
+                &folder.join("nope").join("..").join("..").join("x")
+            )
+            .is_err()
+        );
+        assert!(confine(&folder, Path::new("relative.txt")).is_err());
+        // A link inside the folder to a place outside it. Creating one needs a privilege on
+        // Windows, so this part runs only where it is allowed.
+        let outside = folder.parent().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&outside, folder.join("link")).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&outside, folder.join("link")).is_ok();
+        if linked {
+            assert!(confine(&folder, &folder.join("link").join("x.txt")).is_err());
+        }
+    }
+
+    #[test]
+    fn slices_lines_like_the_spec() {
+        let t = "1\n2\r\n3\n4";
+        assert_eq!(slice_lines(t, None, None), t);
+        assert_eq!(slice_lines(t, Some(2), Some(2)), "2\r\n3\n");
+        assert_eq!(slice_lines(t, Some(4), None), "4");
+        assert_eq!(slice_lines(t, Some(9), None), "");
+        assert_eq!(slice_lines(t, None, Some(1)), "1\n");
+    }
+
+    #[test]
+    fn file_uris() {
+        assert_eq!(
+            file_uri(Path::new("C:\\a b\\c#1.luau")),
+            "file:///C:/a%20b/c%231.luau"
+        );
+        assert_eq!(file_uri(Path::new("/home/x.luau")), "file:///home/x.luau");
+    }
+}

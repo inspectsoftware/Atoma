@@ -30,20 +30,33 @@ pub fn warm_up() {
     std::thread::spawn(|| LazyLock::force(&LOGIN_ENV));
 }
 
+/// The error [`command`] returns when an npm shim needs `node` and none is found.
+pub const NODE_MISSING: &str = "node was not found on PATH (an npm shim needs it)";
+
+/// The `PATH` programs are looked up on: the login shell's, else AtomaCode's own.
+fn path_var() -> Option<OsString> {
+    LOGIN_ENV
+        .as_deref()
+        .and_then(|e| e.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()))
+        .or_else(|| std::env::var_os("PATH"))
+}
+
+/// Where `program` would be found by [`command`], if anywhere.
+pub fn find(program: &str) -> Option<PathBuf> {
+    find_program(
+        program,
+        path_var().as_deref(),
+        std::env::var_os("PATHEXT").as_deref(),
+    )
+}
+
 /// A `Command` for `program` (a name looked up on `PATH`, or a path) that runs without a
 /// shell, with the login environment applied. Callers add arguments, the working folder and
 /// pipes, then call [`Proc::spawn`].
 pub fn command(program: &str) -> Result<Command, String> {
     let env = LOGIN_ENV.as_deref();
-    let path_var = env
-        .and_then(|e| e.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()))
-        .or_else(|| std::env::var_os("PATH"));
-    let found = find_program(
-        program,
-        path_var.as_deref(),
-        std::env::var_os("PATHEXT").as_deref(),
-    )
-    .ok_or_else(|| format!("{program} was not found on PATH"))?;
+    let path_var = path_var();
+    let found = find(program).ok_or_else(|| format!("{program} was not found on PATH"))?;
     let mut cmd = match extension(&found).as_deref() {
         Some("cmd" | "bat") => {
             let text = std::fs::read_to_string(&found)
@@ -59,8 +72,9 @@ pub fn command(program: &str) -> Result<Command, String> {
             )?;
             let node = match shim.node {
                 Some(n) if n.is_file() => n,
-                Some(_) | None => find_program("node", path_var.as_deref(), None)
-                    .ok_or("node was not found on PATH (an npm shim needs it)")?,
+                Some(_) | None => {
+                    find_program("node", path_var.as_deref(), None).ok_or(NODE_MISSING)?
+                }
             };
             let mut c = Command::new(node);
             c.args(shim.args).arg(shim.script);

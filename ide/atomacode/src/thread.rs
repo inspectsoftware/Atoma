@@ -1,0 +1,706 @@
+//! Agent threads (ADR 0010 decisions 5 and 6): a thread is one ACP session with one agent in
+//! one folder; its turns hold items built from ACP `session/update`s. Threads are kept as
+//! append-only JSONL files in the state folder: a header line, then one line per item state.
+#![cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired to the agent panel in M5b")
+)]
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use agent_client_protocol::v1::schema::{
+    ContentBlock, PermissionOption, Plan, SessionUpdate, StopReason, ToolCall, ToolCallStatus,
+    ToolCallUpdate,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::files::fnv1a;
+
+/// The JSONL format version, in the header line.
+const VERSION: u32 = 1;
+
+/// What is known about a thread besides its items.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Meta {
+    pub id: String,
+    /// The agent's id (`agent::AgentSpec::id`).
+    pub agent: String,
+    pub folder: PathBuf,
+    /// The first prompt's first line, cut to 60 characters.
+    pub title: String,
+    /// Seconds since the Unix epoch.
+    pub created: u64,
+    /// The ACP session id, for `session/load`.
+    pub session_id: Option<String>,
+    /// The session's current mode id.
+    pub mode: Option<String>,
+}
+
+/// The answer given to a permission request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Answer {
+    /// The option the user picked, by id.
+    Selected(String),
+    /// The turn was cancelled first, or the agent went away.
+    Cancelled,
+}
+
+/// One thing in a turn. Tool calls and plans are kept as ACP sends them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Item {
+    User {
+        text: String,
+        /// The attached editor selection, as `path:a-b` (design §4.26).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<String>,
+    },
+    Agent {
+        text: String,
+    },
+    Thought {
+        text: String,
+    },
+    Tool {
+        call: ToolCall,
+    },
+    Plan {
+        plan: Plan,
+    },
+    Permission {
+        tool_call: ToolCallUpdate,
+        options: Vec<PermissionOption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<Answer>,
+    },
+    Error {
+        text: String,
+    },
+    /// The turn ended. `stop` is the ACP stop reason, or `None` when the prompt failed (an
+    /// `Error` item comes before it).
+    TurnEnd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<StopReason>,
+    },
+}
+
+impl Item {
+    /// Whether this item can no longer change, so it can be written out.
+    fn settled(&self, is_last: bool) -> bool {
+        match self {
+            Item::User { .. } | Item::Agent { .. } | Item::Thought { .. } => !is_last,
+            Item::Tool { call } => matches!(
+                call.status,
+                ToolCallStatus::Completed | ToolCallStatus::Failed
+            ),
+            Item::Plan { .. } => false,
+            Item::Permission { answer, .. } => answer.is_some(),
+            Item::Error { .. } | Item::TurnEnd { .. } => true,
+        }
+    }
+}
+
+/// One JSONL line after the header.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Line {
+    /// Item `set` now has this state.
+    Set { set: usize, item: Box<Item> },
+    /// The thread's fields changed (the session id, the mode).
+    Meta { meta: Meta },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Header {
+    v: u32,
+    meta: Meta,
+}
+
+/// A thread and its items, plus the file it is kept in.
+#[derive(Debug)]
+pub struct Thread {
+    pub meta: Meta,
+    pub items: Vec<Item>,
+    /// Where the current turn starts, while one runs.
+    turn_start: Option<usize>,
+    /// Items changed since they were last written.
+    dirty: BTreeSet<usize>,
+    meta_dirty: bool,
+    /// The file on disk doesn't match `items` index for index (a skipped line, or an item
+    /// that was never settled before a crash), so the next flush rewrites it whole.
+    rewrite: bool,
+    file: Option<PathBuf>,
+}
+
+/// `threads/<folder hash>` in the state folder, with the hash `session.rs` uses.
+pub fn threads_dir(state: &Path, folder: &Path) -> PathBuf {
+    let session = crate::session::session_path(state, folder);
+    let key = session
+        .file_stem()
+        .map(|s| s.to_owned())
+        .unwrap_or_default();
+    state.join("threads").join(key)
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl Thread {
+    /// A new, empty thread. Its file is created on the first write; `dir` is `None` for a
+    /// thread that is never saved.
+    pub fn new(agent: &str, folder: &Path, dir: Option<&Path>) -> Thread {
+        let created = now_secs();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        // Time first, so names sort by age; the hash keeps two threads in one second apart.
+        let id = format!(
+            "{created:012}-{:08x}",
+            fnv1a(format!("{agent}{nanos}{}", std::process::id()).as_bytes()) as u32
+        );
+        Thread {
+            file: dir.map(|d| d.join(format!("{id}.jsonl"))),
+            meta: Meta {
+                id,
+                agent: agent.to_owned(),
+                folder: folder.to_path_buf(),
+                title: String::new(),
+                created,
+                session_id: None,
+                mode: None,
+            },
+            items: Vec::new(),
+            turn_start: None,
+            dirty: BTreeSet::new(),
+            meta_dirty: true,
+            rewrite: false,
+        }
+    }
+
+    /// Reads a thread back. Lines that don't parse are skipped: a torn last line is what a
+    /// crash during a write leaves. Items are written once settled, so a crash can also leave
+    /// a gap (a tool call that never finished); the items around it are kept. Returns the
+    /// thread and how many lines were skipped.
+    pub fn load(path: &Path) -> Result<(Thread, usize), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut lines = text.lines();
+        let header: Header = lines
+            .next()
+            .and_then(|l| serde_json::from_str(l).ok())
+            .ok_or("the first line is not a thread header")?;
+        if header.v != VERSION {
+            return Err(format!("unknown thread format version {}", header.v));
+        }
+        let mut meta = header.meta;
+        let mut by_index = std::collections::BTreeMap::new();
+        let mut skipped = 0;
+        for line in lines.filter(|l| !l.trim().is_empty()) {
+            match serde_json::from_str::<Line>(line) {
+                Ok(Line::Set { set, item }) => {
+                    by_index.insert(set, *item);
+                }
+                Ok(Line::Meta { meta: m }) => meta = m,
+                Err(_) => skipped += 1,
+            }
+        }
+        let gaps = by_index.keys().enumerate().any(|(i, &k)| i != k);
+        Ok((
+            Thread {
+                meta,
+                items: by_index.into_values().collect(),
+                turn_start: None,
+                dirty: BTreeSet::new(),
+                meta_dirty: false,
+                rewrite: gaps || skipped > 0,
+                file: Some(path.to_path_buf()),
+            },
+            skipped,
+        ))
+    }
+
+    /// The saved threads in `dir`, newest first, as (path, meta). Unreadable files are left
+    /// out.
+    pub fn list(dir: &Path) -> Vec<(PathBuf, Meta)> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(PathBuf, Meta)> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+            .filter_map(|p| Thread::load(&p).ok().map(|(t, _)| (p, t.meta)))
+            .collect();
+        out.sort_by(|a, b| b.1.id.cmp(&a.1.id));
+        out
+    }
+
+    pub fn is_turn_running(&self) -> bool {
+        self.turn_start.is_some()
+    }
+
+    fn push(&mut self, item: Item) -> usize {
+        self.items.push(item);
+        let i = self.items.len() - 1;
+        self.dirty.insert(i);
+        i
+    }
+
+    /// Starts a turn with the user's message.
+    pub fn begin_turn(&mut self, text: &str, selection: Option<String>) {
+        if self.meta.title.is_empty() {
+            let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+            self.meta.title = first.trim().chars().take(60).collect();
+            self.meta_dirty = true;
+        }
+        let i = self.push(Item::User {
+            text: text.to_owned(),
+            selection,
+        });
+        self.turn_start = Some(i);
+    }
+
+    /// Ends the running turn. An error is recorded as an `Error` item first.
+    pub fn end_turn(&mut self, result: Result<StopReason, String>) {
+        let stop = match result {
+            Ok(s) => Some(s),
+            Err(e) => {
+                self.push(Item::Error { text: e });
+                None
+            }
+        };
+        self.push(Item::TurnEnd { stop });
+        self.turn_start = None;
+    }
+
+    pub fn set_session(&mut self, session_id: &str, mode: Option<String>) {
+        self.meta.session_id = Some(session_id.to_owned());
+        self.meta.mode = mode;
+        self.meta_dirty = true;
+    }
+
+    pub fn set_mode(&mut self, mode: &str) {
+        self.meta.mode = Some(mode.to_owned());
+        self.meta_dirty = true;
+    }
+
+    /// Adds a pending permission request and returns its item index.
+    pub fn ask(&mut self, tool_call: ToolCallUpdate, options: Vec<PermissionOption>) -> usize {
+        self.push(Item::Permission {
+            tool_call,
+            options,
+            answer: None,
+        })
+    }
+
+    pub fn answer(&mut self, index: usize, answer: Answer) {
+        if let Some(Item::Permission { answer: a, .. }) = self.items.get_mut(index) {
+            *a = Some(answer);
+            self.dirty.insert(index);
+        }
+    }
+
+    pub fn error(&mut self, text: String) {
+        self.push(Item::Error { text });
+    }
+
+    /// Applies one ACP `session/update`. Updates the M5 panel doesn't show are ignored
+    /// (ADR 0010 decision 5).
+    pub fn apply(&mut self, update: SessionUpdate) {
+        match update {
+            SessionUpdate::AgentMessageChunk(c) => self.append_text(c.content, TextKind::Agent),
+            SessionUpdate::AgentThoughtChunk(c) => self.append_text(c.content, TextKind::Thought),
+            // Only sent while `session/load` replays a past session.
+            SessionUpdate::UserMessageChunk(c) => self.append_text(c.content, TextKind::User),
+            SessionUpdate::ToolCall(call) => match self.tool_index(&call.tool_call_id.0) {
+                Some(i) => {
+                    self.items[i] = Item::Tool { call };
+                    self.dirty.insert(i);
+                }
+                None => {
+                    self.push(Item::Tool { call });
+                }
+            },
+            SessionUpdate::ToolCallUpdate(u) => self.update_tool(u),
+            SessionUpdate::Plan(plan) => {
+                let from = self.turn_start.unwrap_or(0);
+                let found = (from..self.items.len())
+                    .rev()
+                    .find(|&i| matches!(self.items[i], Item::Plan { .. }));
+                match found {
+                    Some(i) => {
+                        self.items[i] = Item::Plan { plan };
+                        self.dirty.insert(i);
+                    }
+                    None => {
+                        self.push(Item::Plan { plan });
+                    }
+                }
+            }
+            SessionUpdate::CurrentModeUpdate(m) => self.set_mode(&m.current_mode_id.0),
+            _ => {}
+        }
+    }
+
+    fn tool_index(&self, id: &str) -> Option<usize> {
+        self.items
+            .iter()
+            .rposition(|it| matches!(it, Item::Tool { call } if &*call.tool_call_id.0 == id))
+    }
+
+    fn update_tool(&mut self, u: ToolCallUpdate) {
+        match self.tool_index(&u.tool_call_id.0) {
+            Some(i) => {
+                if let Item::Tool { call } = &mut self.items[i] {
+                    call.update(u.fields);
+                }
+                self.dirty.insert(i);
+            }
+            None => {
+                // An update for a call never announced: start it from the update.
+                let title = u.fields.title.clone().unwrap_or_else(|| "Tool call".into());
+                let mut call = ToolCall::new(u.tool_call_id, title);
+                call.update(u.fields);
+                self.push(Item::Tool { call });
+            }
+        }
+    }
+
+    fn append_text(&mut self, block: ContentBlock, kind: TextKind) {
+        let text = match block {
+            ContentBlock::Text(t) => t.text,
+            ContentBlock::ResourceLink(l) => format!("[{}]({})", l.name, l.uri),
+            ContentBlock::Image(_) => "[image]".into(),
+            _ => return,
+        };
+        let last = self.items.len().checked_sub(1);
+        let same = match (last.map(|i| &mut self.items[i]), kind) {
+            (Some(Item::Agent { text: t }), TextKind::Agent)
+            | (Some(Item::Thought { text: t }), TextKind::Thought)
+            | (Some(Item::User { text: t, .. }), TextKind::User) => {
+                t.push_str(&text);
+                true
+            }
+            _ => false,
+        };
+        if same {
+            self.dirty.extend(last);
+        } else {
+            self.push(match kind {
+                TextKind::Agent => Item::Agent { text },
+                TextKind::Thought => Item::Thought { text },
+                TextKind::User => Item::User {
+                    text,
+                    selection: None,
+                },
+            });
+        }
+    }
+
+    /// Writes the settled items that changed, or every changed item when no turn runs. A
+    /// thread with no items is not written. Errors are returned for the AtomaCode channel.
+    // shortcut: appends on the UI thread; move to the session writer thread if a profile
+    // shows a frame spent here.
+    pub fn flush(&mut self) -> Result<(), String> {
+        let Some(path) = self.file.clone() else {
+            self.dirty.clear();
+            return Ok(());
+        };
+        if self.items.is_empty() {
+            return Ok(());
+        }
+        let line = |l: &Line| serde_json::to_string(l).map_err(|e| e.to_string());
+        if self.rewrite {
+            let header = Header {
+                v: VERSION,
+                meta: self.meta.clone(),
+            };
+            let mut out = serde_json::to_string(&header).map_err(|e| e.to_string())? + "\n";
+            for (i, item) in self.items.iter().enumerate() {
+                out += &line(&Line::Set {
+                    set: i,
+                    item: Box::new(item.clone()),
+                })?;
+                out.push('\n');
+            }
+            crate::files::write_atomic(&path, out.as_bytes())
+                .map_err(|e| format!("Couldn't save the thread {}: {e}", path.display()))?;
+            self.rewrite = false;
+            self.dirty.clear();
+            self.meta_dirty = false;
+            return Ok(());
+        }
+        let all = self.turn_start.is_none();
+        let last = self.items.len() - 1;
+        let ready: Vec<usize> = self
+            .dirty
+            .iter()
+            .copied()
+            .filter(|&i| all || self.items[i].settled(i == last))
+            .collect();
+        if ready.is_empty() && !self.meta_dirty {
+            return Ok(());
+        }
+        let mut out = String::new();
+        let new_file = !path.exists();
+        if new_file {
+            let header = Header {
+                v: VERSION,
+                meta: self.meta.clone(),
+            };
+            out.push_str(&serde_json::to_string(&header).map_err(|e| e.to_string())?);
+            out.push('\n');
+        } else if self.meta_dirty {
+            out += &line(&Line::Meta {
+                meta: self.meta.clone(),
+            })?;
+            out.push('\n');
+        }
+        for &i in &ready {
+            out += &line(&Line::Set {
+                set: i,
+                item: Box::new(self.items[i].clone()),
+            })?;
+            out.push('\n');
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("Couldn't save the thread {}: {e}", path.display()))?;
+        f.write_all(out.as_bytes())
+            .map_err(|e| format!("Couldn't save the thread {}: {e}", path.display()))?;
+        for i in ready {
+            self.dirty.remove(&i);
+        }
+        self.meta_dirty = false;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TextKind {
+    Agent,
+    Thought,
+    User,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::{
+        ContentChunk, Diff, PermissionOptionKind, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+        TextContent, ToolCallContent, ToolCallUpdateFields, ToolKind,
+    };
+
+    fn chunk(t: &str) -> ContentChunk {
+        ContentChunk::new(ContentBlock::Text(TextContent::new(t)))
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("atomacode-thread-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A turn with every kind of item.
+    fn sample(t: &mut Thread) {
+        t.begin_turn("Fix the bug\nin Main", Some("Main.luau:3-4".into()));
+        t.apply(SessionUpdate::AgentThoughtChunk(chunk("Look")));
+        t.apply(SessionUpdate::AgentThoughtChunk(chunk("ing")));
+        t.apply(SessionUpdate::AgentMessageChunk(chunk("I'll ")));
+        t.apply(SessionUpdate::AgentMessageChunk(chunk("edit it.")));
+        let mut call = ToolCall::new("t1", "Edit Main.luau");
+        call.kind = ToolKind::Edit;
+        t.apply(SessionUpdate::ToolCall(call));
+        let opts = vec![
+            PermissionOption::new("a", "Allow", PermissionOptionKind::AllowOnce),
+            PermissionOption::new("r", "Reject", PermissionOptionKind::RejectOnce),
+        ];
+        let p = t.ask(ToolCallUpdate::new("t1", ToolCallUpdateFields::new()), opts);
+        t.answer(p, Answer::Selected("a".into()));
+        let diff = Diff::new("/p/Main.luau", "new\n").old_text("old\n".to_string());
+        t.apply(SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+            "t1",
+            ToolCallUpdateFields::new()
+                .status(ToolCallStatus::Completed)
+                .content(vec![ToolCallContent::Diff(diff)]),
+        )));
+        let entry = |s| PlanEntry::new("step", PlanEntryPriority::High, s);
+        t.apply(SessionUpdate::Plan(Plan::new(vec![entry(
+            PlanEntryStatus::InProgress,
+        )])));
+        t.apply(SessionUpdate::Plan(Plan::new(vec![entry(
+            PlanEntryStatus::Completed,
+        )])));
+        t.apply(SessionUpdate::AgentMessageChunk(chunk("Done.")));
+        t.end_turn(Ok(StopReason::EndTurn));
+    }
+
+    #[test]
+    fn threads_live_next_to_the_folder_session() {
+        let state = Path::new("/state");
+        let folder = Path::new("/projects/castle");
+        let session = crate::session::session_path(state, folder);
+        let dir = threads_dir(state, folder);
+        assert_eq!(dir.parent(), Some(state.join("threads").as_path()));
+        assert_eq!(dir.file_name(), session.file_stem());
+    }
+
+    #[test]
+    fn updates_build_items() {
+        let mut t = Thread::new("claude", Path::new("/p"), None);
+        sample(&mut t);
+        assert_eq!(t.meta.title, "Fix the bug");
+        let kinds: Vec<_> = t
+            .items
+            .iter()
+            .map(|i| match i {
+                Item::User { .. } => "user",
+                Item::Agent { .. } => "agent",
+                Item::Thought { .. } => "thought",
+                Item::Tool { .. } => "tool",
+                Item::Plan { .. } => "plan",
+                Item::Permission { .. } => "permission",
+                Item::Error { .. } => "error",
+                Item::TurnEnd { .. } => "end",
+            })
+            .collect();
+        // Chunks merge; the second plan replaces the first.
+        assert_eq!(
+            kinds,
+            [
+                "user",
+                "thought",
+                "agent",
+                "tool",
+                "permission",
+                "plan",
+                "agent",
+                "end"
+            ]
+        );
+        assert_eq!(
+            t.items[1],
+            Item::Thought {
+                text: "Looking".into()
+            }
+        );
+        let Item::Tool { call } = &t.items[3] else {
+            panic!()
+        };
+        assert_eq!(call.status, ToolCallStatus::Completed);
+        assert_eq!(call.content.len(), 1);
+        let Item::Plan { plan } = &t.items[5] else {
+            panic!()
+        };
+        assert_eq!(plan.entries[0].status, PlanEntryStatus::Completed);
+        assert!(!t.is_turn_running());
+    }
+
+    #[test]
+    fn a_failed_prompt_ends_the_turn_with_an_error() {
+        let mut t = Thread::new("codex", Path::new("/p"), None);
+        t.begin_turn("hi", None);
+        t.end_turn(Err("Authentication required".into()));
+        assert_eq!(
+            t.items[1..],
+            [
+                Item::Error {
+                    text: "Authentication required".into()
+                },
+                Item::TurnEnd { stop: None }
+            ]
+        );
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let dir = temp_dir("roundtrip");
+        let mut t = Thread::new("claude", Path::new("/p"), Some(&dir));
+        t.set_session("sess-1", Some("default".into()));
+        t.begin_turn("Fix the bug", None);
+        // Mid-turn, only settled items are written.
+        t.apply(SessionUpdate::AgentMessageChunk(chunk("partial")));
+        t.flush().unwrap();
+        sample(&mut t);
+        t.flush().unwrap();
+        let path = dir.join(format!("{}.jsonl", t.meta.id));
+        let (back, skipped) = Thread::load(&path).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(back.meta, t.meta);
+        assert_eq!(back.items, t.items);
+        assert_eq!(Thread::list(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_torn_last_line_is_skipped() {
+        let dir = temp_dir("torn");
+        let mut t = Thread::new("gemini", Path::new("/p"), Some(&dir));
+        sample(&mut t);
+        t.flush().unwrap();
+        let path = dir.join(format!("{}.jsonl", t.meta.id));
+        // A crash in the middle of the next write.
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(br#"{"set":8,"item":{"kind":"agent","te"#)
+            .unwrap();
+        drop(f);
+        let (back, skipped) = Thread::load(&path).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(back.items, t.items);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crash_gap_is_closed_by_a_rewrite() {
+        let dir = temp_dir("gap");
+        let mut t = Thread::new("claude", Path::new("/p"), Some(&dir));
+        t.begin_turn("go", None);
+        t.apply(SessionUpdate::ToolCall(ToolCall::new("t1", "Run")));
+        t.apply(SessionUpdate::AgentMessageChunk(chunk("a")));
+        t.apply(SessionUpdate::AgentThoughtChunk(chunk("b")));
+        // Writes items 0 and 2; the running tool call (1) is not settled. Then a crash.
+        t.flush().unwrap();
+        let path = dir.join(format!("{}.jsonl", t.meta.id));
+        let (mut back, skipped) = Thread::load(&path).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(back.items, [t.items[0].clone(), t.items[2].clone()]);
+        // New items must not land on the old indexes.
+        back.error("after the crash".into());
+        back.flush().unwrap();
+        let (again, _) = Thread::load(&path).unwrap();
+        assert_eq!(again.items, back.items);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsettled_items_wait_for_the_turn_end() {
+        let dir = temp_dir("settle");
+        let mut t = Thread::new("claude", Path::new("/p"), Some(&dir));
+        t.begin_turn("go", None);
+        t.apply(SessionUpdate::ToolCall(ToolCall::new("t1", "Run")));
+        t.apply(SessionUpdate::AgentMessageChunk(chunk("streaming")));
+        t.flush().unwrap();
+        let path = dir.join(format!("{}.jsonl", t.meta.id));
+        let (mid, _) = Thread::load(&path).unwrap();
+        // The user message is settled; the running tool and the streaming text are not.
+        assert_eq!(mid.items.len(), 1);
+        t.end_turn(Ok(StopReason::Cancelled));
+        t.flush().unwrap();
+        let (end, _) = Thread::load(&path).unwrap();
+        assert_eq!(end.items, t.items);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

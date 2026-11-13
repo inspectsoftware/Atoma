@@ -6,6 +6,8 @@
 // console window. Their output still reaches a parent that redirects it (the smoke test does).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod acp;
+mod agent;
 mod app;
 #[cfg(test)]
 mod bench;
@@ -29,6 +31,7 @@ mod search;
 mod session;
 mod settings;
 mod theme;
+mod thread;
 
 use std::path::PathBuf;
 
