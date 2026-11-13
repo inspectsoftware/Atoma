@@ -193,6 +193,10 @@ Sizes are estimates: S is small, M medium, L large.
   - a manual check with the Japanese IME.
 
 ### M8: Terminal (M–L)
+- **Owner decisions (2026-11-13, ADR 0013):** `alacritty_terminal` 0.26.0 approved; pwsh first; new `unsafe` to put the shell in a Job Object; agents' commands through pipes.
+- **Build order:**
+  - **M8a:** the terminal core and the Terminal tab.
+  - **M8b:** `path:line` links, ACP `terminal/*`, and the `Log in` button.
 - **Feature:** terminal tabs in the bottom panel, running `pwsh` → `powershell` → `cmd` on Windows, or `$SHELL`.
 - **Renderer of our own:** grid to `LayoutJob`, selection, copy and paste, scrollback, resize, `path:line` links. It repaints only on output.
 - **ACP wiring:** advertise `terminal`; `terminal/*` shows live output inside tool cards; `auth.terminal` becomes a "Log in" button.

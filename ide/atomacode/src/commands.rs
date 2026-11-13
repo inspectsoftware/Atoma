@@ -61,6 +61,9 @@ pub enum Command {
     UnfoldAll,
     RecentTab,
     RecentTabBack,
+    ShowTerminal,
+    NewTerminal,
+    KillTerminal,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -328,6 +331,24 @@ pub const COMMANDS: &[Entry] = &[
         id: "code_actions",
         title: "Show code actions",
         keys: &[key(CMD, Key::Period)],
+    },
+    Entry {
+        command: Command::ShowTerminal,
+        id: "show_terminal",
+        title: "Show terminal",
+        keys: &[key(CMD, Key::Backtick)],
+    },
+    Entry {
+        command: Command::NewTerminal,
+        id: "new_terminal",
+        title: "New terminal",
+        keys: &[key(CMD_SHIFT, Key::Backtick)],
+    },
+    Entry {
+        command: Command::KillTerminal,
+        id: "kill_terminal",
+        title: "Kill terminal",
+        keys: &[],
     },
     Entry {
         command: Command::FoldAll,

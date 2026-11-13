@@ -1265,6 +1265,42 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 **Undo.** A run of single-char Backspaces joins one group, the same way typing does. History keeps the last 10,000 groups.
 
+### 4.30 Terminal (M8)
+
+**Status:** M8a built (ADR 0013). Links and agent terminals come in M8b.
+
+**The tab.** `TERMINAL` is the bottom panel's third tab, after `OUTPUT` and `PROBLEMS`.
+- **Header:** after the tab labels, one chip per terminal: `{n} {title}`, in 12px text.muted, or text.primary on bg.raised for the active one. A dead terminal adds ` · exited`.
+- `+` starts a terminal and `×` kills the active one.
+- **Title:** the shell's own title (OSC 0/2). A title that is the shell's `.exe` path shows as its name.
+- Showing the tab with no terminal starts one in the open folder.
+
+**The grid.** 13px mono on bg.code, 18px rows, 8px padding. The panel's size sets the columns and rows, and the shell is told on every change.
+- **Colours:** the 16 ANSI colours tuned to the theme, the 256-colour cube and greys, true colour, and the shell's own palette changes (OSC 4).
+- **Attributes:** inverse, dim, hidden, italic, underline and strikethrough.
+- **Cursor:** the shell's shape in mint while focused; a hollow mint block otherwise.
+- **Scrollback:** 10,000 lines, scrolled with the wheel. Typing jumps back to the bottom.
+- **Selection:** drag selects; a double-click selects a word, in text.code's selection colour.
+- **Repaints:** only when the shell writes something.
+
+**Keys** while the terminal is focused:
+- Everything goes to the shell (xterm sequences, with application-cursor mode honoured), Esc and Tab included.
+- Ctrl+C copies when there is a selection, and otherwise sends an interrupt. Ctrl+V pastes, in bracketed-paste markers when the shell asks for them.
+- AtomaCode's own shortcuts (§7) still win.
+
+**Commands:** `Show terminal` (Ctrl+\`), `New terminal` (Ctrl+Shift+\`), `Kill terminal`.
+
+**Shell:** `[terminal] shell` and `args` in settings, else pwsh, Windows PowerShell or cmd on Windows, and `$SHELL -l` or `/bin/sh` elsewhere (ADR 0013 decision 2).
+
+**States.**
+
+| State | Exact UI text | Treatment |
+|---|---|---|
+| Starting | `Starting a terminal…` | Centred, 13px text.secondary |
+| No shell found | `No shell was found: pwsh, powershell and cmd are all missing from PATH.` | Centred; also a status in error colour |
+| Start failed | `Couldn't start {shell}: {error}` | Same |
+| Shell ended | Chip `{n} {title} · exited`; `{title} exited with code {n}` at the body's top right | 12px text.muted. The grid stays readable. |
+
 ---
 
 ## 5. States
@@ -1372,6 +1408,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Ctrl+Alt+B | **M5.** Show the agent panel and focus its composer; pressed again, hide it (ADR 0008, §4.26) |
 | Agent composer, focused | **M5.** Enter sends, Shift+Enter adds a line, and Esc stops a running turn or returns to the editor (§4.26) |
 | Ctrl+Shift+M | **M6.** Show Problems (§4.27) |
+| Ctrl+\` / Ctrl+Shift+\` | **M8.** Show the terminal / start a new one (§4.30) |
 | Ctrl+Space | **M6.** Show completions (§4.28) |
 | F12 / Ctrl+Click, Shift+F12 | **M6.** Go to definition, find all references (§4.28) |
 | Ctrl+Shift+O / Ctrl+T | **M6.** Go to symbol in file / in folder (§4.28) |

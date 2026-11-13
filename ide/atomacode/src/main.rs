@@ -37,6 +37,7 @@ mod rustudio;
 mod search;
 mod session;
 mod settings;
+mod terminal;
 mod theme;
 mod thread;
 

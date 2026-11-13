@@ -457,6 +457,28 @@ Record each decision as an ADR in `docs/decisions/`.
       Gates: medians under 8 ms and the first jump's max under 16 ms are all met. The 100-caret and folded keystroke frames also carry the lexing that catches up after the 5-frame warm-up, up to 4 ms each.
     - **Visual check** of the release build from a screenshot with a temporary hook (reverted): `Fold all` on a Luau file, with chevrons and `⋯` markers on three headers and the line numbers skipping the hidden lines; the status bar reading `UTF-8 · LF · Tabs · Ln 1, Col 1`.
     - **M7's exit gate:** met except the manual check with the Japanese IME, which needs the owner.
+    - CI run 43504350033 passed on all 3 OSes.
+- **M8 started (2026-11-13): the terminal.**
+  - **ADR 0013 accepted:** `alacritty_terminal` 0.26.0 without serde; pwsh first; the shell's Job Object; agents' commands through pipes.
+  - **Design spec:** §4.30 and §7.
+  - **M8a done (2026-11-13): the terminal core and the Terminal tab.**
+    - **`terminal.rs`:**
+      - **Shell:** `Terminal::start` runs it in `alacritty_terminal`'s pseudo-terminal, with TERM and COLORTERM set for the shell only (not through `tty::setup_env`, which would set them in AtomaCode's own environment).
+      - **Events:** an `EventListener` wakes the UI on every event. `poll` answers the shell's queries (`PtyWrite`, size and colour requests) and takes titles and exits.
+      - **Drawing:** our renderer, with runs of cells per row, colours and attributes, the cursor, selection, the scrollback wheel and resize.
+      - **Input:** keys as xterm sequences, Ctrl+C copy-or-interrupt, and bracketed paste.
+      - **Tab:** `Terminals` holds the tab's chips, `+` and `×`; `[terminal]` comes from settings.
+    - **`proc.rs`:** `Adopted` puts a process another library started into a kill-on-close Job Object. It is the new `unsafe` the owner approved, one call, with its SAFETY comment.
+    - **`output.rs` and `app.rs`:** the `TERMINAL` tab; `Show terminal`, `New terminal`, `Kill terminal`.
+    - **Tests:** 194 pass (3 new); 16 ignored.
+      - VT bytes to grid (text, cursor moves, erase, colours, wide chars, scrollback).
+      - Key sequences, paste, and settings.
+      - **The default shell round trip:** it starts, types `echo atoma-$((6*7))-ok`, reads `atoma-42-ok` back, resizes to 150 columns, and reads a 120-char line back on one row. This test runs in CI on all 3 OSes.
+    - **Benchmark** (`bench_terminal_burst`, release, this machine): 200,000 lines through Windows PowerShell's ConPTY in 10.5 s, over 4,283 frames. CPU ms per frame: median 2.43, p95 2.97, max 10.97 (gate 33). Idle afterwards, no repaint was requested (gate: zero).
+    - **Visual check** from screenshots with a temporary hook (reverted): the `TERMINAL` tab with the chip `1 powershell`, and the prompt in the open folder at full width.
+      - **Bug found and fixed:** the prompt first wrapped at 80 columns. The size is now sent again on the shell's first output.
+      - No shell process was left after quitting [checked].
+    - **Not checked yet:** typing in the running app by hand; pwsh (not installed here, so the fallback to Windows PowerShell was what ran); macOS and Linux, which CI covers.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

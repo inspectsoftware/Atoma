@@ -49,7 +49,17 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Replace all refuses when the results hit the 10,000 cap,** and asks you to narrow the search.
 - **Files that aren't open have no undo after Replace all** (ADR 0008, by design); the confirmation says so.
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
-- **The bottom panel has two of its four tabs:** Output, and Problems (M6). Terminal (M8) and Debug (M12) come later (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
+- **The bottom panel has three of its four tabs:** Output, Problems (M6) and Terminal (M8). Debug (M12) comes later (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
+
+## AtomaCode terminal (ADR 0013)
+
+- **AtomaCode's shortcuts win over the shell's,** for example Ctrl+P and Ctrl+B. There is no list of keys to pass through yet.
+- **No mouse reporting:** programs that use the mouse (vim, htop) don't receive clicks or the wheel. The wheel scrolls the scrollback.
+- **Not built yet:** `path:line` links, agent terminals and the `Log in` button (M8b); OSC 52 clipboard; search in the scrollback.
+- **On Windows the shell joins its Job Object right after it starts.** Anything it starts in that instant escapes (ADR 0013 decision 3).
+- **The bottom panel's default height leaves about two rows** for the terminal. Drag it taller.
+- **A changed `[terminal] shell`** applies to terminals started after the change.
+- **Windows PowerShell can lose a resize sent before it attaches,** and then wraps at 80 columns [measured]. The size is sent again on the shell's first output.
 
 ## AtomaCode processes and foundations (ADR 0009)
 

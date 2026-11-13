@@ -443,6 +443,75 @@ mod tests {
         print("Code view (ADR 0006)", &reports);
     }
 
+    /// Roadmap M8 gates: a 200,000-line burst through the default shell with no frame over
+    /// 33 ms, then no repaint requested while idle.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_terminal_burst() {
+        use crate::terminal::{Terminal, default_shell};
+        let dir = std::env::temp_dir().join(format!("atomacode-burst-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("burst.txt");
+        let lines: String = (0..200_000).map(|i| format!("burst line {i}\n")).collect();
+        std::fs::write(&file, lines).unwrap();
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let shell = default_shell().unwrap();
+        let mut t =
+            Terminal::start(&shell, Some(&dir), Some(ctx.clone()), Id::unique("burst")).unwrap();
+        let mut time = 0.0;
+        let draw = |t: &mut Terminal, time: &mut f64| {
+            frame(&ctx, time, vec![], &mut |ui| {
+                t.poll();
+                let r = ui.max_rect();
+                t.ui(ui, r);
+            })
+        };
+        // Wait for the prompt, then dump the file.
+        for _ in 0..100 {
+            draw(&mut t, &mut time);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let cmd = if cfg!(windows) {
+            "cmd /c type burst.txt\r"
+        } else {
+            "cat burst.txt\r"
+        };
+        t.write(cmd.as_bytes().to_vec());
+        let start = Instant::now();
+        let mut ms = Vec::new();
+        while start.elapsed() < std::time::Duration::from_secs(60) {
+            ms.push(draw(&mut t, &mut time));
+            if t.screen_text().contains("burst line 199999") {
+                break;
+            }
+        }
+        let took = start.elapsed();
+        assert!(
+            t.screen_text().contains("burst line 199999"),
+            "the burst didn't finish"
+        );
+        let s = Stats::of(ms.clone());
+        println!(
+            "\nTerminal burst, 200,000 lines: {:.1} s, {} frames, CPU ms median {:.2} p95 {:.2} max {:.2}",
+            took.as_secs_f64(),
+            ms.len(),
+            s.median,
+            s.p95,
+            s.max
+        );
+        // Idle: once the output has settled, nothing asks for another frame.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        draw(&mut t, &mut time);
+        draw(&mut t, &mut time);
+        let idle = !ctx.has_requested_repaint();
+        println!("Idle after the burst: repaint requested = {}", !idle);
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(s.max < 33.0, "{s}");
+        assert!(idle, "an idle terminal asked for a repaint");
+    }
+
     /// Roadmap M7 gate: the first jump deep into a fresh 100k-line file, every frame until
     /// the viewport is lexed, max under 16 ms.
     #[test]

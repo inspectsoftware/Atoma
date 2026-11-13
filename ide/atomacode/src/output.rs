@@ -128,6 +128,7 @@ pub struct BottomTabs {
 
 pub const TAB_OUTPUT: usize = 0;
 pub const TAB_PROBLEMS: usize = 1;
+pub const TAB_TERMINAL: usize = 2;
 
 /// The bottom panel's sheet (§4.13): the code-coloured backdrop, then bg.panel with 16px top
 /// corners and a hairline top edge.
@@ -153,7 +154,7 @@ pub fn bottom_tabs(ui: &mut Ui, header: Rect, tabs: &mut BottomTabs) -> f32 {
     let p = ui.painter().clone();
     let cy = header.center().y;
     let mut x = header.left() + 16.0;
-    for (i, name) in ["Output", "Problems"].into_iter().enumerate() {
+    for (i, name) in ["Output", "Problems", "Terminal"].into_iter().enumerate() {
         let selected = tabs.selected == i;
         let mut job = paint::micro_job(name, theme::TEXT_MUTED, theme::MICRO_TRACKING);
         if i == TAB_PROBLEMS && tabs.errors > 0 {

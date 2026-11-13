@@ -379,6 +379,24 @@ fn parse_env(out: &[u8], mark: &[u8]) -> Option<Vec<(OsString, OsString)>> {
     (!vars.is_empty()).then_some(vars)
 }
 
+/// A kill-on-close Job Object holding a process another library started: the terminal's
+/// shell, which `alacritty_terminal`'s ConPTY creates (ADR 0013 decision 3). Dropping it
+/// kills that process and everything it started since.
+#[cfg(windows)]
+pub struct Adopted {
+    _job: win::Job,
+}
+
+#[cfg(windows)]
+impl Adopted {
+    /// `process` must be an open process handle, valid for the duration of this call.
+    pub fn new(process: *mut std::ffi::c_void) -> io::Result<Adopted> {
+        let job = win::Job::new()?;
+        job.assign_handle(process)?;
+        Ok(Adopted { _job: job })
+    }
+}
+
 #[cfg(windows)]
 mod win {
     //! Job Objects. Every call checks its result; handles are owned and closed once.
@@ -452,6 +470,14 @@ mod win {
             // SAFETY: both handles are open: the job is ours, and `child` owns its process
             // handle for as long as this borrow lasts.
             check(unsafe { AssignProcessToJobObject(self.0.0, child.as_raw_handle()) })
+        }
+
+        /// Puts a process another library started into the job (the terminal's shell,
+        /// ADR 0013 decision 3).
+        pub fn assign_handle(&self, process: HANDLE) -> io::Result<()> {
+            // SAFETY: the job handle is ours and open. The caller passes an open process
+            // handle, valid for this call (`Adopted::new`'s contract).
+            check(unsafe { AssignProcessToJobObject(self.0.0, process) })
         }
 
         /// Kills every process in the job.

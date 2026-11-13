@@ -110,6 +110,8 @@ pub struct App {
     lsp_problems: Vec<String>,
     /// A rename or code action waiting for its confirmation.
     confirm_edit: Option<PendingEdit>,
+    /// The Terminal tab's terminals (ADR 0013).
+    terminals: crate::terminal::Terminals,
     format: crate::format::FormatSettings,
     /// A running `Download Roblox type definitions`, reporting when it is done.
     definitions: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
@@ -190,6 +192,7 @@ impl App {
             tabs: BottomTabs::default(),
             lsp_problems: Vec::new(),
             confirm_edit: None,
+            terminals: Default::default(),
             format: Default::default(),
             definitions: None,
             channel: 0,
@@ -316,6 +319,9 @@ impl App {
         self.lsp.set_settings(lsp);
         let (format, more) = crate::format::from_settings(self.settings.format.as_ref());
         self.format = format;
+        problems.extend(more);
+        let (shell, more) = crate::terminal::from_settings(self.settings.terminal.as_ref());
+        self.terminals.shell = shell;
         problems.extend(more);
         let fresh: Vec<String> = problems
             .iter()
@@ -1118,6 +1124,18 @@ impl App {
             }
             Command::NextTab => self.editors.cycle(1),
             Command::PrevTab => self.editors.cycle(-1),
+            Command::ShowTerminal | Command::NewTerminal => {
+                self.show_output = true;
+                self.tabs.selected = output::TAB_TERMINAL;
+                if command == Command::NewTerminal || self.terminals.list.is_empty() {
+                    let cwd = self.folder.as_ref().map(|f| f.root.clone());
+                    if let Err(e) = self.terminals.open(cwd.as_deref(), ctx) {
+                        self.set_status(e, true);
+                    }
+                }
+                self.terminals.focus();
+            }
+            Command::KillTerminal => self.terminals.kill_active(),
             Command::RecentTab => self.editors.mru_switch(false),
             Command::RecentTabBack => self.editors.mru_switch(true),
             Command::Find => self.editors.open_find(false),
@@ -2019,6 +2037,7 @@ impl eframe::App for App {
         self.handle_close_request(&ctx);
         self.poll_watcher(&ctx);
         self.poll_link(&ctx);
+        self.terminals.poll();
         self.tick_lsp(&ctx);
         // The agent runs whether or not its panel is shown.
         let ev = self.agent.poll(&mut self.editors);
@@ -2072,6 +2091,15 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .frame(Frame::NONE.fill(theme::BG_CODE))
                 .show(ui, |ui| {
+                    if self.tabs.selected == output::TAB_TERMINAL {
+                        let cwd = self.folder.as_ref().map(|f| f.root.clone());
+                        if let Some(crate::terminal::TermAction::Status(t, e)) =
+                            self.terminals.ui(ui, &mut self.tabs, cwd.as_deref())
+                        {
+                            self.set_status(t, e);
+                        }
+                        return;
+                    }
                     if self.tabs.selected == TAB_PROBLEMS {
                         let root = self.folder.as_ref().map(|f| f.root.clone());
                         let jump =
