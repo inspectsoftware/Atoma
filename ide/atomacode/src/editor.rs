@@ -666,11 +666,11 @@ impl Editors {
         let mut close = self.close_request.take();
         let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
         let painter = ui.painter_at(strip);
-        painter.rect_filled(strip, 0.0, theme::BG_PANEL);
+        painter.rect_filled(strip, 0.0, theme::BG_PANEL());
         let y = strip.bottom() - 0.5;
         painter.line_segment(
             [pos2(strip.left(), y), pos2(strip.right(), y)],
-            Stroke::new(1.0, theme::LINE_HAIRLINE),
+            Stroke::new(1.0, theme::LINE_HAIRLINE()),
         );
         paint::arc(
             &painter,
@@ -775,21 +775,21 @@ impl Editors {
         let (tag, tag_colour, message, secondary, failed) = match &banner {
             Banner::SaveFailed(e) => (
                 "NOT SAVED",
-                theme::ERROR,
+                theme::ERROR(),
                 format!("Couldn't save {name}: {e}"),
                 Some("Your edits are still here."),
                 true,
             ),
             Banner::Deleted => (
                 "DELETED ON DISK",
-                theme::WARN,
+                theme::WARN(),
                 format!("{name} was deleted on disk."),
                 None,
                 false,
             ),
             Banner::Changed => (
                 "CHANGED ON DISK",
-                theme::WARN,
+                theme::WARN(),
                 format!("{name} changed on disk."),
                 Some("You have unsaved edits."),
                 false,
@@ -803,9 +803,9 @@ impl Editors {
         );
         let painter = ui.painter_at(slot);
         let (fill, border) = if failed {
-            (theme::ERROR_WASH, theme::WINE)
+            (theme::ERROR_WASH(), theme::ERROR_LINE())
         } else {
-            (theme::BG_SURFACE, theme::LINE_STRONG)
+            (theme::BG_SURFACE(), theme::LINE_STRONG())
         };
         painter.rect_filled(card, 10.0, fill);
         painter.rect_stroke(card, 10.0, Stroke::new(1.0, border), StrokeKind::Inside);
@@ -888,14 +888,15 @@ impl Editors {
                 Label::new(
                     RichText::new(message)
                         .font(body.clone())
-                        .color(theme::TEXT_PRIMARY),
+                        .color(theme::TEXT_PRIMARY()),
                 )
                 .truncate(),
             );
             if let Some(s) = secondary {
                 ui.add_space(8.0);
                 ui.add(
-                    Label::new(RichText::new(s).font(body).color(theme::TEXT_SECONDARY)).truncate(),
+                    Label::new(RichText::new(s).font(body).color(theme::TEXT_SECONDARY()))
+                        .truncate(),
                 );
             }
         });
@@ -1032,20 +1033,20 @@ fn tab(
     let p = ui.painter();
     let r = 13.0;
     if active {
-        p.rect_filled(rect, r, theme::BG_PILL);
+        p.rect_filled(rect, r, theme::BG_PILL());
         let border = if editor_focused {
-            theme::MINT.gamma_multiply(0.45)
+            theme::ACCENT().gamma_multiply(0.45)
         } else {
-            theme::LINE_STRONG
+            theme::LINE_STRONG()
         };
         p.rect_stroke(rect, r, Stroke::new(1.0, border), StrokeKind::Inside);
     } else if hovered {
-        p.rect_filled(rect, r, theme::BG_RAISED);
+        p.rect_filled(rect, r, theme::BG_RAISED());
     }
     let text_colour = if active {
-        theme::TEXT_PRIMARY
+        theme::TEXT_PRIMARY()
     } else {
-        theme::TEXT_SECONDARY
+        theme::TEXT_SECONDARY()
     };
     let label_w = measure(ui, &label, &font);
     p.text(
@@ -1061,7 +1062,7 @@ fn tab(
             egui::Align2::LEFT_CENTER,
             s,
             suffix_font,
-            theme::TEXT_MUTED,
+            theme::TEXT_MUTED(),
         );
     }
 
@@ -1071,19 +1072,19 @@ fn tab(
     if hovered {
         shows_x = true;
         let colour = if slot_resp.hovered() {
-            p.circle_filled(slot.center(), 8.0, theme::BG_PILL_HOVER);
-            theme::TEXT_PRIMARY
+            p.circle_filled(slot.center(), 8.0, theme::BG_PILL_HOVER());
+            theme::TEXT_PRIMARY()
         } else {
-            theme::TEXT_SECONDARY
+            theme::TEXT_SECONDARY()
         };
         paint::close_x(p, slot.center(), colour);
     } else if b.disk != DiskState::InSync {
-        p.circle_stroke(slot.center(), 3.5, Stroke::new(1.4, theme::WARN));
+        p.circle_stroke(slot.center(), 3.5, Stroke::new(1.4, theme::WARN()));
     } else if b.dirty {
-        p.circle_filled(slot.center(), 3.0, theme::TEXT_PRIMARY);
+        p.circle_filled(slot.center(), 3.0, theme::TEXT_PRIMARY());
     } else if let Some(e) = saved.filter(|e| *e < 0.7) {
         let alpha = if e < 0.4 { 1.0 } else { 1.0 - (e - 0.4) / 0.3 };
-        paint::check(p, slot.center(), theme::MINT, alpha);
+        paint::check(p, slot.center(), theme::ACCENT(), alpha);
         if e < 0.4 {
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f32(0.4 - e));
@@ -1092,7 +1093,7 @@ fn tab(
         }
     } else if active {
         shows_x = true;
-        paint::close_x(p, slot.center(), theme::TEXT_SECONDARY);
+        paint::close_x(p, slot.center(), theme::TEXT_SECONDARY());
     }
     if saved.is_some_and(|e| e >= 0.7) {
         b.saved_at = None;
@@ -1119,12 +1120,12 @@ fn dismiss_button(ui: &mut Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.circle_filled(rect.center(), 10.0, theme::BG_RAISED);
+        p.circle_filled(rect.center(), 10.0, theme::BG_RAISED());
     }
     let colour = if resp.hovered() {
-        theme::TEXT_PRIMARY
+        theme::TEXT_PRIMARY()
     } else {
-        theme::TEXT_SECONDARY
+        theme::TEXT_SECONDARY()
     };
     paint::close_x(p, rect.center(), colour);
     if resp.has_focus() {
@@ -1555,7 +1556,7 @@ mod tests {
         fs::create_dir(d.0.join("sub")).unwrap();
         e.open(&d.file("sub/init.luau", b"return {}\n")).unwrap();
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let frame = |e: &mut Editors, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 500.0))),

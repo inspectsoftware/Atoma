@@ -178,7 +178,7 @@ fn frame(ctx: &Context, t: &mut f64, events: Vec<Event>, ui_fn: &mut dyn FnMut(&
 
 fn textedit_report(lines: usize) -> Report {
     let ctx = Context::default();
-    theme::install(&ctx);
+    theme::choose(&ctx, false);
     let text = luau_file(lines);
     let bytes = text.len();
     let mid = text.chars().count() / 2;
@@ -248,7 +248,7 @@ fn code_view_folded_report(lines: usize) -> Report {
 
 fn code_view_full_report(lines: usize, carets: usize, folded: bool) -> Report {
     let ctx = Context::default();
-    theme::install(&ctx);
+    theme::choose(&ctx, false);
     let text = luau_file(lines);
     let bytes = text.len();
     let mut doc = Document::new(&text);
@@ -323,7 +323,7 @@ fn lsp_report(lines: usize) -> Report {
     use crate::intel::Intel;
     use crate::lsp::Lsp;
     let ctx = Context::default();
-    theme::install(&ctx);
+    theme::choose(&ctx, false);
     let root = crate::lsp::tests::temp_folder(&format!("bench-{lines}"));
     let text = luau_file(lines);
     let bytes = text.len();
@@ -455,7 +455,7 @@ mod tests {
         let lines: String = (0..200_000).map(|i| format!("burst line {i}\n")).collect();
         std::fs::write(&file, lines).unwrap();
         let ctx = Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let shell = default_shell().unwrap();
         let mut t =
             Terminal::start(&shell, Some(&dir), Some(ctx.clone()), Id::unique("burst")).unwrap();
@@ -518,7 +518,7 @@ mod tests {
     #[ignore = "benchmark: run in --release with --ignored --nocapture"]
     fn bench_first_deep_jump() {
         let ctx = Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let mut doc = Document::new(&luau_file(100_000));
         let mut view = CodeView::new(Id::unique("code"));
         view.request_focus();

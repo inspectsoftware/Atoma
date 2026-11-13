@@ -191,8 +191,8 @@ const BEAM_LAP: f32 = 0.9;
 const SESSION_EVERY: Duration = Duration::from_secs(2);
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> Self {
-        let ctx = cc.egui_ctx.clone();
+    pub fn new(ctx: &egui::Context, args: Args) -> Self {
+        let ctx = ctx.clone();
         let mut app = App {
             folder: None,
             editors: Editors::new(),
@@ -410,10 +410,10 @@ impl App {
                         doc.char_at_utf16(p.line as usize, p.character as usize)
                     };
                     let colour = match d.severity {
-                        Some(lsp_types::DiagnosticSeverity::WARNING) => theme::WARN,
+                        Some(lsp_types::DiagnosticSeverity::WARNING) => theme::WARN(),
                         Some(lsp_types::DiagnosticSeverity::INFORMATION)
-                        | Some(lsp_types::DiagnosticSeverity::HINT) => theme::TEXT_MUTED,
-                        _ => theme::ERROR,
+                        | Some(lsp_types::DiagnosticSeverity::HINT) => theme::TEXT_MUTED(),
+                        _ => theme::ERROR(),
                     };
                     (at(d.range.start)..at(d.range.end), colour)
                 })
@@ -1478,14 +1478,14 @@ impl App {
         ui.painter().hline(
             rect.x_range(),
             rect.top() + 0.5,
-            Stroke::new(1.0, theme::LINE_HAIRLINE),
+            Stroke::new(1.0, theme::LINE_HAIRLINE()),
         );
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             // Folder chip (§4.3).
             let (label, color) = match &self.folder {
-                Some(f) => (f.name.clone(), theme::TEXT_SECONDARY),
-                None => ("No folder".to_string(), theme::TEXT_MUTED),
+                Some(f) => (f.name.clone(), theme::TEXT_SECONDARY()),
+                None => ("No folder".to_string(), theme::TEXT_MUTED()),
             };
             let tip = match &self.folder {
                 Some(f) => format!("{}\nOpen another folder (Ctrl+O)", f.root.display()),
@@ -1495,7 +1495,7 @@ impl App {
                 fill: Color32::TRANSPARENT,
                 border: Color32::TRANSPARENT,
                 text: color,
-                hover_fill: Some(theme::BG_RAISED),
+                hover_fill: Some(theme::BG_RAISED()),
             };
             if paint::chip(
                 ui,
@@ -1552,10 +1552,10 @@ impl App {
                     text.push_str(&format!(" ↓{}", s.behind));
                 }
                 let style = ChipStyle {
-                    fill: theme::BG_RAISED,
-                    border: theme::LINE_STRONG,
-                    text: theme::TEXT_SECONDARY,
-                    hover_fill: Some(theme::BG_PILL),
+                    fill: theme::BG_RAISED(),
+                    border: theme::LINE_STRONG(),
+                    text: theme::TEXT_SECONDARY(),
+                    hover_fill: Some(theme::BG_PILL()),
                 };
                 let tip = match &s.upstream {
                     Some(u) => format!(
@@ -1567,7 +1567,7 @@ impl App {
                         s.branch
                     ),
                 };
-                let glyph = ChipGlyph::Dot(theme::TEXT_GUTTER);
+                let glyph = ChipGlyph::Dot(theme::TEXT_GUTTER());
                 if paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
                     .on_hover_text(tip)
                     .clicked()
@@ -1588,12 +1588,12 @@ impl App {
                     };
                     (
                         format!("{} {what}", chip.label),
-                        ChipGlyph::Dot(theme::ERROR),
+                        ChipGlyph::Dot(theme::ERROR()),
                         ChipStyle {
-                            fill: theme::ERROR_WASH,
-                            border: theme::WINE,
-                            text: theme::ERROR,
-                            hover_fill: Some(theme::BG_RAISED),
+                            fill: theme::ERROR_WASH(),
+                            border: theme::ERROR_LINE(),
+                            text: theme::ERROR(),
+                            hover_fill: Some(theme::BG_RAISED()),
                         },
                     )
                 } else {
@@ -1604,13 +1604,13 @@ impl App {
                         if busy {
                             ChipGlyph::DottedRing
                         } else {
-                            ChipGlyph::Dot(theme::MINT_DOT)
+                            ChipGlyph::Dot(theme::ACCENT_DOT())
                         },
                         ChipStyle {
-                            fill: theme::BG_RAISED,
-                            border: theme::LINE_STRONG,
-                            text: theme::TEXT_SECONDARY,
-                            hover_fill: Some(theme::BG_PILL),
+                            fill: theme::BG_RAISED(),
+                            border: theme::LINE_STRONG(),
+                            text: theme::TEXT_SECONDARY(),
+                            hover_fill: Some(theme::BG_PILL()),
                         },
                     )
                 };
@@ -1651,9 +1651,9 @@ impl App {
                 let age = at.elapsed();
                 if age < life {
                     let c = if s.error {
-                        theme::ERROR
+                        theme::ERROR()
                     } else {
-                        theme::TEXT_MUTED
+                        theme::TEXT_MUTED()
                     };
                     ui.label(
                         RichText::new(&s.text)
@@ -1689,7 +1689,7 @@ impl App {
                     let small = |t: String| {
                         RichText::new(t)
                             .font(theme::ui_font(theme::SMALL))
-                            .color(theme::TEXT_SECONDARY)
+                            .color(theme::TEXT_SECONDARY())
                     };
                     ui.label(small(format!("Ln {l}, Col {c}")));
                     for f in facts.into_iter().flatten().rev() {
@@ -1721,14 +1721,14 @@ impl App {
             let tab = self.side_tab;
             ui.with_layout(Layout::top_down(Align::Center), |ui| {
                 ui.add_space((ui.available_height() * 0.38).max(24.0));
-                paint::micro_label(ui, "No folder", theme::TEXT_MUTED);
+                paint::micro_label(ui, "No folder", theme::TEXT_MUTED());
                 ui.add_space(8.0);
                 let text = match tab {
                     0 => "Open a folder to browse its files.",
                     1 => "Open a folder to see its instance tree.",
                     _ => "Open a folder to search its files.",
                 };
-                ui.label(RichText::new(text).color(theme::TEXT_SECONDARY));
+                ui.label(RichText::new(text).color(theme::TEXT_SECONDARY()));
                 if tab == 0 {
                     ui.add_space(10.0);
                     if paint::pill(ui, "Open folder", PillKind::Outlined, PillSize::Inline)
@@ -1930,22 +1930,22 @@ impl App {
         };
         let job = paint::micro_job(
             &label,
-            theme::TEXT_MUTED,
+            theme::TEXT_MUTED(),
             if big { 2.4 } else { theme::MICRO_TRACKING },
         );
         let galley = ui.fonts_mut(|f| f.layout_job(job));
         let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-        ui.painter().galley(r.min, galley, theme::TEXT_MUTED);
+        ui.painter().galley(r.min, galley, theme::TEXT_MUTED());
         ui.add_space(12.0);
         ui.label(
             RichText::new(title)
                 .font(theme::semibold(22.0))
-                .color(theme::TEXT_PRIMARY),
+                .color(theme::TEXT_PRIMARY()),
         );
         ui.add_space(6.0);
         ui.scope(|ui| {
             ui.set_max_width(360.0);
-            ui.add(egui::Label::new(RichText::new(body).color(theme::TEXT_SECONDARY)).wrap());
+            ui.add(egui::Label::new(RichText::new(body).color(theme::TEXT_SECONDARY())).wrap());
         });
         if big {
             ui.add_space(20.0);
@@ -1956,7 +1956,7 @@ impl App {
             ui.label(
                 RichText::new("Ctrl+O")
                     .font(theme::ui_font(theme::CAPTION))
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::TEXT_MUTED()),
             );
         }
     }
@@ -2031,8 +2031,8 @@ impl App {
             return;
         }
         let frame = Frame::NONE
-            .fill(theme::BG_SURFACE)
-            .stroke(Stroke::new(1.0, theme::LINE_STRONG))
+            .fill(theme::BG_SURFACE())
+            .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
             .corner_radius(16)
             .inner_margin(Margin::same(20))
             .shadow(ctx.global_style().visuals.window_shadow);
@@ -2051,9 +2051,9 @@ impl App {
                 ui.painter().rect_filled(
                     egui::Rect::from_center_size(egui::pos2(cx, top - 12.0 + 2.0), vec2(36.0, 4.0)),
                     2.0,
-                    theme::LINE_HANDLE,
+                    theme::LINE_HANDLE(),
                 );
-                paint::micro_label(ui, "Unsaved", theme::WARN);
+                paint::micro_label(ui, "Unsaved", theme::WARN());
                 ui.add_space(8.0);
                 let (title, body) = match sheet {
                     Sheet::CloseTab(_) => (
@@ -2073,19 +2073,19 @@ impl App {
                 ui.label(
                     RichText::new(title)
                         .font(theme::semibold(15.0))
-                        .color(theme::TEXT_PRIMARY),
+                        .color(theme::TEXT_PRIMARY()),
                 );
                 ui.add_space(8.0);
-                ui.label(RichText::new(body).color(theme::TEXT_SECONDARY));
+                ui.label(RichText::new(body).color(theme::TEXT_SECONDARY()));
                 if matches!(sheet, Sheet::Quit) && names.len() > 1 {
                     ui.add_space(6.0);
                     for n in names.iter().take(6) {
-                        ui.label(RichText::new(n).color(theme::TEXT_CODE));
+                        ui.label(RichText::new(n).color(theme::TEXT_CODE()));
                     }
                     if names.len() > 6 {
                         ui.label(
                             RichText::new(format!("and {} more", names.len() - 6))
-                                .color(theme::TEXT_CODE),
+                                .color(theme::TEXT_CODE()),
                         );
                     }
                 }
@@ -2094,7 +2094,7 @@ impl App {
                     ui.label(
                         RichText::new(format!("Couldn't save: {e}"))
                             .font(theme::ui_font(12.0))
-                            .color(theme::ERROR),
+                            .color(theme::ERROR()),
                     );
                 }
                 ui.add_space(20.0);
@@ -2224,7 +2224,7 @@ impl App {
 
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::BG_CODE.to_normalized_gamma_f32()
+        theme::BG_CODE().to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -2256,7 +2256,7 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(
                 Frame::NONE
-                    .fill(theme::BG_PANEL)
+                    .fill(theme::BG_PANEL())
                     .inner_margin(Margin::symmetric(8, 0)),
             )
             .show(ui, |ui| self.status_bar(ui, &ctx));
@@ -2268,7 +2268,7 @@ impl eframe::App for App {
                 .resizable(true)
                 .default_size(self.side_w)
                 .size_range(180.0..=420.0)
-                .frame(Frame::NONE.fill(theme::BG_PANEL))
+                .frame(Frame::NONE.fill(theme::BG_PANEL()))
                 .show(ui, |ui| self.side_panel(ui, &ctx));
             self.side_w = r.response.rect.width();
         }
@@ -2281,7 +2281,7 @@ impl eframe::App for App {
                 .default_size(self.agent_w)
                 .size_range(320.0..=720.0)
                 .show_separator_line(false)
-                .frame(Frame::NONE.fill(theme::BG_PANEL))
+                .frame(Frame::NONE.fill(theme::BG_PANEL()))
                 .show(ui, |ui| agent.ui(ui, editors));
             self.agent_w = r.response.rect.width();
             self.panel_events(r.inner);
@@ -2294,7 +2294,7 @@ impl eframe::App for App {
                 .default_size(self.bottom_h)
                 .size_range(96.0..=max)
                 .show_separator_line(false)
-                .frame(Frame::NONE.fill(theme::BG_CODE))
+                .frame(Frame::NONE.fill(theme::BG_CODE()))
                 .show(ui, |ui| {
                     if self.tabs.selected == output::TAB_TERMINAL {
                         let cwd = self.folder.as_ref().map(|f| f.root.clone());
@@ -2341,7 +2341,7 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::BG_CODE))
+            .frame(Frame::NONE.fill(theme::BG_CODE()))
             .show(ui, |ui| self.central(ui, &ctx));
 
         // Code intelligence, after the code view: Ctrl+Click, typing, answers, popups.
@@ -2426,8 +2426,8 @@ fn confirm_sheet(
 ) -> Option<bool> {
     let id = Id::unique(id);
     let frame = Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::LINE_STRONG))
+        .fill(theme::BG_SURFACE())
+        .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
         .corner_radius(16)
         .inner_margin(Margin::same(20))
         .shadow(ctx.global_style().visuals.window_shadow);
@@ -2439,15 +2439,15 @@ fn confirm_sheet(
         .backdrop_color(Color32::from_black_alpha(140))
         .show(ctx, |ui| {
             ui.set_width(380.0);
-            paint::micro_label(ui, label, theme::WARN);
+            paint::micro_label(ui, label, theme::WARN());
             ui.add_space(8.0);
             ui.label(
                 RichText::new(title)
                     .font(theme::semibold(15.0))
-                    .color(theme::TEXT_PRIMARY),
+                    .color(theme::TEXT_PRIMARY()),
             );
             ui.add_space(8.0);
-            ui.label(RichText::new(body).color(theme::TEXT_SECONDARY));
+            ui.label(RichText::new(body).color(theme::TEXT_SECONDARY()));
             ui.add_space(20.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -2481,9 +2481,9 @@ fn link_chip(
     match status {
         LinkStatus::Waiting => (
             ChipStyle {
-                fill: theme::BG_RAISED,
-                border: theme::LINE_STRONG,
-                text: theme::TEXT_SECONDARY,
+                fill: theme::BG_RAISED(),
+                border: theme::LINE_STRONG(),
+                text: theme::TEXT_SECONDARY(),
                 hover_fill: None,
             },
             ChipGlyph::DottedRing,
@@ -2493,24 +2493,24 @@ fn link_chip(
         ),
         LinkStatus::Connected { name } => (
             ChipStyle {
-                fill: theme::MINT_WASH,
-                border: theme::MINT.gamma_multiply(0.35),
-                text: theme::TEXT_PRIMARY,
+                fill: theme::ACCENT_WASH(),
+                border: theme::ACCENT().gamma_multiply(0.35),
+                text: theme::TEXT_PRIMARY(),
                 hover_fill: None,
             },
-            ChipGlyph::Dot(theme::MINT_DOT),
+            ChipGlyph::Dot(theme::ACCENT_DOT()),
             format!("{STUDIO_NAME} · {name}"),
             format!("Connected to {STUDIO_NAME}. Project: {name}."),
             Sense::hover(),
         ),
         LinkStatus::Mismatch { other } => (
             ChipStyle {
-                fill: theme::WARN_WASH,
-                border: theme::WARN_LINE,
-                text: theme::WARN,
+                fill: theme::WARN_WASH(),
+                border: theme::WARN_LINE(),
+                text: theme::WARN(),
                 hover_fill: None,
             },
-            ChipGlyph::Dot(theme::WARN),
+            ChipGlyph::Dot(theme::WARN()),
             format!("Project mismatch · {other}"),
             format!(
                 "{STUDIO_NAME} has \"{other}\" open, but this folder is \"{}\". Open the matching folder (Ctrl+O) or switch projects in {STUDIO_NAME}.",
@@ -2520,12 +2520,12 @@ fn link_chip(
         ),
         LinkStatus::PortBusy => (
             ChipStyle {
-                fill: theme::ERROR_WASH,
-                border: theme::WINE,
-                text: theme::ERROR,
+                fill: theme::ERROR_WASH(),
+                border: theme::ERROR_LINE(),
+                text: theme::ERROR(),
                 hover_fill: None,
             },
-            ChipGlyph::Dot(theme::ERROR),
+            ChipGlyph::Dot(theme::ERROR()),
             format!("Port {port} busy · Retry"),
             format!(
                 "Another program is using port {port}, so {STUDIO_NAME} can't connect. Close that program, then click to retry."

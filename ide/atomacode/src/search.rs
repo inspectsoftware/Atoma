@@ -268,12 +268,12 @@ impl Shown {
         job.append(
             name,
             0.0,
-            fmt(theme::ui_font(theme::BODY), theme::TEXT_PRIMARY),
+            fmt(theme::ui_font(theme::BODY), theme::TEXT_PRIMARY()),
         );
         job.append(
             dir,
             8.0,
-            fmt(theme::ui_font(theme::CAPTION), theme::TEXT_MUTED),
+            fmt(theme::ui_font(theme::CAPTION), theme::TEXT_MUTED()),
         );
         let jobs = file
             .hits
@@ -283,20 +283,20 @@ impl Shown {
                 j.append(
                     &h.line.to_string(),
                     0.0,
-                    fmt(small.clone(), theme::TEXT_GUTTER),
+                    fmt(small.clone(), theme::TEXT_GUTTER()),
                 );
                 j.append(
                     &h.preview[..h.hl.start],
                     8.0,
-                    fmt(small.clone(), theme::TEXT_CODE),
+                    fmt(small.clone(), theme::TEXT_CODE()),
                 );
-                let mut hl = fmt(small.clone(), theme::TEXT_PRIMARY);
-                hl.background = theme::CODE_SELECTION;
+                let mut hl = fmt(small.clone(), theme::TEXT_PRIMARY());
+                hl.background = theme::CODE_SELECTION();
                 j.append(&h.preview[h.hl.clone()], 0.0, hl);
                 j.append(
                     &h.preview[h.hl.end..],
                     0.0,
-                    fmt(small.clone(), theme::TEXT_CODE),
+                    fmt(small.clone(), theme::TEXT_CODE()),
                 );
                 j
             })
@@ -566,9 +566,9 @@ impl SearchView {
             ui.set_height(24.0);
             ui.add_space(8.0);
             let colour = if error {
-                theme::ERROR
+                theme::ERROR()
             } else {
-                theme::TEXT_MUTED
+                theme::TEXT_MUTED()
             };
             let label = ui.label(
                 RichText::new(text)
@@ -599,7 +599,7 @@ impl SearchView {
             rows.push(TreeRow {
                 depth: 0,
                 label: &s.file.rel,
-                colour: theme::TEXT_PRIMARY,
+                colour: theme::TEXT_PRIMARY(),
                 glyph: RowGlyph::File(FileGlyph::for_path(&s.file.path)),
                 expandable: true,
                 expanded: open,
@@ -617,7 +617,7 @@ impl SearchView {
                     rows.push(TreeRow {
                         depth: 1,
                         label: &h.preview,
-                        colour: theme::TEXT_CODE,
+                        colour: theme::TEXT_CODE(),
                         glyph: RowGlyph::None,
                         expandable: false,
                         expanded: false,
@@ -739,7 +739,7 @@ mod tests {
             .unwrap();
         }
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let first_and_total = |text: &str| {
             let t = Instant::now();
             let r = start(&d.0, &q(text), "", "", HashMap::new(), &ctx)
@@ -835,7 +835,7 @@ mod tests {
         fs::write(d.0.join("a.luau"), "local hp = 1\nhp += 1\n").unwrap();
         fs::write(d.0.join("b.luau"), "print(hp)\n").unwrap();
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let mut view = SearchView::default();
         view.show(Some("hp".into()));
         let frame = |view: &mut SearchView, events: Vec<egui::Event>| {

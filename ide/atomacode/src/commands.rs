@@ -998,8 +998,8 @@ impl Palette {
 
         let id = Id::unique("command-palette");
         let frame = Frame::NONE
-            .fill(theme::BG_SURFACE)
-            .stroke(Stroke::new(1.0, theme::LINE_STRONG))
+            .fill(theme::BG_SURFACE())
+            .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
             .corner_radius(12)
             .inner_margin(Margin::same(8))
             .shadow(ctx.global_style().visuals.window_shadow);
@@ -1028,7 +1028,7 @@ impl Palette {
                     ui.label(
                         RichText::new(empty)
                             .font(theme::ui_font(theme::BODY))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::TEXT_MUTED()),
                     );
                 } else if !rows.is_empty() {
                     ui.add_space(6.0);
@@ -1041,7 +1041,7 @@ impl Palette {
                     }
                     let p = ui.painter();
                     if i == self.selected && row.pick.is_some() {
-                        p.rect_filled(rect, 6.0, theme::BG_PILL);
+                        p.rect_filled(rect, 6.0, theme::BG_PILL());
                     }
                     let mut x = rect.left() + 10.0;
                     if let Some(g) = row.glyph {
@@ -1059,13 +1059,13 @@ impl Palette {
                     }
                     let mut job = egui::text::LayoutJob::default();
                     let base = if row.pick.is_some() {
-                        theme::TEXT_SECONDARY
+                        theme::TEXT_SECONDARY()
                     } else {
-                        theme::TEXT_MUTED
+                        theme::TEXT_MUTED()
                     };
                     for (k, c) in row.title.chars().enumerate() {
                         let (font, colour) = if row.bold.contains(&k) {
-                            (theme::semibold(theme::BODY), theme::TEXT_PRIMARY)
+                            (theme::semibold(theme::BODY), theme::TEXT_PRIMARY())
                         } else {
                             (theme::ui_font(theme::BODY), base)
                         };
@@ -1081,7 +1081,7 @@ impl Palette {
                             8.0,
                             egui::text::TextFormat::simple(
                                 theme::ui_font(theme::SMALL),
-                                theme::TEXT_MUTED,
+                                theme::TEXT_MUTED(),
                             ),
                         );
                     }
@@ -1091,7 +1091,7 @@ impl Palette {
                     p.galley(
                         pos2(x, rect.center().y - g.size().y / 2.0),
                         g,
-                        theme::TEXT_PRIMARY,
+                        theme::TEXT_PRIMARY(),
                     );
                     if !row.right.is_empty() {
                         p.text(
@@ -1099,7 +1099,7 @@ impl Palette {
                             Align2::RIGHT_CENTER,
                             &row.right,
                             theme::ui_font(theme::SMALL),
-                            theme::TEXT_MUTED,
+                            theme::TEXT_MUTED(),
                         );
                     }
                     if resp.clicked() && row.pick.is_some() {
@@ -1335,7 +1335,7 @@ when = \"editor\"
     #[test]
     fn palette_filters_and_runs_with_keys() {
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let mut p = Palette::default();
         p.show(Mode::Commands);
         let keymap = Keymap::default();
@@ -1344,7 +1344,7 @@ when = \"editor\"
         let sym = |name: &str, line| Symbol {
             name: name.into(),
             detail: "Util".into(),
-            colour: theme::SYN_FUNCTION,
+            colour: theme::SYN_FUNCTION(),
             path: root.join("src/Util.luau"),
             line,
             col: 10,

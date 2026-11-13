@@ -118,7 +118,7 @@ pub struct Decorations {
 
 /// A fold chevron centred at `c`: pointing right when folded, down when open (§4.29).
 fn chevron(painter: &egui::Painter, c: Pos2, folded: bool) {
-    let stroke = egui::Stroke::new(1.2, theme::TEXT_GUTTER);
+    let stroke = egui::Stroke::new(1.2, theme::TEXT_GUTTER());
     let pts = if folded {
         vec![
             c + vec2(-1.5, -3.5),
@@ -958,9 +958,13 @@ impl CodeView {
             let l = self.folds.line_of(row);
             let y = rect.min.y + MARGIN + row as f32 * LINE_H;
             if jump_line == Some(l) {
-                painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_JUMP);
+                painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_JUMP());
             } else if focused && l == primary_line {
-                painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_CURRENT);
+                painter.rect_filled(
+                    band(y, clip.left()..clip.right()),
+                    0.0,
+                    theme::CODE_CURRENT(),
+                );
             }
             let g = self.galley(ui, rope, l, &m.font);
             widest = widest.max(g.size().x);
@@ -978,7 +982,7 @@ impl CodeView {
                 } else {
                     x_at(r.end)
                 };
-                painter.rect_filled(band(y, tx + x0..tx + x1), 0.0, theme::CODE_SELECTION);
+                painter.rect_filled(band(y, tx + x0..tx + x1), 0.0, theme::CODE_SELECTION());
             }
             // Find matches on this line: a 1px amber outline (§4.21).
             let first_hit = self.highlights.partition_point(|h| h.end <= lr.start);
@@ -991,7 +995,7 @@ impl CodeView {
                 painter.rect_stroke(
                     Rect::from_x_y_ranges(tx + x0..=tx + x1, y + 1.0..=y + LINE_H - 1.0),
                     2.0,
-                    egui::Stroke::new(1.0, theme::WARN.gamma_multiply(0.6)),
+                    egui::Stroke::new(1.0, theme::WARN().gamma_multiply(0.6)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -1004,25 +1008,25 @@ impl CodeView {
                             y + 1.0..=y + LINE_H - 1.0,
                         ),
                         2.0,
-                        egui::Stroke::new(1.0, theme::TEXT_MUTED),
+                        egui::Stroke::new(1.0, theme::TEXT_MUTED()),
                         egui::StrokeKind::Inside,
                     );
                 }
             }
-            painter.galley(pos2(tx, y), g.clone(), theme::SYN_DEFAULT);
+            painter.galley(pos2(tx, y), g.clone(), theme::SYN_DEFAULT());
             // A folded header: the `⋯` marker after its text; a click opens it (§4.29).
             if self.folds.is_folded_header(l) {
                 let r = Rect::from_min_size(
                     pos2(tx + g.size().x + 6.0, y + 3.0),
                     vec2(22.0, LINE_H - 6.0),
                 );
-                painter.rect_filled(r, 4.0, theme::BG_RAISED);
+                painter.rect_filled(r, 4.0, theme::BG_RAISED());
                 painter.text(
                     r.center(),
                     Align2::CENTER_CENTER,
                     "⋯",
                     m.font.clone(),
-                    theme::TEXT_MUTED,
+                    theme::TEXT_MUTED(),
                 );
                 self.markers.push((r, l));
             }
@@ -1057,7 +1061,7 @@ impl CodeView {
                     }
                     let x = tx + x_at(s.head.min(lr.end));
                     let caret = Rect::from_min_size(pos2(x - 1.0, y), vec2(2.0, LINE_H));
-                    painter.rect_filled(caret, 0.0, theme::MINT);
+                    painter.rect_filled(caret, 0.0, theme::ACCENT());
                     if *s == primary {
                         caret_rect = Some(caret);
                     }
@@ -1072,19 +1076,19 @@ impl CodeView {
         }
         // The IME's uncommitted text at the caret, underlined, over the code after it.
         if let (Some(t), Some(c)) = (&self.preedit, caret_rect) {
-            let g = painter.layout_no_wrap(t.clone(), m.font.clone(), theme::TEXT_PRIMARY);
+            let g = painter.layout_no_wrap(t.clone(), m.font.clone(), theme::TEXT_PRIMARY());
             let r = Rect::from_min_size(c.min, vec2(g.size().x + 2.0, LINE_H));
-            painter.rect_filled(r, 0.0, theme::BG_CODE);
-            painter.galley(pos2(r.min.x + 1.0, r.min.y), g, theme::TEXT_PRIMARY);
+            painter.rect_filled(r, 0.0, theme::BG_CODE());
+            painter.galley(pos2(r.min.x + 1.0, r.min.y), g, theme::TEXT_PRIMARY());
             painter.hline(
                 r.x_range(),
                 r.bottom() - 2.0,
-                egui::Stroke::new(1.0, theme::TEXT_PRIMARY),
+                egui::Stroke::new(1.0, theme::TEXT_PRIMARY()),
             );
         }
         // The gutter, pinned to the viewport's left edge; text scrolled sideways slides under it.
         let gutter = Rect::from_x_y_ranges(clip.left()..=clip.left() + m.gutter_w, clip.y_range());
-        painter.rect_filled(gutter, 0.0, theme::BG_CODE);
+        painter.rect_filled(gutter, 0.0, theme::BG_CODE());
         let over_gutter = ui
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| gutter.contains(p));
@@ -1095,25 +1099,25 @@ impl CodeView {
                 painter.rect_filled(
                     band(y, gutter.x_range().min..gutter.x_range().max),
                     0.0,
-                    theme::CODE_JUMP,
+                    theme::CODE_JUMP(),
                 );
                 painter.rect_filled(
                     Rect::from_min_size(pos2(clip.left(), y), vec2(LANE - 1.0, LINE_H)),
                     0.0,
-                    theme::ERROR,
+                    theme::ERROR(),
                 );
-                theme::ERROR
+                theme::ERROR()
             } else if l == primary_line {
                 if focused {
                     painter.rect_filled(
                         band(y, gutter.x_range().min..gutter.x_range().max),
                         0.0,
-                        theme::CODE_CURRENT,
+                        theme::CODE_CURRENT(),
                     );
                 }
-                theme::TEXT_PRIMARY
+                theme::TEXT_PRIMARY()
             } else {
-                theme::TEXT_GUTTER
+                theme::TEXT_GUTTER()
             };
             painter.text(
                 pos2(gutter.right() - CHEVRON_W - 8.0, y + LINE_H / 2.0),
@@ -1155,7 +1159,7 @@ impl CodeView {
                 painter.circle_filled(
                     pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0),
                     3.0,
-                    theme::WARN,
+                    theme::WARN(),
                 );
             }
         }
@@ -1441,7 +1445,7 @@ mod tests {
     impl Harness {
         fn new(text: &str) -> Self {
             let ctx = Context::default();
-            theme::install(&ctx);
+            theme::choose(&ctx, false);
             let mut h = Harness {
                 ctx,
                 view: CodeView::new(Id::unique("code")),

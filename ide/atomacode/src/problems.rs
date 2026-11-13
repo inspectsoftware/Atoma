@@ -155,7 +155,7 @@ impl ProblemsView {
                 Align2::CENTER_CENTER,
                 "No problems",
                 theme::ui_font(theme::BODY),
-                theme::TEXT_PRIMARY,
+                theme::TEXT_PRIMARY(),
             );
             if !lsp.any_running() {
                 painter.text(
@@ -163,7 +163,7 @@ impl ProblemsView {
                     Align2::CENTER_CENTER,
                     "Problems from language servers show here.",
                     theme::ui_font(theme::SMALL),
-                    theme::TEXT_MUTED,
+                    theme::TEXT_MUTED(),
                 );
             }
             return None;
@@ -227,25 +227,25 @@ impl ProblemsView {
             Row::Problem { path, d } => (path.to_path_buf(), Self::index_in(files, path, d)),
         };
         if focused && self.cursor.as_ref() == Some(&me) {
-            p.rect_filled(rect, 0.0, theme::BG_PILL);
+            p.rect_filled(rect, 0.0, theme::BG_PILL());
         } else if resp.hovered() {
-            p.rect_filled(rect, 0.0, theme::BG_RAISED);
+            p.rect_filled(rect, 0.0, theme::BG_RAISED());
         }
         match row {
             Row::File { path, count } => {
                 let x = rect.left() + 12.0;
                 let open = !self.collapsed.contains(*path);
-                paint::chevron(p, pos2(x + 4.0, cy), open, theme::TEXT_GUTTER);
+                paint::chevron(p, pos2(x + 4.0, cy), open, theme::TEXT_GUTTER());
                 paint::file_glyph(p, pos2(x + 18.0, cy), paint::FileGlyph::for_path(path));
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let g = p.layout_no_wrap(
                     name.into_owned(),
                     theme::ui_font(theme::BODY),
-                    theme::TEXT_PRIMARY,
+                    theme::TEXT_PRIMARY(),
                 );
                 let nx = x + 28.0;
                 let nw = g.size().x;
-                p.galley(pos2(nx, cy - g.size().y / 2.0), g, theme::TEXT_PRIMARY);
+                p.galley(pos2(nx, cy - g.size().y / 2.0), g, theme::TEXT_PRIMARY());
                 if let Some(folder) = path
                     .parent()
                     .and_then(|f| root.and_then(|r| f.strip_prefix(r).ok()))
@@ -256,20 +256,20 @@ impl ProblemsView {
                         Align2::LEFT_CENTER,
                         folder.display().to_string(),
                         theme::ui_font(theme::CAPTION),
-                        theme::TEXT_MUTED,
+                        theme::TEXT_MUTED(),
                     );
                 }
                 let g = p.layout_no_wrap(
                     count.to_string(),
                     theme::ui_font(11.0),
-                    theme::TEXT_SECONDARY,
+                    theme::TEXT_SECONDARY(),
                 );
                 let pill = Rect::from_center_size(
                     pos2(rect.right() - 16.0 - g.size().x / 2.0, cy),
                     vec2(g.size().x + 12.0, 16.0),
                 );
-                p.rect_filled(pill, 8.0, theme::BG_RAISED);
-                p.galley(pill.center() - g.size() / 2.0, g, theme::TEXT_SECONDARY);
+                p.rect_filled(pill, 8.0, theme::BG_RAISED());
+                p.galley(pill.center() - g.size() / 2.0, g, theme::TEXT_SECONDARY());
                 if resp.clicked() {
                     self.toggle(path);
                     self.cursor = Some(me);
@@ -282,15 +282,15 @@ impl ProblemsView {
                 let main = match d.severity {
                     Some(DiagnosticSeverity::WARNING) => {
                         paint::warn_glyph(p, glyph);
-                        theme::TEXT_CODE
+                        theme::TEXT_CODE()
                     }
                     Some(DiagnosticSeverity::INFORMATION) | Some(DiagnosticSeverity::HINT) => {
-                        p.circle_stroke(glyph, 3.0, egui::Stroke::new(1.2, theme::TEXT_MUTED));
-                        theme::TEXT_SECONDARY
+                        p.circle_stroke(glyph, 3.0, egui::Stroke::new(1.2, theme::TEXT_MUTED()));
+                        theme::TEXT_SECONDARY()
                     }
                     _ => {
                         paint::error_glyph(p, glyph);
-                        theme::TEXT_CODE
+                        theme::TEXT_CODE()
                     }
                 };
                 let mut job = LayoutJob::default();
@@ -307,7 +307,7 @@ impl ProblemsView {
                     .collect::<Vec<_>>()
                     .join(" ");
                 let at = format!("{}:{}", d.range.start.line + 1, d.range.start.character + 1);
-                let small = TextFormat::simple(theme::ui_font(theme::SMALL), theme::TEXT_MUTED);
+                let small = TextFormat::simple(theme::ui_font(theme::SMALL), theme::TEXT_MUTED());
                 if !tail.is_empty() {
                     job.append(&format!("  {tail}"), 0.0, small.clone());
                 }
@@ -316,7 +316,7 @@ impl ProblemsView {
                 job.wrap.max_rows = 1;
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 ui.painter()
-                    .galley(pos2(x + 14.0, cy - g.size().y / 2.0), g, theme::TEXT_CODE);
+                    .galley(pos2(x + 14.0, cy - g.size().y / 2.0), g, theme::TEXT_CODE());
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -388,17 +388,17 @@ impl ProblemsView {
 fn header_counts(p: &egui::Painter, header: Rect, warnings: usize, errors: usize) {
     let small = theme::ui_font(theme::SMALL);
     let part = |n: usize, one: &str, many: &str, c: Color32| {
-        let colour = if n == 0 { theme::TEXT_MUTED } else { c };
+        let colour = if n == 0 { theme::TEXT_MUTED() } else { c };
         (format!("{n} {}", if n == 1 { one } else { many }), colour)
     };
-    let (w, wc) = part(warnings, "warning", "warnings", theme::WARN);
-    let (e, ec) = part(errors, "error", "errors", theme::ERROR);
+    let (w, wc) = part(warnings, "warning", "warnings", theme::WARN());
+    let (e, ec) = part(errors, "error", "errors", theme::ERROR());
     let mut job = LayoutJob::default();
     job.append(&w, 0.0, TextFormat::simple(small.clone(), wc));
     job.append(
         " · ",
         0.0,
-        TextFormat::simple(small.clone(), theme::TEXT_MUTED),
+        TextFormat::simple(small.clone(), theme::TEXT_MUTED()),
     );
     job.append(&e, 0.0, TextFormat::simple(small, ec));
     let g = p.layout_job(job);
@@ -408,6 +408,6 @@ fn header_counts(p: &egui::Painter, header: Rect, warnings: usize, errors: usize
             header.center().y - g.size().y / 2.0,
         ),
         g,
-        theme::TEXT_MUTED,
+        theme::TEXT_MUTED(),
     );
 }

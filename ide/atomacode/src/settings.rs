@@ -94,12 +94,31 @@ pub enum AutoSave {
     FocusChange,
 }
 
+/// `[editor] theme`: the print, read once at startup (ADR 0015).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeSetting {
+    /// The OS's light or dark mode; Paper when the OS doesn't say.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The user file's theme, before the app exists. A broken file reads as `System`; the app
+/// reports its problems once it starts.
+pub fn user_theme() -> ThemeSetting {
+    let user = config_dir().map(|c| c.join(SETTINGS_FILE));
+    load(user.as_deref(), None, false).0.theme
+}
+
 /// The effective settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub auto_save: AutoSave,
     pub auto_save_delay: Duration,
     pub hot_exit: bool,
+    pub theme: ThemeSetting,
     /// Sections that run programs, reserved for the LSP client (M6), agents (M5) and the
     /// terminal (M8). From a workspace file only once the folder is trusted.
     pub lsp: Option<toml::Table>,
@@ -115,6 +134,7 @@ impl Default for Settings {
             auto_save: AutoSave::Off,
             auto_save_delay: Duration::from_millis(1000),
             hot_exit: true,
+            theme: ThemeSetting::System,
             lsp: None,
             format: None,
             agents: None,
@@ -151,6 +171,7 @@ struct EditorLayer {
     auto_save: Option<AutoSave>,
     auto_save_delay_ms: Option<u64>,
     hot_exit: Option<bool>,
+    theme: Option<ThemeSetting>,
 }
 
 /// The 1-based line holding byte `offset` of `text`.
@@ -221,6 +242,9 @@ pub fn load(
         }
         if let Some(v) = e.hot_exit {
             s.hot_exit = v;
+        }
+        if let Some(v) = e.theme {
+            s.theme = v;
         }
         for (name, table) in [
             ("lsp", layer.lsp),

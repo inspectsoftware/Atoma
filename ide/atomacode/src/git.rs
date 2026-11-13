@@ -517,9 +517,9 @@ impl Mark {
     /// The gutter bar's colour: mint added, blue changed, red deleted.
     pub fn colour(self) -> egui::Color32 {
         match self {
-            Mark::Added => crate::theme::MINT,
-            Mark::Modified => crate::theme::GLYPH_LOCAL,
-            Mark::Deleted => crate::theme::ERROR,
+            Mark::Added => crate::theme::ACCENT(),
+            Mark::Modified => crate::theme::GLYPH_LOCAL(),
+            Mark::Deleted => crate::theme::ERROR(),
         }
     }
 }
@@ -528,10 +528,10 @@ impl Mark {
 /// conflict, blue renamed or copied.
 pub fn letter_colour(letter: char) -> egui::Color32 {
     match letter {
-        'M' | 'T' => crate::theme::WARN,
-        'A' | 'U' | '?' => crate::theme::MINT,
-        'D' | '!' => crate::theme::ERROR,
-        _ => crate::theme::LINK,
+        'M' | 'T' => crate::theme::WARN(),
+        'A' | 'U' | '?' => crate::theme::ACCENT(),
+        'D' | '!' => crate::theme::ERROR(),
+        _ => crate::theme::LINK(),
     }
 }
 

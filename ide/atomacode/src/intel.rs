@@ -313,12 +313,12 @@ fn kind_colour(kind: Option<CompletionItemKind>) -> Color32 {
             CompletionItemKind::FUNCTION
             | CompletionItemKind::METHOD
             | CompletionItemKind::CONSTRUCTOR,
-        ) => theme::SYN_FUNCTION,
+        ) => theme::SYN_FUNCTION(),
         Some(
             CompletionItemKind::CLASS | CompletionItemKind::MODULE | CompletionItemKind::INTERFACE,
-        ) => theme::GLYPH_MODULE,
-        Some(CompletionItemKind::KEYWORD) => theme::SYN_KEYWORD,
-        _ => theme::TEXT_SECONDARY,
+        ) => theme::GLYPH_MODULE(),
+        Some(CompletionItemKind::KEYWORD) => theme::SYN_KEYWORD(),
+        _ => theme::TEXT_SECONDARY(),
     }
 }
 
@@ -457,13 +457,15 @@ pub struct Intel {
 /// The colour of a symbol kind's glyph, as for completion kinds (§4.28).
 fn symbol_colour(kind: SymbolKind) -> Color32 {
     match kind {
-        SymbolKind::FUNCTION | SymbolKind::METHOD | SymbolKind::CONSTRUCTOR => theme::SYN_FUNCTION,
+        SymbolKind::FUNCTION | SymbolKind::METHOD | SymbolKind::CONSTRUCTOR => {
+            theme::SYN_FUNCTION()
+        }
         SymbolKind::CLASS
         | SymbolKind::MODULE
         | SymbolKind::INTERFACE
         | SymbolKind::NAMESPACE
-        | SymbolKind::STRUCT => theme::GLYPH_MODULE,
-        _ => theme::TEXT_SECONDARY,
+        | SymbolKind::STRUCT => theme::GLYPH_MODULE(),
+        _ => theme::TEXT_SECONDARY(),
     }
 }
 
@@ -1620,7 +1622,7 @@ impl Intel {
                                     ui.allocate_exact_size(vec2(352.0, ROW_H), Sense::click());
                                 let p = ui.painter();
                                 if row == c.selected {
-                                    p.rect_filled(r, 6.0, theme::BG_PILL);
+                                    p.rect_filled(r, 6.0, theme::BG_PILL());
                                     resp.scroll_to_me(None);
                                 }
                                 p.rect_filled(
@@ -1636,7 +1638,7 @@ impl Intel {
                                     Align2::LEFT_CENTER,
                                     &item.label,
                                     theme::mono(theme::BODY),
-                                    theme::TEXT_PRIMARY,
+                                    theme::TEXT_PRIMARY(),
                                 );
                                 let detail = item
                                     .label_details
@@ -1654,7 +1656,7 @@ impl Intel {
                                             r.center().y - g.size().y / 2.0,
                                         ),
                                         g,
-                                        theme::TEXT_MUTED,
+                                        theme::TEXT_MUTED(),
                                     );
                                 }
                                 if resp.clicked() {
@@ -1708,14 +1710,14 @@ impl Intel {
         let range = param_range(sig, active);
         let mut job = LayoutJob::default();
         let font = theme::mono(theme::BODY);
-        let normal = TextFormat::simple(font.clone(), theme::TEXT_SECONDARY);
+        let normal = TextFormat::simple(font.clone(), theme::TEXT_SECONDARY());
         match range {
             Some(r) if r.end <= sig.label.len() => {
                 job.append(&sig.label[..r.start], 0.0, normal.clone());
                 job.append(
                     &sig.label[r.clone()],
                     0.0,
-                    TextFormat::simple(theme::semibold(theme::BODY), theme::TEXT_PRIMARY),
+                    TextFormat::simple(theme::semibold(theme::BODY), theme::TEXT_PRIMARY()),
                 );
                 job.append(&sig.label[r.end..], 0.0, normal);
             }
@@ -1726,7 +1728,7 @@ impl Intel {
             job.append(
                 &format!("   {}/{n}", s.which + 1),
                 0.0,
-                TextFormat::simple(theme::ui_font(theme::SMALL), theme::TEXT_MUTED),
+                TextFormat::simple(theme::ui_font(theme::SMALL), theme::TEXT_MUTED()),
             );
         }
         Area::new(Id::unique("signature"))
@@ -1739,7 +1741,7 @@ impl Intel {
                     ui.set_max_width(560.0);
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                    ui.painter().galley(r.min, g, theme::TEXT_SECONDARY);
+                    ui.painter().galley(r.min, g, theme::TEXT_SECONDARY());
                 });
             });
     }
@@ -1755,8 +1757,8 @@ impl Intel {
             .fixed_pos(r.pos)
             .show(ctx, |ui| {
                 Frame::NONE
-                    .fill(theme::BG_CODE)
-                    .stroke(Stroke::new(1.0, theme::MINT))
+                    .fill(theme::BG_CODE())
+                    .stroke(Stroke::new(1.0, theme::ACCENT()))
                     .corner_radius(4)
                     .inner_margin(Margin::symmetric(4, 3))
                     .show(ui, |ui| {
@@ -1764,7 +1766,7 @@ impl Intel {
                             egui::TextEdit::singleline(&mut r.text)
                                 .id(id)
                                 .font(theme::mono(theme::CODE_SIZE))
-                                .text_color(theme::TEXT_PRIMARY)
+                                .text_color(theme::TEXT_PRIMARY())
                                 .frame(egui::Frame::NONE)
                                 .desired_width(240.0),
                         );
@@ -1813,17 +1815,21 @@ impl Intel {
                         let (r, resp) = ui.allocate_exact_size(vec2(352.0, ROW_H), Sense::click());
                         let p = ui.painter();
                         if row == a.selected {
-                            p.rect_filled(r, 6.0, theme::BG_PILL);
+                            p.rect_filled(r, 6.0, theme::BG_PILL());
                         }
                         if preferred {
-                            p.circle_filled(pos2(r.left() + 11.0, r.center().y), 3.0, theme::MINT);
+                            p.circle_filled(
+                                pos2(r.left() + 11.0, r.center().y),
+                                3.0,
+                                theme::ACCENT(),
+                            );
                         }
                         p.text(
                             pos2(r.left() + 22.0, r.center().y),
                             Align2::LEFT_CENTER,
                             title,
                             theme::ui_font(theme::BODY),
-                            theme::TEXT_PRIMARY,
+                            theme::TEXT_PRIMARY(),
                         );
                         if resp.clicked() {
                             clicked = Some(row);
@@ -1881,8 +1887,8 @@ fn param_range(sig: &SignatureInformation, active: usize) -> Option<Range<usize>
 /// tooltip shadow (§4.28).
 fn card_frame() -> Frame {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::LINE_STRONG))
+        .fill(theme::BG_SURFACE())
+        .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
         .corner_radius(8)
         .inner_margin(Margin::same(10))
         .shadow(egui::epaint::Shadow {
@@ -1897,7 +1903,7 @@ fn one_line(ui: &Ui, text: &str, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::simple_singleline(
         text.to_owned(),
         theme::ui_font(theme::SMALL),
-        theme::TEXT_MUTED,
+        theme::TEXT_MUTED(),
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     ui.fonts_mut(|f| f.layout_job(job))

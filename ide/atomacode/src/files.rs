@@ -285,16 +285,16 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
         pos2(rect.right() - 4.0, rect.bottom()),
     );
     if cursor {
-        p.rect_filled(inset, 6.0, theme::BG_PILL);
+        p.rect_filled(inset, 6.0, theme::BG_PILL());
         if focused {
             paint::focus_ring(p, inset.shrink(2.0), 4.0);
         }
     } else if hovered && !r.message {
-        p.rect_filled(inset, 6.0, theme::BG_RAISED);
+        p.rect_filled(inset, 6.0, theme::BG_RAISED());
     }
     for k in 0..r.depth {
         let x = rect.left() + 8.0 + 12.0 * k as f32 + 6.0;
-        p.vline(x, rect.y_range(), Stroke::new(1.0, theme::INDENT_GUIDE));
+        p.vline(x, rect.y_range(), Stroke::new(1.0, theme::INDENT_GUIDE()));
     }
     let cy = rect.center().y;
     if r.expandable {
@@ -302,7 +302,7 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
             p,
             pos2(rect.left() + pad + 6.0, cy),
             r.expanded,
-            theme::TEXT_GUTTER,
+            theme::TEXT_GUTTER(),
         );
     }
     let glyph_c = pos2(rect.left() + pad + 12.0 + 7.0, cy);
@@ -312,7 +312,7 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
         RowGlyph::Class(g, dim) => paint::class_glyph(p, glyph_c, g, dim),
     }
     let (x, size, colour) = if r.message {
-        (rect.left() + pad + 12.0, theme::SMALL, theme::TEXT_MUTED)
+        (rect.left() + pad + 12.0, theme::SMALL, theme::TEXT_MUTED())
     } else {
         (
             rect.left() + pad + 32.0,
@@ -332,14 +332,14 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
     }
     if let Some(n) = r.badge {
         let g = ui.fonts_mut(|f| {
-            f.layout_no_wrap(n.to_string(), theme::ui_font(11.0), theme::TEXT_SECONDARY)
+            f.layout_no_wrap(n.to_string(), theme::ui_font(11.0), theme::TEXT_SECONDARY())
         });
         let pill = Rect::from_center_size(
             pos2(right - g.size().x / 2.0 - 6.0, cy),
             vec2(g.size().x + 12.0, 16.0),
         );
-        p.rect_filled(pill, 8.0, theme::BG_RAISED);
-        p.galley(pill.center() - g.size() / 2.0, g, theme::TEXT_SECONDARY);
+        p.rect_filled(pill, 8.0, theme::BG_RAISED());
+        p.galley(pill.center() - g.size() / 2.0, g, theme::TEXT_SECONDARY());
         right = pill.left() - 6.0;
     }
     let x = if r.job.is_some() && matches!(r.glyph, RowGlyph::None) {
@@ -357,7 +357,7 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     p.galley(pos2(x, cy - galley.size().y / 2.0), galley, colour);
     if r.dirty {
-        p.circle_filled(pos2(rect.right() - 10.0, cy), 2.5, theme::TEXT_PRIMARY);
+        p.circle_filled(pos2(rect.right() - 10.0, cy), 2.5, theme::TEXT_PRIMARY());
     }
 }
 
@@ -370,7 +370,7 @@ pub fn empty_state(ui: &mut Ui, micro: Option<&str>, lines: &[&str], detail: Opt
         ui.vertical(|ui| {
             ui.set_max_width(ui.available_width() - 8.0);
             if let Some(m) = micro {
-                paint::micro_label(ui, m, theme::TEXT_MUTED);
+                paint::micro_label(ui, m, theme::TEXT_MUTED());
                 ui.add_space(6.0);
             }
             for l in lines {
@@ -378,7 +378,7 @@ pub fn empty_state(ui: &mut Ui, micro: Option<&str>, lines: &[&str], detail: Opt
                     egui::Label::new(
                         RichText::new(*l)
                             .font(theme::ui_font(theme::BODY))
-                            .color(theme::TEXT_SECONDARY),
+                            .color(theme::TEXT_SECONDARY()),
                     )
                     .wrap(),
                 );
@@ -388,7 +388,7 @@ pub fn empty_state(ui: &mut Ui, micro: Option<&str>, lines: &[&str], detail: Opt
                     egui::Label::new(
                         RichText::new(d)
                             .font(theme::mono(theme::SMALL))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::TEXT_MUTED()),
                     )
                     .wrap(),
                 );
@@ -403,14 +403,14 @@ pub fn label_row(ui: &mut Ui, text: &str) {
     let galley = ui.fonts_mut(|f| {
         f.layout_job(paint::micro_job(
             text,
-            theme::TEXT_MUTED,
+            theme::TEXT_MUTED(),
             theme::MICRO_TRACKING,
         ))
     });
     ui.painter().galley(
         pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
         galley,
-        theme::TEXT_MUTED,
+        theme::TEXT_MUTED(),
     );
 }
 
@@ -575,11 +575,11 @@ impl FileTree {
                     depth: *depth,
                     label: &e.name,
                     colour: if e.is_dir {
-                        theme::TEXT_CODE
+                        theme::TEXT_CODE()
                     } else if active == Some(e.path.as_path()) {
-                        theme::TEXT_PRIMARY
+                        theme::TEXT_PRIMARY()
                     } else {
-                        theme::TEXT_SECONDARY
+                        theme::TEXT_SECONDARY()
                     },
                     glyph: if e.is_dir {
                         RowGlyph::None
@@ -603,7 +603,7 @@ impl FileTree {
                 Flat::Message(depth, text) => TreeRow {
                     depth: *depth,
                     label: text,
-                    colour: theme::TEXT_MUTED,
+                    colour: theme::TEXT_MUTED(),
                     glyph: RowGlyph::None,
                     expandable: false,
                     expanded: false,
@@ -776,7 +776,7 @@ mod tests {
         TreeRow {
             depth,
             label: "r",
-            colour: theme::TEXT_CODE,
+            colour: theme::TEXT_CODE(),
             glyph: RowGlyph::None,
             expandable,
             expanded,

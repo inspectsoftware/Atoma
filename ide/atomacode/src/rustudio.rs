@@ -418,17 +418,17 @@ impl InstanceTree {
                     Some(n.class.clone())
                 };
                 let colour = if script && !usable {
-                    theme::TEXT_MUTED
+                    theme::TEXT_MUTED()
                 } else if script {
                     if path.as_deref() == active {
-                        theme::TEXT_PRIMARY
+                        theme::TEXT_PRIMARY()
                     } else {
-                        theme::TEXT_SECONDARY
+                        theme::TEXT_SECONDARY()
                     }
                 } else if glyph == ClassGlyph::Container {
-                    theme::TEXT_CODE
+                    theme::TEXT_CODE()
                 } else {
-                    theme::TEXT_MUTED
+                    theme::TEXT_MUTED()
                 };
                 TreeRow {
                     depth: f.depth,
@@ -498,7 +498,7 @@ fn legend(ui: &mut Ui, rect: Rect) {
     ui.painter().hline(
         rect.x_range(),
         rect.top() + 0.5,
-        Stroke::new(1.0, theme::LINE_HAIRLINE),
+        Stroke::new(1.0, theme::LINE_HAIRLINE()),
     );
     ui.scope_builder(
         egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 0.0))),
@@ -517,7 +517,7 @@ fn legend(ui: &mut Ui, rect: Rect) {
                     ui.label(
                         egui::RichText::new(label)
                             .font(theme::ui_font(theme::CAPTION))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::TEXT_MUTED()),
                     );
                     ui.add_space(4.0);
                 }
@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(t.flatten().len(), 4);
         // Draw every state headless.
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         for _ in 0..2 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 t.ui(ui, None);

@@ -133,17 +133,17 @@ pub const TAB_TERMINAL: usize = 2;
 /// The bottom panel's sheet (§4.13): the code-coloured backdrop, then bg.panel with 16px top
 /// corners and a hairline top edge.
 pub fn sheet(painter: &egui::Painter, rect: Rect) {
-    painter.rect_filled(rect, 0.0, theme::BG_CODE);
+    painter.rect_filled(rect, 0.0, theme::BG_CODE());
     let corners = CornerRadius {
         nw: 16,
         ne: 16,
         sw: 0,
         se: 0,
     };
-    painter.rect_filled(rect, corners, theme::BG_PANEL);
+    painter.rect_filled(rect, corners, theme::BG_PANEL());
     painter.add(Shape::line(
         top_edge(rect),
-        Stroke::new(1.0, theme::LINE_HAIRLINE),
+        Stroke::new(1.0, theme::LINE_HAIRLINE()),
     ));
 }
 
@@ -156,14 +156,14 @@ pub fn bottom_tabs(ui: &mut Ui, header: Rect, tabs: &mut BottomTabs) -> f32 {
     let mut x = header.left() + 16.0;
     for (i, name) in ["Output", "Problems", "Terminal"].into_iter().enumerate() {
         let selected = tabs.selected == i;
-        let mut job = paint::micro_job(name, theme::TEXT_MUTED, theme::MICRO_TRACKING);
+        let mut job = paint::micro_job(name, theme::TEXT_MUTED(), theme::MICRO_TRACKING);
         if i == TAB_PROBLEMS && tabs.errors > 0 {
             job.append(
                 &tabs.errors.to_string(),
                 6.0,
                 TextFormat {
                     font_id: theme::semibold(theme::MICRO),
-                    color: theme::ERROR,
+                    color: theme::ERROR(),
                     ..Default::default()
                 },
             );
@@ -172,18 +172,18 @@ pub fn bottom_tabs(ui: &mut Ui, header: Rect, tabs: &mut BottomTabs) -> f32 {
         let r = Rect::from_min_size(pos2(x, header.top()), vec2(g.size().x, HEADER_H));
         let resp = ui.interact(r, Id::unique(("bottom-tab", i)), Sense::click());
         let colour = if selected {
-            theme::TEXT_PRIMARY
+            theme::TEXT_PRIMARY()
         } else if resp.hovered() {
-            theme::TEXT_SECONDARY
+            theme::TEXT_SECONDARY()
         } else {
-            theme::TEXT_MUTED
+            theme::TEXT_MUTED()
         };
         p.galley(pos2(x, cy - g.size().y / 2.0), g.clone(), colour);
         if selected {
             p.rect_filled(
                 Rect::from_center_size(pos2(r.center().x, header.bottom() - 1.0), vec2(12.0, 2.0)),
                 1.0,
-                theme::MINT,
+                theme::ACCENT(),
             );
         }
         if resp.hovered() {
@@ -427,14 +427,14 @@ impl Output {
                     Align2::CENTER_CENTER,
                     format!("Nothing from {} yet", self.name),
                     theme::ui_font(theme::BODY),
-                    theme::TEXT_PRIMARY,
+                    theme::TEXT_PRIMARY(),
                 );
                 p.text(
                     c + vec2(0.0, 10.0),
                     Align2::CENTER_CENTER,
                     "Settings problems and messages from the programs AtomaCode runs show here.",
                     theme::ui_font(theme::SMALL),
-                    theme::TEXT_MUTED,
+                    theme::TEXT_MUTED(),
                 );
             }
             return None;
@@ -475,10 +475,10 @@ impl Output {
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let style = ChipStyle {
-            fill: theme::BG_RAISED,
-            border: theme::LINE_STRONG,
-            text: theme::TEXT_SECONDARY,
-            hover_fill: Some(theme::BG_PILL),
+            fill: theme::BG_RAISED(),
+            border: theme::LINE_STRONG(),
+            text: theme::TEXT_SECONDARY(),
+            hover_fill: Some(theme::BG_PILL()),
         };
         let resp = paint::chip(
             &mut chip_ui,
@@ -524,21 +524,24 @@ impl Output {
         x += self.channel_chip(ui, x, header, channels, selected) + 8.0;
         let small = theme::ui_font(theme::SMALL);
         let (tag, tag_c, sub, sub_c) = match status {
-            _ if !self.studio => ("", theme::TEXT_MUTED, String::new(), theme::TEXT_MUTED),
-            LinkStatus::Connected { name } => {
-                ("Live", theme::MINT, name.clone(), theme::TEXT_SECONDARY)
-            }
+            _ if !self.studio => ("", theme::TEXT_MUTED(), String::new(), theme::TEXT_MUTED()),
+            LinkStatus::Connected { name } => (
+                "Live",
+                theme::ACCENT(),
+                name.clone(),
+                theme::TEXT_SECONDARY(),
+            ),
             LinkStatus::Waiting => (
                 "Offline",
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED(),
                 format!("{STUDIO_NAME} not connected"),
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED(),
             ),
             LinkStatus::PortBusy => (
                 "Offline",
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED(),
                 "port busy".to_owned(),
-                theme::ERROR,
+                theme::ERROR(),
             ),
             LinkStatus::Mismatch { other } => {
                 // The amber link chip of §4.4 in place of the tag and subtitle.
@@ -554,17 +557,17 @@ impl Output {
                     &mut chip_ui,
                     18.0,
                     ChipStyle {
-                        fill: theme::WARN_WASH,
-                        border: theme::WARN_LINE,
-                        text: theme::WARN,
+                        fill: theme::WARN_WASH(),
+                        border: theme::WARN_LINE(),
+                        text: theme::WARN(),
                         hover_fill: None,
                     },
-                    ChipGlyph::Dot(theme::WARN),
+                    ChipGlyph::Dot(theme::WARN()),
                     &format!("Project mismatch · {other}"),
                     Sense::hover(),
                     None,
                 );
-                ("", theme::TEXT_MUTED, String::new(), theme::TEXT_MUTED)
+                ("", theme::TEXT_MUTED(), String::new(), theme::TEXT_MUTED())
             }
         };
         if !tag.is_empty() {
@@ -573,24 +576,24 @@ impl Output {
         }
         // Counts, right-aligned.
         let part = |n: usize, one: &str, many: &str, c: Color32| {
-            let colour = if n == 0 { theme::TEXT_MUTED } else { c };
+            let colour = if n == 0 { theme::TEXT_MUTED() } else { c };
             (format!("{n} {}", if n == 1 { one } else { many }), colour)
         };
-        let (w, wc) = part(self.warnings, "warning", "warnings", theme::WARN);
-        let (e, ec) = part(self.errors, "error", "errors", theme::ERROR);
+        let (w, wc) = part(self.warnings, "warning", "warnings", theme::WARN());
+        let (e, ec) = part(self.errors, "error", "errors", theme::ERROR());
         let mut job = LayoutJob::default();
         job.append(&w, 0.0, TextFormat::simple(small.clone(), wc));
         job.append(
             " · ",
             0.0,
-            TextFormat::simple(small.clone(), theme::TEXT_MUTED),
+            TextFormat::simple(small.clone(), theme::TEXT_MUTED()),
         );
         job.append(&e, 0.0, TextFormat::simple(small, ec));
         let g = p.layout_job(job);
         p.galley(
             pos2(header.right() - 12.0 - g.size().x, cy - g.size().y / 2.0),
             g,
-            theme::TEXT_MUTED,
+            theme::TEXT_MUTED(),
         );
     }
 
@@ -609,66 +612,66 @@ impl Output {
                 let angle = TAU * egui::emath::easing::cubic_out(t);
                 let label = format!("Waiting for {STUDIO_NAME}");
                 let font = theme::semibold(theme::BODY);
-                let g = p.layout_no_wrap(label, font, theme::TEXT_PRIMARY);
+                let g = p.layout_no_wrap(label, font, theme::TEXT_PRIMARY());
                 let pill = Rect::from_center_size(
                     c - vec2(0.0, 10.0),
                     vec2(8.0 + 28.0 + 10.0 + g.size().x + 18.0, 44.0),
                 );
-                p.rect_filled(pill, 22.0, theme::BG_SURFACE);
+                p.rect_filled(pill, 22.0, theme::BG_SURFACE());
                 p.rect_stroke(
                     pill,
                     22.0,
-                    Stroke::new(1.0, theme::LINE_HAIRLINE),
+                    Stroke::new(1.0, theme::LINE_HAIRLINE()),
                     StrokeKind::Inside,
                 );
                 let orb_c = pos2(pill.left() + 8.0 + 14.0, pill.center().y);
-                paint::orb(p, orb_c, 28.0, 90, angle, theme::TEXT_CODE, (0.25, 0.85));
+                paint::orb(p, orb_c, 28.0, 90, angle, theme::TEXT_CODE(), (0.25, 0.85));
                 p.galley(
                     pos2(orb_c.x + 14.0 + 10.0, pill.center().y - g.size().y / 2.0),
                     g,
-                    theme::TEXT_PRIMARY,
+                    theme::TEXT_PRIMARY(),
                 );
                 p.text(
                     pos2(c.x, pill.bottom() + 14.0),
                     Align2::CENTER_CENTER,
                     format!("Output streams here once {STUDIO_NAME} connects."),
                     small,
-                    theme::TEXT_MUTED,
+                    theme::TEXT_MUTED(),
                 );
                 return;
             }
             LinkStatus::Connected { name } => (
-                theme::MINT,
+                theme::ACCENT(),
                 format!("Connected to {name}"),
                 "Output appears here when scripts run.".to_owned(),
             ),
             LinkStatus::PortBusy => (
-                theme::ERROR,
+                theme::ERROR(),
                 format!("{STUDIO_NAME} can't connect"),
                 format!("Port {port} is already in use by another program."),
             ),
             LinkStatus::Mismatch { other } => (
-                theme::WARN,
+                theme::WARN(),
                 format!("{STUDIO_NAME} has {other} open"),
                 "Lines from it still show here. Links open only files in this folder.".to_owned(),
             ),
         };
         self.waiting_since = None;
-        let g = p.layout_no_wrap(title, theme::ui_font(theme::BODY), theme::TEXT_PRIMARY);
+        let g = p.layout_no_wrap(title, theme::ui_font(theme::BODY), theme::TEXT_PRIMARY());
         let w = 6.0 + 8.0 + g.size().x;
         let left = c.x - w / 2.0;
         p.circle_filled(pos2(left + 3.0, c.y - 10.0), 3.0, dot);
         p.galley(
             pos2(left + 14.0, c.y - 10.0 - g.size().y / 2.0),
             g,
-            theme::TEXT_PRIMARY,
+            theme::TEXT_PRIMARY(),
         );
         p.text(
             pos2(c.x, c.y + 10.0),
             Align2::CENTER_CENTER,
             caption,
             small,
-            theme::TEXT_MUTED,
+            theme::TEXT_MUTED(),
         );
     }
 
@@ -728,7 +731,7 @@ impl Output {
                         ui,
                         rect,
                         "Older lines removed · keeps the last 10,000",
-                        theme::TEXT_MUTED,
+                        theme::TEXT_MUTED(),
                     );
                     continue;
                 }
@@ -736,9 +739,9 @@ impl Output {
                 match &row.kind {
                     RowKind::Separator { text, connected } => {
                         let c = if *connected {
-                            theme::MINT
+                            theme::ACCENT()
                         } else {
-                            theme::TEXT_MUTED
+                            theme::TEXT_MUTED()
                         };
                         separator(ui, rect, text, c);
                     }
@@ -768,28 +771,28 @@ impl Output {
         let label = format!("{} new lines", self.new_lines);
         let g =
             ui.painter()
-                .layout_no_wrap(label, theme::ui_font(theme::SMALL), theme::TEXT_PRIMARY);
+                .layout_no_wrap(label, theme::ui_font(theme::SMALL), theme::TEXT_PRIMARY());
         let size = vec2(10.0 + g.size().x + 6.0 + 8.0 + 10.0, 22.0);
         let rect = Rect::from_min_size(body.max - size - vec2(8.0, 8.0), size);
         let resp = ui.interact(rect, self.id.with("new-lines"), Sense::click());
         let p = ui.painter();
-        p.rect_filled(rect, 11.0, theme::BG_PILL);
+        p.rect_filled(rect, 11.0, theme::BG_PILL());
         p.rect_stroke(
             rect,
             11.0,
-            Stroke::new(1.0, theme::LINE_STRONG),
+            Stroke::new(1.0, theme::LINE_STRONG()),
             StrokeKind::Inside,
         );
         let gw = g.size().x;
         p.galley(
             pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
             g,
-            theme::TEXT_PRIMARY,
+            theme::TEXT_PRIMARY(),
         );
         paint::down_chevron(
             p,
             pos2(rect.left() + 10.0 + gw + 6.0 + 4.0, rect.center().y),
-            theme::TEXT_SECONDARY,
+            theme::TEXT_SECONDARY(),
         );
         if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -807,9 +810,9 @@ impl Output {
 fn message_job(line: &Line) -> LayoutJob {
     let font = theme::mono(theme::OUTPUT_SIZE);
     let colour = match line.level {
-        Level::Info => theme::TEXT_CODE,
-        Level::Warn => theme::WARN,
-        Level::Error => theme::ERROR,
+        Level::Info => theme::TEXT_CODE(),
+        Level::Warn => theme::WARN(),
+        Level::Error => theme::ERROR(),
     };
     let mut job = LayoutJob::default();
     let text = &line.text;
@@ -827,7 +830,7 @@ fn message_job(line: &Line) -> LayoutJob {
     match span {
         Some(s) => {
             job.append(&text[..s.start], 0.0, fmt(colour));
-            job.append(&text[s.clone()], 0.0, fmt(theme::LINK));
+            job.append(&text[s.clone()], 0.0, fmt(theme::LINK()));
             job.append(&text[s.end..], 0.0, fmt(colour));
         }
         None => job.append(text, 0.0, fmt(colour)),
@@ -847,10 +850,10 @@ fn line_row(
     let p = ui.painter();
     match line.level {
         Level::Warn => {
-            p.rect_filled(rect, 0.0, theme::WARN_WASH);
+            p.rect_filled(rect, 0.0, theme::WARN_WASH());
         }
         Level::Error => {
-            p.rect_filled(rect, 0.0, theme::ERROR_WASH);
+            p.rect_filled(rect, 0.0, theme::ERROR_WASH());
         }
         Level::Info => {}
     }
@@ -858,7 +861,7 @@ fn line_row(
         p.rect_filled(
             Rect::from_min_size(rect.min, vec2(2.0, ROW_H)),
             0.0,
-            theme::MINT,
+            theme::ACCENT(),
         );
     }
     let cy = rect.center().y;
@@ -868,7 +871,7 @@ fn line_row(
         Align2::LEFT_CENTER,
         time,
         theme::mono(theme::OUTPUT_SIZE),
-        theme::TEXT_MUTED,
+        theme::TEXT_MUTED(),
     );
     let glyph = pos2(rect.left() + 8.0 + 64.0 + 7.0, cy);
     match line.level {
@@ -882,7 +885,7 @@ fn line_row(
         let x = |b| galley.pos_from_cursor(CCursor::new(chars(b))).min.x;
         (x(s.start), x(s.end))
     });
-    p.galley(origin, galley, theme::TEXT_CODE);
+    p.galley(origin, galley, theme::TEXT_CODE());
 
     let target = line.target.as_ref()?;
     match target {
@@ -894,7 +897,7 @@ fn line_row(
                     p.hline(
                         origin.x + a..=origin.x + b,
                         y,
-                        Stroke::new(1.0, theme::LINK),
+                        Stroke::new(1.0, theme::LINK()),
                     );
                 }
             }
@@ -920,7 +923,7 @@ fn separator(ui: &Ui, rect: Rect, text: &str, colour: Color32) {
     let w = g.size().x;
     let c = rect.center();
     p.galley(pos2(c.x - w / 2.0, c.y - g.size().y / 2.0), g, colour);
-    let s = Stroke::new(1.0, theme::LINE_HAIRLINE);
+    let s = Stroke::new(1.0, theme::LINE_HAIRLINE());
     p.hline(rect.left() + 16.0..=c.x - w / 2.0 - 12.0, c.y, s);
     p.hline(c.x + w / 2.0 + 12.0..=rect.right() - 16.0, c.y, s);
 }
@@ -949,7 +952,7 @@ fn live_edge(p: &egui::Painter, rect: Rect) {
     let (l, r, y) = (rect.left() + 16.0, rect.right() - 16.0, rect.top() + 0.5);
     let m = (l + r) / 2.0;
     let mut mesh = Mesh::default();
-    let mint = |a: f32| theme::MINT.gamma_multiply(a);
+    let mint = |a: f32| theme::ACCENT().gamma_multiply(a);
     for (x, a) in [(l, 0.0), (m, 0.5), (r, 0.0)] {
         mesh.colored_vertex(pos2(x, y - 0.5), mint(a));
         mesh.colored_vertex(pos2(x, y + 0.5), mint(a));
@@ -1050,7 +1053,7 @@ mod tests {
     fn message_job_styles_the_span_and_survives_bad_spans() {
         let job = message_job(&line(Level::Error, file(1)));
         assert_eq!(job.sections.len(), 3);
-        assert_eq!(job.sections[1].format.color, theme::LINK);
+        assert_eq!(job.sections[1].format.color, theme::LINK());
         let unresolved = line(Level::Error, Some(Target::NotInFolder("X:1".into())));
         assert_eq!(
             message_job(&unresolved).sections.len(),
@@ -1096,7 +1099,7 @@ mod tests {
     #[test]
     fn panel_renders_every_state_and_clicks_jump() {
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let mut o = Output::new();
         let mut selected = 0;
         let mut tabs = BottomTabs::default();

@@ -1,75 +1,120 @@
-//! Design tokens (docs/ATOMACODE_DESIGN.md §3), fonts and the egui style (§4.1).
+//! Design tokens (ADR 0015, docs/ATOMACODE_DESIGN.md §3), fonts and the egui style (§4.1).
+//!
+//! Two prints of one palette: Paper (light) and Negative (dark). [`choose`] picks one per
+//! run, before the app is built, so every colour baked into a cached layout matches it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke};
+use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, Theme};
 
 const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-// Surfaces (§3.1).
-pub const BG_CODE: Color32 = hex(0x0C0B0E);
-pub const BG_PANEL: Color32 = hex(0x0F0E11);
-pub const BG_TRACK: Color32 = hex(0x141316);
-pub const BG_SURFACE: Color32 = hex(0x16151A);
-pub const BG_RAISED: Color32 = hex(0x1B1A1F);
-pub const BG_PILL: Color32 = hex(0x232227);
-pub const BG_PILL_HOVER: Color32 = hex(0x2C2B2E);
-pub const BG_DISABLED: Color32 = hex(0x1E1D22);
-pub const CODE_CURRENT: Color32 = hex(0x1A191F);
-pub const CODE_SELECTION: Color32 = hex(0x213229);
-pub const CODE_JUMP: Color32 = hex(0x2A1A1D);
+static NEGATIVE: AtomicBool = AtomicBool::new(false);
 
-// Lines.
-pub const LINE_HAIRLINE: Color32 = hex(0x232126);
-pub const LINE_STRONG: Color32 = hex(0x34323A);
-pub const LINE_HANDLE: Color32 = hex(0x3C393D);
-pub const INDENT_GUIDE: Color32 = hex(0x1E1D21);
+/// True when this run uses the Negative (dark) print.
+pub fn is_dark() -> bool {
+    NEGATIVE.load(Ordering::Relaxed)
+}
 
-// Text.
-pub const TEXT_PRIMARY: Color32 = hex(0xECEAE6);
-pub const TEXT_CODE: Color32 = hex(0xD7D4CF);
-pub const TEXT_SECONDARY: Color32 = hex(0xA6A2AB);
-pub const TEXT_MUTED: Color32 = hex(0x8C8892);
-/// Line numbers, chevrons and outline glyphs. Only on `BG_CODE` / `BG_PANEL` (§3.2 rules).
-pub const TEXT_GUTTER: Color32 = hex(0x827E88);
-pub const TEXT_DISABLED: Color32 = hex(0x5C5962);
+fn set_dark(dark: bool) {
+    NEGATIVE.store(dark, Ordering::Relaxed);
+}
 
-// Accents and states.
-pub const MINT: Color32 = hex(0x7EDCAA);
-pub const MINT_DOT: Color32 = hex(0x8BD7B6);
-pub const MINT_WASH: Color32 = hex(0x1C2620);
-pub const PRIMARY_FILL: Color32 = hex(0xF3F1ED);
-pub const PRIMARY_HOVER: Color32 = hex(0xFFFFFF);
-pub const PRIMARY_PRESSED: Color32 = hex(0xDAD7D1);
-pub const PRIMARY_TEXT: Color32 = hex(0x141316);
-pub const WARN: Color32 = hex(0xE9B864);
-pub const WARN_WASH: Color32 = hex(0x2A2216);
-pub const WARN_LINE: Color32 = hex(0x5A4524);
-pub const ERROR: Color32 = hex(0xF0918A);
-pub const ERROR_WASH: Color32 = hex(0x241619);
-pub const WINE: Color32 = hex(0x482A2D);
-pub const LINK: Color32 = hex(0x7FD3EA);
-pub const GLYPH_SCRIPT: Color32 = hex(0x7FD3EA);
-pub const GLYPH_LOCAL: Color32 = hex(0x9CC2FF);
-pub const GLYPH_MODULE: Color32 = hex(0xC49BFF);
+/// Each token is a function returning its Paper or Negative value.
+macro_rules! tokens {
+    ($($(#[$doc:meta])* $name:ident = $paper:literal, $negative:literal;)*) => {$(
+        $(#[$doc])*
+        #[allow(non_snake_case)]
+        #[inline]
+        pub fn $name() -> Color32 {
+            if is_dark() { hex($negative) } else { hex($paper) }
+        }
+    )*};
+}
 
-/// Connect-beam colours, head first: mint, cyan, violet, magenta; the tail fades to alpha 0 (§4.4).
-pub const BEAM: [Color32; 4] = [hex(0x7EDCAA), hex(0x5ED6E8), hex(0x8A6CFF), hex(0xE255C8)];
+tokens! {
+    // Surfaces (§3.1): paper, its darker track and the lighter code sheet.
+    BG_CODE = 0xF5F5F2, 0x0C0C0E;
+    BG_PANEL = 0xECECE8, 0x111114;
+    BG_TRACK = 0xE2E2DD, 0x17171B;
+    BG_SURFACE = 0xF5F5F2, 0x17171B;
+    BG_RAISED = 0xE2E2DD, 0x1C1C21;
+    BG_PILL = 0xDCDDE8, 0x22232F;
+    BG_PILL_HOVER = 0xD0D1DF, 0x2B2C3A;
+    BG_DISABLED = 0xE4E4E0, 0x1A1A1E;
+    CODE_CURRENT = 0xEAEAE6, 0x15151A;
+    CODE_SELECTION = 0xD9DAF0, 0x272A4D;
+    CODE_JUMP = 0xF2E1DC, 0x2A1916;
+
+    // Lines: hairline rules, stronger rules, the ink line for handles and frames.
+    LINE_HAIRLINE = 0xD3D3D8, 0x27282E;
+    LINE_STRONG = 0xB4B5BE, 0x3C3D46;
+    LINE_HANDLE = 0x83848F, 0x5F606B;
+    INDENT_GUIDE = 0xE3E3E6, 0x1B1B20;
+
+    // Ink.
+    TEXT_PRIMARY = 0x141418, 0xE7E7E2;
+    TEXT_CODE = 0x1E1E24, 0xD9D9D3;
+    TEXT_SECONDARY = 0x3B3C45, 0xB8B9C0;
+    TEXT_MUTED = 0x5E5F6A, 0x8E8F9A;
+    /// Line numbers, chevrons and outline glyphs. Only on `BG_CODE` / `BG_PANEL` (§3.2 rules).
+    TEXT_GUTTER = 0x66676F, 0x82838E;
+    TEXT_DISABLED = 0x9A9BA4, 0x55565F;
+
+    /// The one spot colour: caret, focus, live and selected states.
+    ACCENT = 0x3A40C4, 0xA3A8FF;
+    ACCENT_DOT = 0x3A40C4, 0xA3A8FF;
+    ACCENT_WASH = 0xDEDFF2, 0x20223A;
+    /// The primary button is ink.
+    PRIMARY_FILL = 0x141418, 0xE7E7E2;
+    PRIMARY_HOVER = 0x3B3C45, 0xFFFFFF;
+    PRIMARY_PRESSED = 0x000000, 0xCFCFC9;
+    PRIMARY_TEXT = 0xF5F5F2, 0x111114;
+    WARN = 0x8A5A00, 0xE6AE48;
+    WARN_WASH = 0xF1E8D4, 0x2A2216;
+    WARN_LINE = 0xCDB27A, 0x5A4524;
+    ERROR = 0xB83A24, 0xFF8A70;
+    ERROR_WASH = 0xF3E2DD, 0x2A1816;
+    ERROR_LINE = 0xDDA79B, 0x5A2C26;
+    LINK = 0x3A40C4, 0xA3A8FF;
+    GLYPH_SCRIPT = 0x3A40C4, 0xA3A8FF;
+    GLYPH_LOCAL = 0x2E7D6E, 0x6FCFBB;
+    GLYPH_MODULE = 0x8B4BA8, 0xC9A0E8;
+
+    // Luau syntax (§3.6).
+    SYN_DEFAULT = 0x1E1E24, 0xD9D9D3;
+    SYN_KEYWORD = 0x4A2C8A, 0xC3A6FF;
+    SYN_STRING = 0x3A40C4, 0xA3A8FF;
+    SYN_NUMBER = 0x9A3B6E, 0xF0A0C8;
+    SYN_COMMENT = 0x66676F, 0x8E8F9A;
+    SYN_FUNCTION = 0x1F5F8B, 0x8EC7F0;
+    SYN_BUILTIN = 0x3B3C45, 0xB8B9C0;
+    SYN_TYPE = 0x2E6B60, 0x93D3C3;
+    SYN_OPERATOR = 0x5E5F6A, 0xA6A7AF;
+}
+
+/// Connect-beam colours, head first; the tail fades to alpha 0 (§4.4).
+#[allow(non_snake_case)]
+pub fn BEAM() -> [Color32; 4] {
+    if is_dark() {
+        [hex(0xA3A8FF), hex(0x8D92F0), hex(0x5D6080), hex(0x3C3D46)]
+    } else {
+        [hex(0x3A40C4), hex(0x6E74D8), hex(0x8E91AE), hex(0xB4B5BE)]
+    }
+}
+
 /// Metal ring ramp, two cycles around the hero pill (§4.17).
-pub const METAL: [Color32; 4] = [hex(0xFFFFFF), hex(0xB9B6BE), hex(0x5A5760), hex(0xF3F1ED)];
-
-// Luau syntax (§3.6).
-pub const SYN_DEFAULT: Color32 = hex(0xD7D4CF);
-pub const SYN_KEYWORD: Color32 = hex(0xC49BFF);
-pub const SYN_STRING: Color32 = hex(0xE6C07B);
-pub const SYN_NUMBER: Color32 = hex(0xF29CC8);
-pub const SYN_COMMENT: Color32 = hex(0x9A96A1);
-pub const SYN_FUNCTION: Color32 = hex(0x7FD3EA);
-pub const SYN_BUILTIN: Color32 = hex(0x9CC2FF);
-pub const SYN_TYPE: Color32 = hex(0x94D6C4);
-pub const SYN_OPERATOR: Color32 = hex(0xA8A4AE);
+#[allow(non_snake_case)]
+pub fn METAL() -> [Color32; 4] {
+    if is_dark() {
+        [hex(0xFFFFFF), hex(0xB9B6BE), hex(0x5A5760), hex(0xF3F1ED)]
+    } else {
+        [hex(0xFFFFFF), hex(0xA7A8B2), hex(0x3B3C45), hex(0xE2E2DD)]
+    }
+}
 
 // Sizes (§3.4, §3.5).
 pub const CODE_SIZE: f32 = 14.0;
@@ -80,11 +125,13 @@ pub const TREE_ROW: f32 = 22.0;
 pub const BODY: f32 = 13.0;
 pub const SMALL: f32 = 12.0;
 pub const CAPTION: f32 = 11.5;
-pub const MICRO: f32 = 10.5;
-pub const MICRO_TRACKING: f32 = 1.2;
+pub const MICRO: f32 = 10.0;
+pub const MICRO_TRACKING: f32 = 0.4;
 
-/// egui font family name for the semibold UI face.
+/// egui font family names beyond Proportional and Monospace.
 pub const SEMIBOLD: &str = "semibold";
+pub const LABEL: &str = "label";
+pub const DISPLAY: &str = "display";
 
 pub fn ui_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -98,23 +145,25 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
-/// Fonts are read from the system at start; each list is tried in order and a missing
-/// file falls through to egui's built-in fonts (§3.5). No fonts are bundled.
-const UI_FONTS: &[&str] = &[
+/// Martian Mono: the uppercase micro labels.
+pub fn label(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(LABEL.into()))
+}
+
+/// The bundled faces (OFL, notices in installer/third-party).
+const GEIST: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
+const GEIST_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
+const GEIST_MONO: &[u8] = include_bytes!("../assets/fonts/GeistMono-Regular.ttf");
+const MARTIAN: &[u8] = include_bytes!("../assets/fonts/MartianMono-NrMd.ttf");
+const GRENZE: &[u8] = include_bytes!("../assets/fonts/GrenzeGotisch-Bold.ttf");
+
+/// System faces after the bundled ones, for scripts Geist lacks; a missing file is skipped.
+const UI_FALLBACK: &[&str] = &[
     r"C:\Windows\Fonts\segoeui.ttf",
-    "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
-    "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ];
-const UI_SEMIBOLD_FONTS: &[&str] = &[
-    r"C:\Windows\Fonts\seguisb.ttf",
-    "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf",
-    "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
-];
-const MONO_FONTS: &[&str] = &[
-    r"C:\Windows\Fonts\CascadiaMono.ttf",
-    r"C:\Windows\Fonts\CascadiaCode.ttf",
+const MONO_FALLBACK: &[&str] = &[
     r"C:\Windows\Fonts\consola.ttf",
-    "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
 ];
 
@@ -124,57 +173,70 @@ fn first_readable(paths: &[&str]) -> Option<Vec<u8>> {
 
 fn fonts() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
-    let builtin_prop = defs
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-    let builtin_mono = defs
-        .families
-        .get(&FontFamily::Monospace)
-        .cloned()
-        .unwrap_or_default();
-    let mut semibold_chain = Vec::new();
+    let builtin =
+        |defs: &FontDefinitions, f: FontFamily| defs.families.get(&f).cloned().unwrap_or_default();
+    let builtin_prop = builtin(&defs, FontFamily::Proportional);
+    let builtin_mono = builtin(&defs, FontFamily::Monospace);
+    for (name, bytes) in [
+        ("geist", GEIST),
+        ("geist-semibold", GEIST_SEMIBOLD),
+        ("geist-mono", GEIST_MONO),
+        ("martian", MARTIAN),
+        ("grenze", GRENZE),
+    ] {
+        defs.font_data
+            .insert(name.into(), Arc::new(FontData::from_static(bytes)));
+    }
+    let mut ui_tail = Vec::new();
+    if let Some(bytes) = first_readable(UI_FALLBACK) {
+        defs.font_data
+            .insert("ui-fallback".into(), Arc::new(FontData::from_owned(bytes)));
+        ui_tail.push("ui-fallback".to_string());
+    }
+    ui_tail.extend(builtin_prop);
+    let mut mono_tail = Vec::new();
+    if let Some(bytes) = first_readable(MONO_FALLBACK) {
+        defs.font_data.insert(
+            "mono-fallback".into(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        mono_tail.push("mono-fallback".to_string());
+    }
+    mono_tail.extend(builtin_mono);
 
-    if let Some(bytes) = first_readable(UI_FONTS) {
-        defs.font_data
-            .insert("ui".into(), Arc::new(FontData::from_owned(bytes)));
-        defs.families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "ui".into());
-    } else {
-        eprintln!("atomacode: no system UI font found, using egui's built-in font");
-    }
-    if let Some(bytes) = first_readable(UI_SEMIBOLD_FONTS) {
-        defs.font_data
-            .insert("ui-semibold".into(), Arc::new(FontData::from_owned(bytes)));
-        semibold_chain.push("ui-semibold".to_string());
-    }
-    if defs.font_data.contains_key("ui") {
-        semibold_chain.push("ui".to_string());
-    }
-    semibold_chain.extend(builtin_prop);
+    let chain = |head: &[&str], tail: &[String]| -> Vec<String> {
+        head.iter()
+            .map(|s| s.to_string())
+            .chain(tail.iter().cloned())
+            .collect()
+    };
     defs.families
-        .insert(FontFamily::Name(SEMIBOLD.into()), semibold_chain);
-
-    if let Some(bytes) = first_readable(MONO_FONTS) {
-        defs.font_data
-            .insert("mono".into(), Arc::new(FontData::from_owned(bytes)));
-        let mut chain = vec!["mono".to_string()];
-        chain.extend(builtin_mono);
-        defs.families.insert(FontFamily::Monospace, chain);
-    } else {
-        eprintln!("atomacode: no system monospace font found, using egui's built-in font");
-    }
+        .insert(FontFamily::Proportional, chain(&["geist"], &ui_tail));
+    defs.families.insert(
+        FontFamily::Name(SEMIBOLD.into()),
+        chain(&["geist-semibold", "geist"], &ui_tail),
+    );
+    defs.families
+        .insert(FontFamily::Monospace, chain(&["geist-mono"], &mono_tail));
+    defs.families.insert(
+        FontFamily::Name(LABEL.into()),
+        chain(&["martian", "geist-mono"], &mono_tail),
+    );
+    defs.families.insert(
+        FontFamily::Name(DISPLAY.into()),
+        chain(&["grenze", "geist"], &ui_tail),
+    );
     defs
 }
 
-/// Installs fonts and the dark style. Call once, before the first frame.
-pub fn install(ctx: &egui::Context) {
+/// Picks this run's print, then installs the fonts and its style. Call once, on the first
+/// frame (when egui knows the OS theme) and before anything caches a coloured layout.
+pub fn choose(ctx: &egui::Context, dark: bool) {
+    set_dark(dark);
+    let theme = if dark { Theme::Dark } else { Theme::Light };
     ctx.set_fonts(fonts());
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| {
+    ctx.set_theme(theme);
+    ctx.style_mut_of(theme, |style| {
         style
             .text_styles
             .insert(egui::TextStyle::Body, ui_font(BODY));
@@ -198,34 +260,79 @@ pub fn install(ctx: &egui::Context) {
         style.interaction.tooltip_delay = 0.5;
 
         let v = &mut style.visuals;
-        v.dark_mode = true;
-        v.panel_fill = BG_PANEL;
-        v.window_fill = BG_SURFACE;
-        v.extreme_bg_color = BG_CODE;
-        v.code_bg_color = BG_CODE;
-        v.faint_bg_color = BG_RAISED;
-        v.hyperlink_color = LINK;
-        v.warn_fg_color = WARN;
-        v.error_fg_color = ERROR;
-        v.selection.bg_fill = CODE_SELECTION;
-        v.selection.stroke = Stroke::new(1.0, TEXT_PRIMARY);
-        v.text_cursor.stroke = Stroke::new(2.0, MINT);
+        v.dark_mode = dark;
+        v.panel_fill = BG_PANEL();
+        v.window_fill = BG_SURFACE();
+        v.extreme_bg_color = BG_CODE();
+        v.code_bg_color = BG_CODE();
+        v.faint_bg_color = BG_RAISED();
+        v.hyperlink_color = LINK();
+        v.warn_fg_color = WARN();
+        v.error_fg_color = ERROR();
+        v.selection.bg_fill = CODE_SELECTION();
+        v.selection.stroke = Stroke::new(1.0, TEXT_PRIMARY());
+        v.text_cursor.stroke = Stroke::new(2.0, ACCENT());
         v.text_cursor.blink = false;
-        v.window_stroke = Stroke::new(1.0, LINE_STRONG);
-        v.window_corner_radius = egui::CornerRadius::same(16);
+        v.window_stroke = Stroke::new(1.0, LINE_STRONG());
+        v.window_corner_radius = egui::CornerRadius::ZERO;
+        v.menu_corner_radius = egui::CornerRadius::ZERO;
         v.window_shadow = Shadow {
-            offset: [0, 12],
-            blur: 32,
+            offset: [0, 10],
+            blur: 28,
             spread: 0,
-            color: Color32::from_black_alpha(153),
+            color: Color32::from_black_alpha(if dark { 150 } else { 46 }),
         };
         v.popup_shadow = v.window_shadow;
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE_HAIRLINE);
-        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_CODE);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_SECONDARY);
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
-        v.widgets.inactive.weak_bg_fill = BG_RAISED;
-        v.widgets.hovered.weak_bg_fill = BG_PILL;
-        v.widgets.active.weak_bg_fill = BG_PILL;
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = egui::CornerRadius::ZERO;
+        }
+        v.widgets.noninteractive.bg_fill = BG_PANEL();
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE_HAIRLINE());
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_CODE());
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_SECONDARY());
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
+        v.widgets.active.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY());
+        v.widgets.inactive.bg_fill = BG_RAISED();
+        v.widgets.inactive.weak_bg_fill = BG_RAISED();
+        v.widgets.hovered.bg_fill = BG_PILL();
+        v.widgets.hovered.weak_bg_fill = BG_PILL();
+        v.widgets.active.bg_fill = BG_PILL();
+        v.widgets.active.weak_bg_fill = BG_PILL();
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, LINE_STRONG());
+        v.widgets.active.bg_stroke = Stroke::new(1.0, LINE_HANDLE());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The print flag is global, so tests never flip it: other tests read tokens in parallel.
+    #[test]
+    fn bundled_fonts_load() {
+        let defs = fonts();
+        for f in ["geist", "geist-semibold", "geist-mono", "martian", "grenze"] {
+            assert!(defs.font_data.contains_key(f), "{f}");
+        }
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let display = FontId::new(20.0, FontFamily::Name(DISPLAY.into()));
+            for family in [label(10.0), display, mono(14.0), semibold(13.0)] {
+                assert!(
+                    ui.fonts_mut(|f| f.layout_no_wrap("Ab".into(), family, Color32::BLACK))
+                        .size()
+                        .x
+                        > 0.0
+                );
+            }
+        });
+        out.textures_delta.clear();
+    }
 }

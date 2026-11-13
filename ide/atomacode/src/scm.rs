@@ -140,7 +140,7 @@ impl ScmView {
             if git.busy > 0 {
                 ui.label(
                     RichText::new("Working…")
-                        .color(theme::TEXT_MUTED)
+                        .color(theme::TEXT_MUTED())
                         .size(theme::SMALL),
                 );
             }
@@ -203,7 +203,7 @@ fn section(
         Align2::LEFT_CENTER,
         format!("{}  {}", title.to_uppercase(), items.len()),
         theme::ui_font(theme::MICRO),
-        theme::TEXT_MUTED,
+        theme::TEXT_MUTED(),
     );
     if let (Some(b), Some(s)) = (button, stage)
         && action_button(ui, head, b, resp.hovered(), (title, usize::MAX))
@@ -218,7 +218,7 @@ fn section(
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
         let p = ui.painter();
         if resp.hovered() {
-            p.rect_filled(r, 0.0, theme::BG_RAISED);
+            p.rect_filled(r, 0.0, theme::BG_RAISED());
         }
         let letter = if stage == Some(false) {
             c.x
@@ -242,7 +242,7 @@ fn section(
                 Align2::LEFT_CENTER,
                 dir,
                 theme::ui_font(11.5),
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED(),
             );
         }
         p.text(
@@ -279,14 +279,14 @@ fn action_button(ui: &mut Ui, row: Rect, glyph: char, hovered: bool, key: (&str,
     if hovered || resp.hovered() {
         let p = ui.painter();
         if resp.hovered() {
-            p.rect_filled(r, 4.0, theme::BG_PILL);
+            p.rect_filled(r, 4.0, theme::BG_PILL());
         }
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
             glyph.to_string(),
             theme::ui_font(theme::BODY),
-            theme::TEXT_SECONDARY,
+            theme::TEXT_SECONDARY(),
         );
         let tip = if glyph == '+' { "Stage" } else { "Unstage" };
         return resp.on_hover_text(tip).clicked();

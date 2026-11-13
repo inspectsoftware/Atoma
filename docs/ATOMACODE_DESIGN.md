@@ -1,6 +1,7 @@
 # AtomaCode v1 UI design spec
 
 - Status: **draft for owner review** (2026-11-09).
+- **Superseded look (2026-11-14):** ADR 0015 replaces the "Mint Hairline" world of §1 and the values of §3 with the paper-and-ink redesign (Paper and Negative prints, bundled fonts, square corners). `theme.rs` and ADR 0015 own the colours and fonts until §3 is rewritten. Layout (§2), behaviour and the component structure below still hold.
 - Inspiration: two reference videos supplied by the owner (Video A, a reel of animated dark UI components; Video B, a cinema seat-booking phone app).
 - Method: three independent designs ("Cinematic calm", "Living components", "Workhorse"), each scored by three judges (fidelity to the references, daily usability, egui feasibility), then synthesized into this spec.
 - Scope: the approved AtomaCode v1 plan (ADR 0005). Where this spec conflicted with that plan, the plan won. Those edits are marked **(plan)**.

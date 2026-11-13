@@ -76,37 +76,37 @@ pub fn pill_colours(kind: PillKind, hovered: bool, pressed: bool) -> (Color32, C
     let none = Color32::TRANSPARENT;
     let ghostly = |text| {
         let fill = if pressed {
-            theme::BG_PILL
+            theme::BG_PILL()
         } else if hovered {
-            theme::BG_RAISED
+            theme::BG_RAISED()
         } else {
             none
         };
-        (fill, theme::LINE_STRONG, text)
+        (fill, theme::LINE_STRONG(), text)
     };
     match kind {
         PillKind::Primary => {
             let fill = if pressed {
-                theme::PRIMARY_PRESSED
+                theme::PRIMARY_PRESSED()
             } else if hovered {
-                theme::PRIMARY_HOVER
+                theme::PRIMARY_HOVER()
             } else {
-                theme::PRIMARY_FILL
+                theme::PRIMARY_FILL()
             };
-            (fill, none, theme::PRIMARY_TEXT)
+            (fill, none, theme::PRIMARY_TEXT())
         }
-        PillKind::Outlined => ghostly(theme::TEXT_PRIMARY),
-        PillKind::Danger => ghostly(theme::ERROR),
+        PillKind::Outlined => ghostly(theme::TEXT_PRIMARY()),
+        PillKind::Danger => ghostly(theme::ERROR()),
         PillKind::Ghost => {
-            let (fill, _, _) = ghostly(theme::TEXT_PRIMARY);
+            let (fill, _, _) = ghostly(theme::TEXT_PRIMARY());
             let text = if hovered || pressed {
-                theme::TEXT_PRIMARY
+                theme::TEXT_PRIMARY()
             } else {
-                theme::TEXT_SECONDARY
+                theme::TEXT_SECONDARY()
             };
             (fill, none, text)
         }
-        PillKind::Disabled => (theme::BG_DISABLED, none, theme::TEXT_DISABLED),
+        PillKind::Disabled => (theme::BG_DISABLED(), none, theme::TEXT_DISABLED()),
     }
 }
 
@@ -141,15 +141,15 @@ pub fn hero_pill(ui: &mut Ui, id: Id, label: &str) -> Response {
     resp
 }
 
-/// An uppercase, letter-spaced micro label job (§4.6): semibold 10.5, `tracking` extra
-/// letter spacing (1.2 normally, 2.4 for the hero label). Converts `text` to uppercase.
+/// An uppercase micro label job (§4.6, ADR 0015): Martian Mono 10, `tracking` extra letter
+/// spacing (`MICRO_TRACKING` normally, more for the hero label). Converts `text` to uppercase.
 pub fn micro_job(text: &str, color: Color32, tracking: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.append(
         &text.to_uppercase(),
         0.0,
         TextFormat {
-            font_id: theme::semibold(theme::MICRO),
+            font_id: theme::label(theme::MICRO),
             color,
             extra_letter_spacing: tracking,
             ..Default::default()
@@ -227,7 +227,7 @@ pub fn chip(
         ChipGlyph::DottedRing => {
             for k in 0..8 {
                 let a = k as f32 * PI / 4.0;
-                p.circle_filled(gc + 3.5 * vec2(a.cos(), a.sin()), 0.8, theme::TEXT_GUTTER);
+                p.circle_filled(gc + 3.5 * vec2(a.cos(), a.sin()), 0.8, theme::TEXT_GUTTER());
             }
         }
         ChipGlyph::Dot(c) => {
@@ -248,10 +248,10 @@ pub fn chip(
             .collect();
             p.add(Shape::closed_line(
                 pts,
-                Stroke::new(1.2, theme::TEXT_GUTTER),
+                Stroke::new(1.2, theme::TEXT_GUTTER()),
             ));
         }
-        ChipGlyph::Chevron => down_chevron(p, gc, theme::TEXT_GUTTER),
+        ChipGlyph::Chevron => down_chevron(p, gc, theme::TEXT_GUTTER()),
     }
     p.galley(
         pos2(
@@ -401,11 +401,11 @@ pub fn segmented(
     let t = egui::emath::easing::cubic_out(lin);
     let pos = from + t * (target - from);
     let p = ui.painter();
-    p.rect_filled(rect, 13.0, theme::BG_TRACK);
+    p.rect_filled(rect, 13.0, theme::BG_TRACK());
     p.rect_stroke(
         rect,
         13.0,
-        Stroke::new(1.0, theme::LINE_HAIRLINE),
+        Stroke::new(1.0, theme::LINE_HAIRLINE()),
         StrokeKind::Inside,
     );
     let (x0, x1) = segment_pill_edges(
@@ -417,11 +417,11 @@ pub fn segmented(
         target > from,
     );
     let pill_rect = Rect::from_x_y_ranges(x0..=x1, rect.top() + 2.0..=rect.bottom() - 2.0);
-    p.rect_filled(pill_rect, 11.0, theme::BG_PILL);
+    p.rect_filled(pill_rect, 11.0, theme::BG_PILL());
     p.rect_stroke(
         pill_rect,
         11.0,
-        Stroke::new(1.0, theme::LINE_STRONG),
+        Stroke::new(1.0, theme::LINE_STRONG()),
         StrokeKind::Inside,
     );
     let hover_i = resp.hover_pos().map(|h| index_at(h.x));
@@ -429,9 +429,9 @@ pub fn segmented(
     for (i, (glyph, _)) in segments.iter().enumerate() {
         let c = pos2(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
         let colour = if i == *selected || hover_i == Some(i) {
-            theme::TEXT_PRIMARY
+            theme::TEXT_PRIMARY()
         } else {
-            theme::TEXT_SECONDARY
+            theme::TEXT_SECONDARY()
         };
         view_glyph(p, c, *glyph, colour);
     }
@@ -509,7 +509,7 @@ pub fn arc(
         for i in 0..=SEGMENTS {
             let t = i as f32 / SEGMENTS as f32;
             let (p, n) = at(t);
-            let c = theme::PRIMARY_FILL.gamma_multiply(alpha(t));
+            let c = theme::PRIMARY_FILL().gamma_multiply(alpha(t));
             mesh.colored_vertex(p - n * (half + 1.0), Color32::TRANSPARENT);
             mesh.colored_vertex(p - n * half, c);
             mesh.colored_vertex(p + n * half, c);
@@ -533,7 +533,7 @@ pub fn arc(
         for i in 0..=SEGMENTS {
             let t = i as f32 / SEGMENTS as f32;
             let (p, _) = at(t);
-            let c = theme::PRIMARY_FILL.gamma_multiply(spill_alpha * (PI * t).sin().max(0.0));
+            let c = theme::PRIMARY_FILL().gamma_multiply(spill_alpha * (PI * t).sin().max(0.0));
             mesh.colored_vertex(p, c);
             mesh.colored_vertex(p + vec2(0.0, spill_h), Color32::TRANSPARENT);
             if i > 0 {
@@ -676,9 +676,9 @@ pub fn beam(painter: &Painter, rect: Rect, radius: f32, t: f32) {
     let steps = (tail / 2.0).ceil().max(1.0) as usize;
     let colour_at = |u: f32| {
         // u: 0 at the head, 1 at the tail end.
-        let f = u * (theme::BEAM.len() - 1) as f32;
-        let i = (f as usize).min(theme::BEAM.len() - 2);
-        lerp_colour(theme::BEAM[i], theme::BEAM[i + 1], f - i as f32).gamma_multiply(1.0 - u)
+        let f = u * (theme::BEAM().len() - 1) as f32;
+        let i = (f as usize).min(theme::BEAM().len() - 2);
+        lerp_colour(theme::BEAM()[i], theme::BEAM()[i + 1], f - i as f32).gamma_multiply(1.0 - u)
     };
     let samples = |alpha: f32| -> Vec<(Pos2, Vec2, Color32)> {
         (0..=steps)
@@ -709,7 +709,7 @@ pub fn metal_ring(painter: &Painter, rect: Rect, radius: f32, phase: f32) {
             let a = (p.y - c.y).atan2(p.x - c.x) + phase;
             let f = (a / std::f32::consts::TAU * 2.0).rem_euclid(1.0) * 4.0;
             let i = f as usize % 4;
-            let colour = lerp_colour(theme::METAL[i], theme::METAL[(i + 1) % 4], f.fract());
+            let colour = lerp_colour(theme::METAL()[i], theme::METAL()[(i + 1) % 4], f.fract());
             (p, normal, colour)
         })
         .collect();
@@ -723,7 +723,7 @@ pub fn focus_ring(painter: &Painter, rect: Rect, radius: f32) {
     painter.rect_stroke(
         rect.expand(2.0),
         radius + 2.0,
-        Stroke::new(1.5, theme::MINT.gamma_multiply(0.7)),
+        Stroke::new(1.5, theme::ACCENT().gamma_multiply(0.7)),
         StrokeKind::Middle,
     );
 }
@@ -777,11 +777,11 @@ pub fn warn_glyph(painter: &Painter, center: Pos2) {
         center + vec2(3.5, 3.0),
         center + vec2(-3.5, 3.0),
     ];
-    painter.add(Shape::convex_polygon(pts, theme::WARN, Stroke::NONE));
+    painter.add(Shape::convex_polygon(pts, theme::WARN(), Stroke::NONE));
 }
 
 pub fn error_glyph(painter: &Painter, center: Pos2) {
-    painter.circle_filled(center, 3.5, theme::ERROR);
+    painter.circle_filled(center, 3.5, theme::ERROR());
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -813,18 +813,18 @@ pub fn file_glyph(painter: &Painter, center: Pos2, kind: FileGlyph) {
     let r = Rect::from_center_size(center, vec2(7.0, 7.0));
     match kind {
         FileGlyph::Luau => {
-            painter.rect_filled(r, 2.0, theme::GLYPH_MODULE);
+            painter.rect_filled(r, 2.0, theme::GLYPH_MODULE());
         }
         FileGlyph::Json => {
             painter.rect_stroke(
                 r,
                 2.0,
-                Stroke::new(1.2, theme::TEXT_SECONDARY),
+                Stroke::new(1.2, theme::TEXT_SECONDARY()),
                 StrokeKind::Inside,
             );
         }
         FileGlyph::Other => {
-            painter.rect_filled(r, 2.0, theme::TEXT_DISABLED);
+            painter.rect_filled(r, 2.0, theme::TEXT_DISABLED());
         }
     }
 }
@@ -881,10 +881,10 @@ pub fn class_glyph(painter: &Painter, center: Pos2, glyph: ClassGlyph, dim: bool
     match glyph {
         ClassGlyph::Script => {
             let r = Rect::from_center_size(center, vec2(9.0, 9.0));
-            painter.rect_filled(r, 2.0, theme::GLYPH_SCRIPT.gamma_multiply(a));
+            painter.rect_filled(r, 2.0, theme::GLYPH_SCRIPT().gamma_multiply(a));
         }
         ClassGlyph::LocalScript => {
-            painter.circle_filled(center, 4.5, theme::GLYPH_LOCAL.gamma_multiply(a));
+            painter.circle_filled(center, 4.5, theme::GLYPH_LOCAL().gamma_multiply(a));
         }
         ClassGlyph::ModuleScript => {
             let pts = vec![
@@ -895,7 +895,7 @@ pub fn class_glyph(painter: &Painter, center: Pos2, glyph: ClassGlyph, dim: bool
             ];
             painter.add(Shape::convex_polygon(
                 pts,
-                theme::GLYPH_MODULE.gamma_multiply(a),
+                theme::GLYPH_MODULE().gamma_multiply(a),
                 Stroke::NONE,
             ));
         }
@@ -904,12 +904,12 @@ pub fn class_glyph(painter: &Painter, center: Pos2, glyph: ClassGlyph, dim: bool
             painter.rect_stroke(
                 r,
                 1.0,
-                Stroke::new(1.2, theme::TEXT_GUTTER.gamma_multiply(a)),
+                Stroke::new(1.2, theme::TEXT_GUTTER().gamma_multiply(a)),
                 StrokeKind::Inside,
             );
         }
         ClassGlyph::Other => {
-            painter.circle_filled(center, 2.0, theme::TEXT_DISABLED.gamma_multiply(a));
+            painter.circle_filled(center, 2.0, theme::TEXT_DISABLED().gamma_multiply(a));
         }
     }
 }
@@ -994,34 +994,34 @@ mod tests {
         let none = Color32::TRANSPARENT;
         assert_eq!(
             pill_colours(PillKind::Primary, false, false),
-            (theme::PRIMARY_FILL, none, theme::PRIMARY_TEXT)
+            (theme::PRIMARY_FILL(), none, theme::PRIMARY_TEXT())
         );
         assert_eq!(
             pill_colours(PillKind::Primary, true, false).0,
-            theme::PRIMARY_HOVER
+            theme::PRIMARY_HOVER()
         );
         assert_eq!(
             pill_colours(PillKind::Primary, true, true).0,
-            theme::PRIMARY_PRESSED
+            theme::PRIMARY_PRESSED()
         );
         assert_eq!(
             pill_colours(PillKind::Danger, false, false),
-            (none, theme::LINE_STRONG, theme::ERROR)
+            (none, theme::LINE_STRONG(), theme::ERROR())
         );
         assert_eq!(
             pill_colours(PillKind::Ghost, true, false),
-            (theme::BG_RAISED, none, theme::TEXT_PRIMARY)
+            (theme::BG_RAISED(), none, theme::TEXT_PRIMARY())
         );
         assert_eq!(
             pill_colours(PillKind::Disabled, true, true),
-            (theme::BG_DISABLED, none, theme::TEXT_DISABLED)
+            (theme::BG_DISABLED(), none, theme::TEXT_DISABLED())
         );
     }
 
     #[test]
     fn widgets_draw_and_respond() {
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let mut sel = 0usize;
         let mut clicks = (false, false);
         let frame = |events: Vec<egui::Event>, sel: &mut usize, clicks: &mut (bool, bool)| {
@@ -1044,14 +1044,14 @@ mod tests {
                 clicks.0 |= pill(ui, "Off", PillKind::Disabled, PillSize::Inline).clicked();
                 hero_pill(ui, Id::unique("hero"), "Open folder");
                 let style = ChipStyle {
-                    fill: theme::BG_RAISED,
-                    border: theme::LINE_STRONG,
-                    text: theme::TEXT_SECONDARY,
+                    fill: theme::BG_RAISED(),
+                    border: theme::LINE_STRONG(),
+                    text: theme::TEXT_SECONDARY(),
                     hover_fill: None,
                 };
                 for g in [
                     ChipGlyph::DottedRing,
-                    ChipGlyph::Dot(theme::MINT),
+                    ChipGlyph::Dot(theme::ACCENT()),
                     ChipGlyph::Folder,
                 ] {
                     clicks.1 |=
@@ -1063,7 +1063,7 @@ mod tests {
                     28.0,
                     90,
                     0.3,
-                    theme::TEXT_CODE,
+                    theme::TEXT_CODE(),
                     (0.25, 0.85),
                 );
             });

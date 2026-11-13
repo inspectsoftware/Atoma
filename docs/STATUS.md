@@ -524,6 +524,16 @@ Record each decision as an ADR in `docs/decisions/`.
       - the `main` chip;
       - the tree's amber `M`.
     - **Not checked yet:** committing by hand in the running app; macOS and Linux (CI runs the temp-repo test).
+  - **M9b is parked** on the local branch `wip/m9b` (hunks, branches, remotes, blame; unfinished), while the redesign goes first (owner, 2026-11-14).
+  - **Redesign R1 (ADR 0015), 2026-11-14:**
+    - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.
+    - **Setting:** `[editor] theme = "system" | "light" | "dark"` (`settings.rs`). The print is chosen on the first frame, and the app is built on the second (`main.rs`, `Boot`).
+    - **Fonts:** Geist, Geist Mono, Martian Mono and Grenze Gotisch, bundled (`assets/fonts`), with their OFL notices in `installer/third-party`.
+    - **Labels and terminal:** micro labels in Martian Mono, and the terminal's Paper ANSI palette.
+    - **egui widgets** have square corners.
+    - **Tests:** 200 pass (1 new: the bundled fonts load); 16 ignored. Clippy and fmt are clean.
+    - **Visual check:** `--screenshot` captures of a scratch project in both prints, with the theme forced through `ATOMACODE_CONFIG_DIR`.
+    - **Not yet (R2):** the frame and header, the side rail, tabs, the bottom tabs, the status bar, the agent header, and square pills and chips. The old warm screen arc is still drawn.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

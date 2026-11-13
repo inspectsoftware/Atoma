@@ -113,11 +113,48 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "AtomaCode",
         options,
-        Box::new(move |cc| {
-            theme::install(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(cc, args)))
-        }),
+        Box::new(move |_cc| Ok(Box::new(Boot::Start(Some(args))))),
     )
+}
+
+/// Builds the app once egui knows the OS theme, which arrives with the first frame
+/// (ADR 0015). The print is set on that frame and the app built on the next, once the new
+/// fonts are in, so nothing caches a layout in the wrong colours or font.
+enum Boot {
+    Start(Option<Args>),
+    Chosen(Option<Args>),
+    Running(Box<app::App>),
+}
+
+impl eframe::App for Boot {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        match self {
+            Boot::Running(app) => eframe::App::clear_color(app.as_ref(), visuals),
+            _ => theme::BG_CODE().to_normalized_gamma_f32(),
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        match self {
+            Boot::Start(args) => {
+                let dark = match settings::user_theme() {
+                    settings::ThemeSetting::Light => false,
+                    settings::ThemeSetting::Dark => true,
+                    settings::ThemeSetting::System => ctx.system_theme() == Some(egui::Theme::Dark),
+                };
+                theme::choose(&ctx, dark);
+                *self = Boot::Chosen(args.take());
+                ctx.request_repaint();
+            }
+            Boot::Chosen(args) => {
+                let mut app = Box::new(app::App::new(&ctx, args.take().unwrap_or_default()));
+                eframe::App::ui(app.as_mut(), ui, frame);
+                *self = Boot::Running(app);
+            }
+            Boot::Running(app) => eframe::App::ui(app.as_mut(), ui, frame),
+        }
+    }
 }
 
 #[cfg(test)]

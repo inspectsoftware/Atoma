@@ -368,11 +368,11 @@ impl FindBar {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 36.0 * rows), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 0.0, theme::BG_PANEL);
+        p.rect_filled(rect, 0.0, theme::BG_PANEL());
         p.hline(
             rect.x_range(),
             rect.bottom() - 0.5,
-            Stroke::new(1.0, theme::LINE_HAIRLINE),
+            Stroke::new(1.0, theme::LINE_HAIRLINE()),
         );
 
         let row = |k: f32| {
@@ -428,9 +428,9 @@ impl FindBar {
             egui::RichText::new(count)
                 .font(theme::ui_font(theme::SMALL))
                 .color(if none {
-                    theme::ERROR
+                    theme::ERROR()
                 } else {
-                    theme::TEXT_MUTED
+                    theme::TEXT_MUTED()
                 }),
         );
         if let Some(e) = &self.error {
@@ -572,20 +572,20 @@ fn toggle(ui: &mut Ui, label: &str, on: bool, tip: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::click());
     let p = ui.painter();
     if on {
-        p.rect_filled(rect, 6.0, theme::BG_PILL);
+        p.rect_filled(rect, 6.0, theme::BG_PILL());
         p.rect_stroke(
             rect,
             6.0,
-            Stroke::new(1.0, theme::MINT.gamma_multiply(0.45)),
+            Stroke::new(1.0, theme::ACCENT().gamma_multiply(0.45)),
             StrokeKind::Inside,
         );
     } else if resp.hovered() {
-        p.rect_filled(rect, 6.0, theme::BG_RAISED);
+        p.rect_filled(rect, 6.0, theme::BG_RAISED());
     }
     let colour = if on || resp.hovered() {
-        theme::TEXT_PRIMARY
+        theme::TEXT_PRIMARY()
     } else {
-        theme::TEXT_SECONDARY
+        theme::TEXT_SECONDARY()
     };
     p.text(
         rect.center(),
@@ -612,12 +612,12 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(rect, 6.0, theme::BG_RAISED);
+        p.rect_filled(rect, 6.0, theme::BG_RAISED());
     }
     let colour = if resp.hovered() {
-        theme::TEXT_PRIMARY
+        theme::TEXT_PRIMARY()
     } else {
-        theme::TEXT_SECONDARY
+        theme::TEXT_SECONDARY()
     };
     let c = rect.center();
     match icon {

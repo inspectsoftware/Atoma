@@ -65,20 +65,20 @@ struct Style {
 
 fn format(style: Style, code: bool) -> TextFormat {
     let (font, colour) = match (code, style.heading) {
-        (true, _) => (theme::mono(12.5), theme::TEXT_CODE),
-        (false, Some(HeadingLevel::H1)) => (theme::semibold(20.0), theme::TEXT_PRIMARY),
-        (false, Some(HeadingLevel::H2)) => (theme::semibold(17.0), theme::TEXT_PRIMARY),
-        (false, Some(_)) => (theme::semibold(15.0), theme::TEXT_PRIMARY),
-        (false, None) if style.strong => (theme::semibold(theme::BODY), theme::TEXT_PRIMARY),
-        (false, None) => (theme::ui_font(theme::BODY), theme::TEXT_CODE),
+        (true, _) => (theme::mono(12.5), theme::TEXT_CODE()),
+        (false, Some(HeadingLevel::H1)) => (theme::semibold(20.0), theme::TEXT_PRIMARY()),
+        (false, Some(HeadingLevel::H2)) => (theme::semibold(17.0), theme::TEXT_PRIMARY()),
+        (false, Some(_)) => (theme::semibold(15.0), theme::TEXT_PRIMARY()),
+        (false, None) if style.strong => (theme::semibold(theme::BODY), theme::TEXT_PRIMARY()),
+        (false, None) => (theme::ui_font(theme::BODY), theme::TEXT_CODE()),
     };
-    let mut f = TextFormat::simple(font, if style.link { theme::LINK } else { colour });
+    let mut f = TextFormat::simple(font, if style.link { theme::LINK() } else { colour });
     f.italics = style.emphasis;
     if style.strike {
         f.strikethrough = Stroke::new(1.0, colour);
     }
     if style.link {
-        f.underline = Stroke::new(1.0, theme::LINK.gamma_multiply(0.5));
+        f.underline = Stroke::new(1.0, theme::LINK().gamma_multiply(0.5));
     }
     f
 }
@@ -279,7 +279,7 @@ fn parse(text: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
                 open(&mut cur, &mut marker);
                 if let Some(b) = &mut cur {
                     let mut f = format(style, true);
-                    f.background = theme::BG_RAISED;
+                    f.background = theme::BG_RAISED();
                     b.job.append(&t, 0.0, f);
                 }
             }
@@ -421,7 +421,7 @@ impl Markdown {
                     ui.painter().hline(
                         x..=rect.right(),
                         y + 4.5,
-                        Stroke::new(1.0, theme::LINE_STRONG),
+                        Stroke::new(1.0, theme::LINE_STRONG()),
                     );
                 } else {
                     let g = self.layout(ui, i, width);
@@ -445,7 +445,7 @@ impl Markdown {
             p.vline(
                 rect.left() + 4.0,
                 y..=y + self.heights[i],
-                Stroke::new(2.0, theme::LINE_STRONG),
+                Stroke::new(2.0, theme::LINE_STRONG()),
             );
         }
         if let Some(m) = &b.marker {
@@ -454,12 +454,12 @@ impl Markdown {
                 egui::Align2::RIGHT_TOP,
                 m,
                 theme::ui_font(theme::BODY),
-                theme::TEXT_MUTED,
+                theme::TEXT_MUTED(),
             );
         }
         if b.kind == Kind::Code {
             let bg = Rect::from_min_size(pos2(x, y), vec2(rect.right() - x, self.heights[i]));
-            p.rect_filled(bg, 6.0, theme::BG_RAISED);
+            p.rect_filled(bg, 6.0, theme::BG_RAISED());
             p.galley(pos2(x + CODE_PAD, y + CODE_PAD), g, Color32::PLACEHOLDER);
         } else {
             p.galley(pos2(x, y), g, Color32::PLACEHOLDER);
@@ -555,7 +555,7 @@ mod tests {
     #[test]
     fn lays_out_only_visible_blocks() {
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let text: String = (0..500)
             .map(|i| format!("Paragraph {i} with some words.\n\n"))
             .collect();
@@ -575,7 +575,7 @@ mod tests {
     #[ignore]
     fn bench_markdown_5k_lines() {
         let ctx = egui::Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         // Every block's text differs, so egui's galley cache cannot answer for a new block.
         let block = |n: usize| {
             format!(

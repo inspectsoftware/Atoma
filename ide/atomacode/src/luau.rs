@@ -430,15 +430,15 @@ fn classify_name(b: &[u8], start: usize, end: usize, after_function: bool, alias
 /// italics for comments.
 pub fn text_format(t: Tok, font: &FontId) -> TextFormat {
     let color = match t {
-        Tok::Plain => theme::SYN_DEFAULT,
-        Tok::Keyword => theme::SYN_KEYWORD,
-        Tok::Str => theme::SYN_STRING,
-        Tok::Num => theme::SYN_NUMBER,
-        Tok::Comment => theme::SYN_COMMENT,
-        Tok::Function => theme::SYN_FUNCTION,
-        Tok::Builtin => theme::SYN_BUILTIN,
-        Tok::Type => theme::SYN_TYPE,
-        Tok::Op => theme::SYN_OPERATOR,
+        Tok::Plain => theme::SYN_DEFAULT(),
+        Tok::Keyword => theme::SYN_KEYWORD(),
+        Tok::Str => theme::SYN_STRING(),
+        Tok::Num => theme::SYN_NUMBER(),
+        Tok::Comment => theme::SYN_COMMENT(),
+        Tok::Function => theme::SYN_FUNCTION(),
+        Tok::Builtin => theme::SYN_BUILTIN(),
+        Tok::Type => theme::SYN_TYPE(),
+        Tok::Op => theme::SYN_OPERATOR(),
     };
     TextFormat {
         font_id: font.clone(),
@@ -650,7 +650,7 @@ mod tests {
         let font = theme::mono(theme::CODE_SIZE);
         assert!(text_format(Tok::Comment, &font).italics);
         assert!(!text_format(Tok::Keyword, &font).italics);
-        assert_eq!(text_format(Tok::Keyword, &font).color, theme::SYN_KEYWORD);
+        assert_eq!(text_format(Tok::Keyword, &font).color, theme::SYN_KEYWORD());
         assert_eq!(
             text_format(Tok::Plain, &font).line_height,
             Some(theme::CODE_LINE)

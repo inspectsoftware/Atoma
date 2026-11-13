@@ -511,7 +511,7 @@ impl AgentPanel {
         ui.painter().vline(
             rect.left() + 0.5,
             rect.y_range(),
-            Stroke::new(1.0, theme::LINE_HAIRLINE),
+            Stroke::new(1.0, theme::LINE_HAIRLINE()),
         );
         egui::Panel::top("agent-header")
             .exact_size(36.0)
@@ -647,20 +647,20 @@ impl AgentPanel {
     /// error when it can't start or exited.
     fn dot(&self, id: &str) -> Color32 {
         if self.not_ready.is_some() {
-            return theme::ERROR;
+            return theme::ERROR();
         }
         if let Some(s) = self.session.as_ref().filter(|s| s.thread.meta.agent == id) {
             match &s.state {
-                State::NotLoggedIn => return theme::WARN,
-                State::Failed(_) | State::Exited(_) => return theme::ERROR,
-                _ if s.is_live() => return theme::MINT_DOT,
+                State::NotLoggedIn => return theme::WARN(),
+                State::Failed(_) | State::Exited(_) => return theme::ERROR(),
+                _ if s.is_live() => return theme::ACCENT_DOT(),
                 _ => {}
             }
         }
         let i = self.agents.list.iter().position(|a| a.id == id);
         match i.and_then(|i| self.ready.get(i)) {
-            Some(Err(_)) => theme::ERROR,
-            _ => theme::TEXT_MUTED,
+            Some(Err(_)) => theme::ERROR(),
+            _ => theme::TEXT_MUTED(),
         }
     }
 
@@ -673,10 +673,10 @@ impl AgentPanel {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_space(12.0);
             let style = ChipStyle {
-                fill: theme::BG_RAISED,
-                border: theme::LINE_STRONG,
-                text: theme::TEXT_PRIMARY,
-                hover_fill: Some(theme::BG_PILL),
+                fill: theme::BG_RAISED(),
+                border: theme::LINE_STRONG(),
+                text: theme::TEXT_PRIMARY(),
+                hover_fill: Some(theme::BG_PILL()),
             };
             // Spaces leave room for the chevron after the name.
             let chip = paint::chip(
@@ -691,7 +691,7 @@ impl AgentPanel {
             paint::down_chevron(
                 ui.painter(),
                 pos2(chip.rect.right() - 14.0, chip.rect.center().y),
-                theme::TEXT_GUTTER,
+                theme::TEXT_GUTTER(),
             );
             if chip.clicked() {
                 self.check();
@@ -741,7 +741,7 @@ impl AgentPanel {
                     Label::new(
                         RichText::new(title)
                             .font(theme::ui_font(theme::BODY))
-                            .color(theme::TEXT_SECONDARY),
+                            .color(theme::TEXT_SECONDARY()),
                     )
                     .truncate(),
                 );
@@ -767,7 +767,7 @@ impl AgentPanel {
                     if self.history.is_empty() {
                         ui.label(
                             RichText::new("No threads in this folder yet.")
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::TEXT_MUTED()),
                         );
                     }
                     for (path, meta) in &self.history {
@@ -944,7 +944,7 @@ impl AgentPanel {
                         ui.label(
                             RichText::new(format!("Starting {name}…"))
                                 .font(theme::ui_font(theme::SMALL))
-                                .color(theme::TEXT_SECONDARY),
+                                .color(theme::TEXT_SECONDARY()),
                         );
                     });
                 }
@@ -1021,7 +1021,7 @@ impl AgentPanel {
         ui.painter().hline(
             r.left() - 12.0..=r.right() + 12.0,
             r.top() - 11.5,
-            Stroke::new(1.0, theme::LINE_HAIRLINE),
+            Stroke::new(1.0, theme::LINE_HAIRLINE()),
         );
         let agent_id = self.agent_id().to_owned();
         let name = self.name(&agent_id);
@@ -1108,18 +1108,18 @@ impl AgentPanel {
                 let ask = self.spec(&agent_id).and_then(|s| s.ask_mode.as_deref());
                 let warn = ask.is_some_and(|a| a != &**current);
                 let style = ChipStyle {
-                    fill: theme::BG_RAISED,
+                    fill: theme::BG_RAISED(),
                     border: if warn {
-                        theme::WARN_LINE
+                        theme::WARN_LINE()
                     } else {
-                        theme::LINE_STRONG
+                        theme::LINE_STRONG()
                     },
                     text: if warn {
-                        theme::WARN
+                        theme::WARN()
                     } else {
-                        theme::TEXT_SECONDARY
+                        theme::TEXT_SECONDARY()
                     },
-                    hover_fill: Some(theme::BG_PILL),
+                    hover_fill: Some(theme::BG_PILL()),
                 };
                 let chip = paint::chip(
                     ui,
@@ -1208,13 +1208,13 @@ fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), sense);
     let p = ui.painter();
     if enabled && resp.hovered() {
-        p.rect_filled(rect, 6.0, theme::BG_RAISED);
+        p.rect_filled(rect, 6.0, theme::BG_RAISED());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let colour = if enabled {
-        theme::TEXT_SECONDARY
+        theme::TEXT_SECONDARY()
     } else {
-        theme::TEXT_DISABLED
+        theme::TEXT_DISABLED()
     };
     let s = Stroke::new(1.3, colour);
     let m = rect.center();
@@ -1244,7 +1244,7 @@ fn spinner(ui: &Ui, p: &Painter, center: Pos2) {
         14.0,
         24,
         t * PI,
-        theme::TEXT_SECONDARY,
+        theme::TEXT_SECONDARY(),
         (0.35, 1.0),
     );
     ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -1262,7 +1262,7 @@ fn muted(ui: &mut Ui, text: &str) {
         Label::new(
             RichText::new(text)
                 .font(theme::ui_font(theme::SMALL))
-                .color(theme::TEXT_MUTED),
+                .color(theme::TEXT_MUTED()),
         )
         .wrap(),
     );
@@ -1273,9 +1273,9 @@ fn centered(ui: &mut Ui, title: &str, body: Option<&str>) {
     ui.with_layout(Layout::top_down(Align::Center), |ui| {
         ui.add_space((ui.available_height() * 0.38).max(24.0));
         let colour = if body.is_some() {
-            theme::TEXT_PRIMARY
+            theme::TEXT_PRIMARY()
         } else {
-            theme::TEXT_SECONDARY
+            theme::TEXT_SECONDARY()
         };
         ui.label(
             RichText::new(title)
@@ -1290,7 +1290,7 @@ fn centered(ui: &mut Ui, title: &str, body: Option<&str>) {
                     Label::new(
                         RichText::new(b)
                             .font(theme::ui_font(theme::SMALL))
-                            .color(theme::TEXT_MUTED),
+                            .color(theme::TEXT_MUTED()),
                     )
                     .wrap(),
                 );
@@ -1301,7 +1301,7 @@ fn centered(ui: &mut Ui, title: &str, body: Option<&str>) {
 
 fn error_row(ui: &mut Ui, text: &str) {
     Frame::NONE
-        .fill(theme::ERROR_WASH)
+        .fill(theme::ERROR_WASH())
         .corner_radius(6)
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
@@ -1313,7 +1313,7 @@ fn error_row(ui: &mut Ui, text: &str) {
                     Label::new(
                         RichText::new(text)
                             .font(theme::ui_font(theme::BODY))
-                            .color(theme::ERROR),
+                            .color(theme::ERROR()),
                     )
                     .wrap(),
                 );
@@ -1324,12 +1324,12 @@ fn error_row(ui: &mut Ui, text: &str) {
 /// A state card: a dot and a title, a line of guidance, and a command with `Copy`.
 fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&str>) {
     let (border, dot) = if warn {
-        (theme::WARN_LINE, theme::WARN)
+        (theme::WARN_LINE(), theme::WARN())
     } else {
-        (theme::LINE_STRONG, theme::ERROR)
+        (theme::LINE_STRONG(), theme::ERROR())
     };
     Frame::NONE
-        .fill(theme::BG_SURFACE)
+        .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, border))
         .corner_radius(10)
         .inner_margin(Margin::same(10))
@@ -1342,7 +1342,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
                     Label::new(
                         RichText::new(title)
                             .font(theme::semibold(theme::BODY))
-                            .color(theme::TEXT_PRIMARY),
+                            .color(theme::TEXT_PRIMARY()),
                     )
                     .wrap(),
                 );
@@ -1353,7 +1353,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
                     Label::new(
                         RichText::new(b)
                             .font(theme::ui_font(theme::SMALL))
-                            .color(theme::TEXT_SECONDARY),
+                            .color(theme::TEXT_SECONDARY()),
                     )
                     .wrap(),
                 );
@@ -1363,7 +1363,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 64.0).max(40.0);
                     Frame::NONE
-                        .fill(theme::BG_CODE)
+                        .fill(theme::BG_CODE())
                         .corner_radius(6)
                         .inner_margin(Margin::symmetric(8, 4))
                         .show(ui, |ui| {
@@ -1372,7 +1372,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
                                 Label::new(
                                     RichText::new(c)
                                         .font(theme::mono(12.0))
-                                        .color(theme::TEXT_CODE),
+                                        .color(theme::TEXT_CODE()),
                                 )
                                 .wrap(),
                             );
@@ -1399,7 +1399,7 @@ fn item_ui(
     match item {
         Item::User { text, selection } => {
             Frame::NONE
-                .fill(theme::BG_RAISED)
+                .fill(theme::BG_RAISED())
                 .corner_radius(10)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
@@ -1408,7 +1408,7 @@ fn item_ui(
                         Label::new(
                             RichText::new(text)
                                 .font(theme::ui_font(theme::BODY))
-                                .color(theme::TEXT_PRIMARY),
+                                .color(theme::TEXT_PRIMARY()),
                         )
                         .wrap(),
                     );
@@ -1417,7 +1417,7 @@ fn item_ui(
                 ui.label(
                     RichText::new(sel)
                         .font(theme::ui_font(theme::CAPTION))
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::TEXT_MUTED()),
                 );
             }
         }
@@ -1470,15 +1470,15 @@ fn changes_card(
     clicks: &mut Vec<Click>,
 ) {
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE))
+        .fill(theme::BG_SURFACE())
+        .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE()))
         .corner_radius(8)
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let n = files.len();
             let label = format!("Changes · {n} {}", if n == 1 { "file" } else { "files" });
-            paint::micro_label(ui, &label, theme::TEXT_MUTED);
+            paint::micro_label(ui, &label, theme::TEXT_MUTED());
             ui.add_space(4.0);
             for (fi, f) in files.iter().enumerate() {
                 let rows = diff_lines(view, i, fi, f.before.as_deref().unwrap_or(""), &f.after);
@@ -1522,7 +1522,7 @@ fn change_row(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (r, resp) = ui.allocate_exact_size(vec2(12.0, 24.0), Sense::click());
-        paint::chevron(ui.painter(), r.center(), open, theme::TEXT_GUTTER);
+        paint::chevron(ui.painter(), r.center(), open, theme::TEXT_GUTTER());
         if resp.clicked() {
             clicks.push(Click::ToggleFile(i, fi));
         }
@@ -1556,15 +1556,15 @@ fn change_row(
                     .font(theme::ui_font(theme::SMALL))
                     .color(colour)
             };
-            ui.label(count(removed, "−", theme::ERROR));
-            ui.label(count(added, "+", theme::MINT));
+            ui.label(count(removed, "−", theme::ERROR()));
+            ui.label(count(added, "+", theme::ACCENT()));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let name = ui
                     .add(
                         Label::new(
                             RichText::new(file_name(&f.path))
                                 .font(theme::ui_font(theme::BODY))
-                                .color(theme::TEXT_PRIMARY),
+                                .color(theme::TEXT_PRIMARY()),
                         )
                         .truncate()
                         .sense(Sense::click()),
@@ -1583,7 +1583,7 @@ fn change_row(
                         Label::new(
                             RichText::new(folder.display().to_string())
                                 .font(theme::ui_font(theme::CAPTION))
-                                .color(theme::TEXT_MUTED),
+                                .color(theme::TEXT_MUTED()),
                         )
                         .truncate(),
                     );
@@ -1616,7 +1616,7 @@ fn thought(
     let label = ui.fonts_mut(|f| {
         f.layout_job(paint::micro_job(
             "Thought",
-            theme::TEXT_MUTED,
+            theme::TEXT_MUTED(),
             theme::MICRO_TRACKING,
         ))
     });
@@ -1626,14 +1626,14 @@ fn thought(
         &p,
         pos2(rect.left() + 4.0, rect.center().y),
         open,
-        theme::TEXT_GUTTER,
+        theme::TEXT_GUTTER(),
     );
     let x = rect.left() + 14.0;
     let label_w = label.size().x;
     p.galley(
         pos2(x, rect.center().y - label.size().y / 2.0),
         label,
-        theme::TEXT_MUTED,
+        theme::TEXT_MUTED(),
     );
     if streaming {
         let c = pos2(x + label_w + 16.0, rect.center().y);
@@ -1643,7 +1643,7 @@ fn thought(
             egui::Align2::LEFT_CENTER,
             "Thinking…",
             theme::ui_font(theme::SMALL),
-            theme::TEXT_SECONDARY,
+            theme::TEXT_SECONDARY(),
         );
     }
     if resp.hovered() {
@@ -1658,7 +1658,7 @@ fn thought(
                 RichText::new(text)
                     .italics()
                     .font(theme::ui_font(12.5))
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::TEXT_MUTED()),
             )
             .wrap(),
         );
@@ -1685,10 +1685,10 @@ fn diff_rows(ui: &mut Ui, lines: &[(char, String)]) {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (kind, text) in lines {
             let (fill, colour, prefix) = match kind {
-                '+' => (theme::MINT_WASH, theme::TEXT_CODE, "+"),
-                '-' => (theme::ERROR_WASH, theme::TEXT_CODE, "-"),
-                '@' => (Color32::TRANSPARENT, theme::TEXT_MUTED, ""),
-                _ => (Color32::TRANSPARENT, theme::TEXT_SECONDARY, " "),
+                '+' => (theme::ACCENT_WASH(), theme::TEXT_CODE(), "+"),
+                '-' => (theme::ERROR_WASH(), theme::TEXT_CODE(), "-"),
+                '@' => (Color32::TRANSPARENT, theme::TEXT_MUTED(), ""),
+                _ => (Color32::TRANSPARENT, theme::TEXT_SECONDARY(), " "),
             };
             let w = ui.available_width();
             let g = one_line(
@@ -1714,8 +1714,8 @@ fn diff_rows(ui: &mut Ui, lines: &[(char, String)]) {
 fn tool_card(ui: &mut Ui, view: &mut View, i: usize, call: &ToolCall, clicks: &mut Vec<Click>) {
     let open = view.open.contains(&i);
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE))
+        .fill(theme::BG_SURFACE())
+        .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE()))
         .corner_radius(8)
         .inner_margin(Margin::symmetric(8, 0))
         .show(ui, |ui| {
@@ -1726,12 +1726,12 @@ fn tool_card(ui: &mut Ui, view: &mut View, i: usize, call: &ToolCall, clicks: &m
             let gc = pos2(rect.left() + 5.0, rect.center().y);
             match call.status {
                 ToolCallStatus::Pending => {
-                    p.circle_stroke(gc, 3.5, Stroke::new(1.2, theme::TEXT_MUTED));
+                    p.circle_stroke(gc, 3.5, Stroke::new(1.2, theme::TEXT_MUTED()));
                 }
                 ToolCallStatus::InProgress => spinner(ui, &p, gc),
-                ToolCallStatus::Completed => paint::check(&p, gc, theme::MINT, 1.0),
+                ToolCallStatus::Completed => paint::check(&p, gc, theme::ACCENT(), 1.0),
                 ToolCallStatus::Failed => {
-                    p.circle_filled(gc, 3.5, theme::ERROR);
+                    p.circle_filled(gc, 3.5, theme::ERROR());
                 }
                 _ => {}
             }
@@ -1743,7 +1743,7 @@ fn tool_card(ui: &mut Ui, view: &mut View, i: usize, call: &ToolCall, clicks: &m
                 let g = p.layout_no_wrap(
                     format!("{file}:{line}"),
                     theme::ui_font(theme::SMALL),
-                    theme::LINK,
+                    theme::LINK(),
                 );
                 let lr = Rect::from_min_size(
                     pos2(
@@ -1757,9 +1757,9 @@ fn tool_card(ui: &mut Ui, view: &mut View, i: usize, call: &ToolCall, clicks: &m
                     .on_hover_text(format!("Open {}:{line}", loc.path.display()));
                 if lresp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    p.hline(lr.x_range(), lr.bottom(), Stroke::new(1.0, theme::LINK));
+                    p.hline(lr.x_range(), lr.bottom(), Stroke::new(1.0, theme::LINK()));
                 }
-                p.galley(lr.min, g, theme::LINK);
+                p.galley(lr.min, g, theme::LINK());
                 if lresp.clicked() {
                     on_location = true;
                     clicks.push(Click::Jump(loc.path.clone(), line));
@@ -1771,13 +1771,13 @@ fn tool_card(ui: &mut Ui, view: &mut View, i: usize, call: &ToolCall, clicks: &m
                 ui,
                 &call.title,
                 theme::ui_font(12.5),
-                theme::TEXT_PRIMARY,
+                theme::TEXT_PRIMARY(),
                 right - x,
             );
             p.galley(
                 pos2(x, rect.center().y - g.size().y / 2.0),
                 g,
-                theme::TEXT_PRIMARY,
+                theme::TEXT_PRIMARY(),
             );
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1816,7 +1816,7 @@ fn tool_content(
                         Label::new(
                             RichText::new(lines[..n].join("\n"))
                                 .font(theme::mono(12.0))
-                                .color(theme::TEXT_CODE),
+                                .color(theme::TEXT_CODE()),
                         )
                         .wrap(),
                     );
@@ -1839,7 +1839,7 @@ fn tool_content(
                             .to_string(),
                     )
                     .font(theme::ui_font(theme::CAPTION))
-                    .color(theme::TEXT_MUTED),
+                    .color(theme::TEXT_MUTED()),
                 );
                 let n = if all {
                     lines.len()
@@ -1868,7 +1868,7 @@ fn tool_content(
                             Label::new(
                                 RichText::new(lines[lines.len() - n..].join("\n"))
                                     .font(theme::mono(12.0))
-                                    .color(theme::TEXT_CODE),
+                                    .color(theme::TEXT_CODE()),
                             )
                             .wrap(),
                         );
@@ -1897,20 +1897,20 @@ fn plan_ui(ui: &mut Ui, entries: &[PlanEntry]) {
                     p.rect_stroke(
                         Rect::from_center_size(c, vec2(8.0, 8.0)),
                         2.0,
-                        Stroke::new(1.2, theme::TEXT_MUTED),
+                        Stroke::new(1.2, theme::TEXT_MUTED()),
                         StrokeKind::Inside,
                     );
                 }
                 PlanEntryStatus::InProgress => {
-                    p.circle_stroke(c, 4.0, Stroke::new(1.5, theme::MINT));
+                    p.circle_stroke(c, 4.0, Stroke::new(1.5, theme::ACCENT()));
                 }
-                PlanEntryStatus::Completed => paint::check(p, c, theme::MINT, 1.0),
+                PlanEntryStatus::Completed => paint::check(p, c, theme::ACCENT(), 1.0),
                 _ => {}
             }
             let colour = if done {
-                theme::TEXT_MUTED
+                theme::TEXT_MUTED()
             } else {
-                theme::TEXT_CODE
+                theme::TEXT_CODE()
             };
             ui.add(
                 Label::new(
@@ -1977,19 +1977,19 @@ fn permission(
         return;
     }
     Frame::NONE
-        .fill(theme::BG_SURFACE)
-        .stroke(Stroke::new(1.0, theme::WARN_LINE))
+        .fill(theme::BG_SURFACE())
+        .stroke(Stroke::new(1.0, theme::WARN_LINE()))
         .corner_radius(10)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            paint::micro_label(ui, "Permission", theme::WARN);
+            paint::micro_label(ui, "Permission", theme::WARN());
             ui.add_space(4.0);
             ui.add(
                 Label::new(
                     RichText::new(&title)
                         .font(theme::ui_font(theme::BODY))
-                        .color(theme::TEXT_PRIMARY),
+                        .color(theme::TEXT_PRIMARY()),
                 )
                 .wrap(),
             );
@@ -2222,7 +2222,7 @@ mod tests {
     #[ignore]
     fn bench_transcript_2k_items() {
         let ctx = Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let folder = temp_folder("panel-bench");
         let mut t = Thread::new("claude", &folder, None);
         // 2,000 items in 250 turns of 8; every text differs, so egui's galley cache can't
@@ -2356,7 +2356,7 @@ mod tests {
     #[test]
     fn every_item_kind_and_state_draws() {
         let ctx = Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let e = Editors::new();
         // No folder, then an empty thread.
         let mut p = AgentPanel::new();
@@ -2434,7 +2434,7 @@ mod tests {
     #[test]
     fn enter_in_the_composer_sends_and_shift_enter_does_not() {
         let ctx = Context::default();
-        theme::install(&ctx);
+        theme::choose(&ctx, false);
         let folder = temp_folder("panel-enter");
         let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
         let mut p = panel_with(&folder, s);

@@ -31,8 +31,37 @@ const SCROLLBACK: usize = 10_000;
 /// Space around the grid.
 const PAD: f32 = 8.0;
 
-/// The 16 ANSI colours, normal then bright, tuned to AtomaCode's dark theme.
-const ANSI: [Color32; 16] = [
+/// The 16 ANSI colours, normal then bright, for the Paper print: dark inks on the light
+/// sheet. "White" is a mid grey so it stays readable there.
+const ANSI_PAPER: [Color32; 16] = [
+    Color32::from_rgb(0x14, 0x14, 0x18),
+    Color32::from_rgb(0xB8, 0x3A, 0x24),
+    Color32::from_rgb(0x2E, 0x7D, 0x4F),
+    Color32::from_rgb(0x8A, 0x62, 0x00),
+    Color32::from_rgb(0x3A, 0x40, 0xC4),
+    Color32::from_rgb(0x8B, 0x3F, 0xA0),
+    Color32::from_rgb(0x1F, 0x6F, 0x80),
+    Color32::from_rgb(0x6B, 0x6C, 0x77),
+    Color32::from_rgb(0x5E, 0x5F, 0x6A),
+    Color32::from_rgb(0xC9, 0x4B, 0x33),
+    Color32::from_rgb(0x2F, 0x8C, 0x5A),
+    Color32::from_rgb(0x9A, 0x6E, 0x00),
+    Color32::from_rgb(0x55, 0x5B, 0xD6),
+    Color32::from_rgb(0x9E, 0x50, 0xB4),
+    Color32::from_rgb(0x23, 0x80, 0x93),
+    Color32::from_rgb(0x3B, 0x3C, 0x45),
+];
+
+fn ansi() -> &'static [Color32; 16] {
+    if theme::is_dark() {
+        &ANSI_NEGATIVE
+    } else {
+        &ANSI_PAPER
+    }
+}
+
+/// The 16 ANSI colours, normal then bright, for the Negative print.
+const ANSI_NEGATIVE: [Color32; 16] = [
     Color32::from_rgb(0x1B, 0x1A, 0x1F),
     Color32::from_rgb(0xE5, 0x6B, 0x6F),
     Color32::from_rgb(0x7E, 0xD3, 0xA8),
@@ -516,7 +545,7 @@ impl Terminal {
                 c => Some(colour_of(c, Some(colors), false)),
             };
             if cell.flags.contains(Flags::INVERSE) {
-                let back = bg.unwrap_or(theme::BG_CODE);
+                let back = bg.unwrap_or(theme::BG_CODE());
                 bg = Some(fg);
                 fg = back;
             }
@@ -524,10 +553,10 @@ impl Terminal {
                 fg = fg.gamma_multiply(0.66);
             }
             if cell.flags.contains(Flags::HIDDEN) {
-                fg = bg.unwrap_or(theme::BG_CODE);
+                fg = bg.unwrap_or(theme::BG_CODE());
             }
             if selection.is_some_and(|s| s.contains(cell.point)) {
-                bg = Some(theme::CODE_SELECTION);
+                bg = Some(theme::CODE_SELECTION());
             }
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let look = cell.flags & (Flags::ITALIC | Flags::ALL_UNDERLINES | Flags::STRIKEOUT);
@@ -591,7 +620,7 @@ impl Terminal {
                     painter.rect_stroke(
                         r,
                         0.0,
-                        Stroke::new(1.0, theme::MINT),
+                        Stroke::new(1.0, theme::ACCENT()),
                         egui::StrokeKind::Inside,
                     );
                     None
@@ -600,9 +629,9 @@ impl Terminal {
             if let Some(s) = shape {
                 let block = s.width() > 2.0 && s.height() > 2.0;
                 let colour = if block {
-                    theme::MINT.gamma_multiply(0.6)
+                    theme::ACCENT().gamma_multiply(0.6)
                 } else {
-                    theme::MINT
+                    theme::ACCENT()
                 };
                 painter.rect_filled(s, 0.0, colour);
             }
@@ -707,9 +736,9 @@ impl Terminals {
         let cy = header.center().y;
         let chip = |ui: &mut Ui, x: &mut f32, text: String, on: bool, key: (&str, usize)| {
             let colour = if on {
-                theme::TEXT_PRIMARY
+                theme::TEXT_PRIMARY()
             } else {
-                theme::TEXT_MUTED
+                theme::TEXT_MUTED()
             };
             let g = ui.fonts_mut(|f| f.layout_no_wrap(text, small.clone(), colour));
             let r = Rect::from_min_size(
@@ -719,7 +748,7 @@ impl Terminals {
             let resp = ui.interact(r, Id::unique(key), Sense::click());
             if on || resp.hovered() {
                 ui.painter()
-                    .rect_filled(r.shrink2(vec2(0.0, 5.0)), 4.0, theme::BG_RAISED);
+                    .rect_filled(r.shrink2(vec2(0.0, 5.0)), 4.0, theme::BG_RAISED());
             }
             ui.painter()
                 .galley(pos2(*x + 6.0, cy - g.size().y / 2.0), g, colour);
@@ -767,7 +796,7 @@ impl Terminals {
                         egui::Align2::RIGHT_TOP,
                         format!("{} {e}", t.title),
                         theme::ui_font(theme::SMALL),
-                        theme::TEXT_MUTED,
+                        theme::TEXT_MUTED(),
                     );
                 }
             }
@@ -781,7 +810,7 @@ impl Terminals {
                     egui::Align2::CENTER_CENTER,
                     text,
                     theme::ui_font(theme::BODY),
-                    theme::TEXT_SECONDARY,
+                    theme::TEXT_SECONDARY(),
                 );
             }
         }
@@ -808,7 +837,7 @@ fn colour_of(
             return rgb(r);
         }
         match i {
-            0..16 => ANSI[i],
+            0..16 => ansi()[i],
             16..232 => {
                 let n = i - 16;
                 let level = |v: usize| if v == 0 { 0 } else { (55 + v * 40) as u8 };
@@ -818,7 +847,7 @@ fn colour_of(
                 let v = (8 + (i - 232) * 10) as u8;
                 Color32::from_rgb(v, v, v)
             }
-            _ => theme::TEXT_CODE,
+            _ => theme::TEXT_CODE(),
         }
     };
     match c {
@@ -827,10 +856,10 @@ fn colour_of(
         Color::Named(n) => match n {
             NamedColor::Foreground | NamedColor::BrightForeground => colors
                 .and_then(|cs| cs[n as usize])
-                .map_or(theme::TEXT_CODE, rgb),
-            NamedColor::DimForeground => theme::TEXT_CODE.gamma_multiply(0.66),
-            NamedColor::Background => theme::BG_CODE,
-            NamedColor::Cursor => theme::MINT,
+                .map_or(theme::TEXT_CODE(), rgb),
+            NamedColor::DimForeground => theme::TEXT_CODE().gamma_multiply(0.66),
+            NamedColor::Background => theme::BG_CODE(),
+            NamedColor::Cursor => theme::ACCENT(),
             n if (n as usize) < 16 => indexed(n as usize),
             // The dim colours follow the normal ones.
             n => {
@@ -838,9 +867,9 @@ fn colour_of(
                 if i < 8 {
                     indexed(i).gamma_multiply(0.66)
                 } else if fg {
-                    theme::TEXT_CODE
+                    theme::TEXT_CODE()
                 } else {
-                    theme::BG_CODE
+                    theme::BG_CODE()
                 }
             }
         },
