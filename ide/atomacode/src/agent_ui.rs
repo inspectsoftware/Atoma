@@ -16,7 +16,8 @@ use agent_client_protocol::v1::schema::{
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Align, Color32, CursorIcon, FontId, Frame, Galley, Id, Key, Label, Layout, Margin, Painter,
-    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+    Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2,
+    vec2,
 };
 
 /// A unified diff's rows: `@` header, ` ` context, `-` removed, `+` added.
@@ -29,7 +30,7 @@ use crate::link::Level;
 use crate::markdown::Markdown;
 use crate::paint::{self, ChipGlyph, ChipStyle, PillKind, PillSize};
 use crate::theme;
-use crate::thread::{Answer, Item, Meta, Thread, threads_dir};
+use crate::thread::{Answer, FileChange, Item, Meta, Thread, threads_dir};
 
 /// Lines a tool or permission card shows before `Show all`.
 const PREVIEW_LINES: usize = 12;
@@ -53,6 +54,17 @@ pub enum PanelEvent {
     Jump(PathBuf, usize),
     /// Esc in the composer with no turn running: back to the editor.
     FocusEditor,
+    /// `Reject file` was clicked on a file that still matches the agent's text: ask first,
+    /// then call [`AgentPanel::reject`] (§4.26 Changes card).
+    ConfirmReject {
+        item: usize,
+        file: usize,
+        name: String,
+        /// The turn created the file, so rejecting deletes it.
+        created: bool,
+    },
+    /// A status-bar message; `true` for an error.
+    Status(String, bool),
 }
 
 /// Per-thread drawing state, dropped when another thread is shown.
@@ -66,8 +78,53 @@ struct View {
     open: HashSet<usize>,
     /// Tool cards showing all their lines.
     show_all: HashSet<usize>,
-    /// Unified diffs by (item, content index), with the text lengths they were made from.
+    /// Unified diffs by (item, content or file index), with the text lengths they were made
+    /// from.
     diffs: HashMap<(usize, usize), (usize, usize, DiffRows)>,
+    /// Expanded files of Changes cards, by (item, file).
+    files_open: HashSet<(usize, usize)>,
+    /// Changes-card files found changed since the agent wrote them: `Reject file` is off.
+    stale: HashSet<(usize, usize)>,
+    /// Each item's height as last drawn, or an estimate before that.
+    heights: Vec<f32>,
+    /// The state cards' height as last drawn.
+    cards_h: f32,
+}
+
+/// The transcript's padding, and the space after each item that draws something.
+const PAD: f32 = 12.0;
+
+fn gap(height: f32) -> f32 {
+    if height > 0.0 { PAD } else { 0.0 }
+}
+
+/// An item's height before it is first drawn.
+fn estimate(item: &Item) -> f32 {
+    match item {
+        Item::User { text, selection } => {
+            36.0 + 18.0 * (text.len() / 50) as f32 + if selection.is_some() { 18.0 } else { 0.0 }
+        }
+        Item::Agent { text } => 8.0 + 20.0 * text.lines().count().max(1) as f32,
+        Item::Thought { .. } => 20.0,
+        Item::Tool { .. } => 30.0,
+        Item::Plan { plan } => 22.0 * plan.entries.len() as f32,
+        Item::Permission { answer, .. } => {
+            if answer.is_some() {
+                18.0
+            } else {
+                100.0
+            }
+        }
+        Item::Error { .. } => 30.0,
+        Item::Changes { files } => 34.0 + 28.0 * files.len() as f32,
+        Item::TurnEnd { stop } => {
+            if stop_text(stop.as_ref()).is_some() {
+                18.0
+            } else {
+                0.0
+            }
+        }
+    }
 }
 
 /// What the user did while the panel was drawn; applied afterwards.
@@ -82,6 +139,22 @@ enum Click {
     Stop,
     NewThread(String),
     Open(PathBuf),
+    ToggleFile(usize, usize),
+    Reject(usize, usize),
+}
+
+/// A file's text now: the open buffer's, else the disk's; `None` when there is no file.
+fn current_text(editors: &Editors, path: &Path) -> Option<String> {
+    editors
+        .text_of(path)
+        .or_else(|| std::fs::read_to_string(path).ok())
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 pub struct AgentPanel {
@@ -389,14 +462,28 @@ impl AgentPanel {
                     Some(text) => r.respond(&text),
                     None => r.respond_from_disk(),
                 },
-                Note::Write(w) => match editors.agent_write(&w.path, &w.content) {
-                    None => w.write_to_disk(),
-                    Some(status) if status.error => {
-                        w.fail(&status.text);
-                        out.push(log(Level::Error, status.text));
+                Note::Write(w) => {
+                    // What was there, for the turn's Changes card. A file that exists but
+                    // isn't text can't be put back, so it isn't listed.
+                    let before = current_text(editors, &w.path);
+                    let listed = before.is_some() || !w.path.exists();
+                    let (path, content) = (w.path.clone(), w.content.clone());
+                    let written = match editors.agent_write(&w.path, &w.content) {
+                        None => w.write_to_disk(),
+                        Some(status) if status.error => {
+                            w.fail(&status.text);
+                            out.push(log(Level::Error, status.text));
+                            false
+                        }
+                        Some(_) => {
+                            w.done();
+                            true
+                        }
+                    };
+                    if written && listed {
+                        s.thread.record_write(&path, before, &content);
                     }
-                    Some(_) => w.done(),
-                },
+                }
                 Note::Stderr(line) => out.push(log(Level::Info, line)),
                 Note::Refused(msg) => out.push(log(Level::Warn, msg)),
                 Note::Log(msg) => out.push(PanelEvent::Log(Level::Error, msg)),
@@ -475,7 +562,77 @@ impl AgentPanel {
             Click::Stop => self.stop(),
             Click::NewThread(id) => self.new_thread(&id, out),
             Click::Open(path) => self.open_thread(&path, out),
+            Click::ToggleFile(i, f) => {
+                if !self.view.files_open.remove(&(i, f)) {
+                    self.view.files_open.insert((i, f));
+                }
+            }
+            Click::Reject(i, f) => {
+                let Some(c) = self.change(i, f) else { return };
+                // Only a file that still holds the agent's text can be put back.
+                if current_text(editors, &c.path).as_deref() == Some(c.after.as_str()) {
+                    out.push(PanelEvent::ConfirmReject {
+                        item: i,
+                        file: f,
+                        name: file_name(&c.path),
+                        created: c.before.is_none(),
+                    });
+                } else {
+                    self.view.stale.insert((i, f));
+                }
+            }
         }
+    }
+
+    /// File `file` of the Changes item at `item`.
+    fn change(&self, item: usize, file: usize) -> Option<FileChange> {
+        match self.session.as_ref()?.thread.items.get(item)? {
+            Item::Changes { files } => files.get(file).cloned(),
+            _ => None,
+        }
+    }
+
+    /// `Reject file`, confirmed (§4.26 Changes card): the file goes back to its text from
+    /// before the turn, into the open buffer as one undo step (then saved) or onto disk. A
+    /// file the turn created is deleted. Nothing happens if it changed since.
+    pub fn reject(&mut self, item: usize, file: usize, editors: &mut Editors) -> Vec<PanelEvent> {
+        let Some(c) = self.change(item, file) else {
+            return Vec::new();
+        };
+        let name = file_name(&c.path);
+        if current_text(editors, &c.path).as_deref() != Some(c.after.as_str()) {
+            self.view.stale.insert((item, file));
+            return vec![PanelEvent::Status(
+                format!("{name} changed since the agent wrote it. Nothing was rejected."),
+                true,
+            )];
+        }
+        let done = match &c.before {
+            Some(text) => match editors.agent_write(&c.path, text) {
+                Some(status) if status.error => Err(status.text),
+                Some(_) => Ok(format!("Rejected the agent's changes to {name}")),
+                None => crate::files::write_atomic(&c.path, text.as_bytes())
+                    .map(|()| format!("Rejected the agent's changes to {name}"))
+                    .map_err(|e| format!("Couldn't write {name}: {e}")),
+            },
+            None => std::fs::remove_file(&c.path)
+                .map(|()| format!("Deleted {name}"))
+                .map_err(|e| format!("Couldn't delete {name}: {e}")),
+        };
+        let mut out = Vec::new();
+        match done {
+            Ok(msg) => {
+                if let Some(s) = &mut self.session {
+                    s.thread.reject(item, file);
+                    if let Err(e) = s.thread.flush() {
+                        out.push(PanelEvent::Log(Level::Error, e));
+                    }
+                }
+                out.push(PanelEvent::Status(msg, false));
+            }
+            Err(e) => out.push(PanelEvent::Status(e, true)),
+        }
+        out
     }
 
     /// The agent chip's dot (§4.26): mint running, muted not started, warn not logged in,
@@ -654,27 +811,74 @@ impl AgentPanel {
             );
             return;
         }
+        // Only items inside the viewport are laid out and drawn; the rest count with the
+        // height they had when last drawn, or an estimate (as `markdown.rs` does for blocks).
         ScrollArea::vertical()
             .id_salt("agent-transcript")
             .stick_to_bottom(true)
             .auto_shrink([false; 2])
-            .show(ui, |ui| {
-                Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    if let Some(s) = &self.session {
-                        let running = s.thread.is_turn_running();
-                        let live = s.is_live();
-                        let items = &s.thread.items;
-                        let last = items.len().saturating_sub(1);
-                        for (i, item) in items.iter().enumerate() {
-                            let streaming = running && i == last;
-                            item_ui(ui, &mut self.view, items, i, item, streaming, live, clicks);
-                            ui.add_space(8.0);
+            .show_viewport(ui, |ui, viewport| {
+                let width = ui.available_width();
+                let inner = (width - 2.0 * PAD).max(40.0);
+                let empty: &[Item] = &[];
+                let (items, running, live) = match &self.session {
+                    Some(s) => (&s.thread.items[..], s.thread.is_turn_running(), s.is_live()),
+                    None => (empty, false, false),
+                };
+                let view = &mut self.view;
+                let n = items.len();
+                if view.heights.len() > n {
+                    view.heights.truncate(n);
+                }
+                for item in &items[view.heights.len()..] {
+                    view.heights.push(estimate(item));
+                }
+                let total = PAD
+                    + view.heights.iter().map(|h| h + gap(*h)).sum::<f32>()
+                    + view.cards_h
+                    + PAD;
+                let (_, rect) = ui.allocate_space(vec2(width, total.max(viewport.height())));
+                let mut moved = false;
+                let mut y = PAD;
+                for (i, item) in items.iter().enumerate() {
+                    let h = view.heights[i];
+                    if y + h >= viewport.min.y && y <= viewport.max.y {
+                        let min = rect.min + vec2(PAD, y);
+                        let mut child = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(Rect::from_min_size(min, vec2(inner, f32::INFINITY)))
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        child.spacing_mut().item_spacing.y = 4.0;
+                        let streaming = running && i + 1 == n;
+                        item_ui(&mut child, view, items, i, item, streaming, live, clicks);
+                        let measured = child.min_rect().height();
+                        if (measured - h).abs() > 0.5 {
+                            view.heights[i] = measured;
+                            moved = true;
                         }
                     }
-                    self.cards(ui, &name, clicks);
-                });
+                    y += view.heights[i] + gap(view.heights[i]);
+                }
+                let mut child = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_size(
+                            rect.min + vec2(PAD, y),
+                            vec2(inner, f32::INFINITY),
+                        ))
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                child.spacing_mut().item_spacing.y = 4.0;
+                self.cards(&mut child, &name, clicks);
+                let cards_h = child.min_rect().height();
+                if (cards_h - self.view.cards_h).abs() > 0.5 {
+                    self.view.cards_h = cards_h;
+                    moved = true;
+                }
+                if moved {
+                    // Measured heights replaced estimates: settle the layout on the next frame.
+                    ui.ctx().request_repaint();
+                }
             });
     }
 
@@ -1214,12 +1418,149 @@ fn item_ui(
             clicks,
         ),
         Item::Error { text } => error_row(ui, text),
+        Item::Changes { files } => changes_card(ui, view, i, files, clicks),
         Item::TurnEnd { stop } => {
             if let Some(t) = stop_text(stop.as_ref()) {
                 muted(ui, t);
             }
         }
     }
+}
+
+/// Diff lines a Changes card shows per file before pointing to the file.
+const CHANGES_LINES: usize = 400;
+
+/// The Changes card (§4.26, ADR 0010 decision 8): one row per file with its counts, `Open`
+/// and `Reject file`, expanding to the file's diff.
+fn changes_card(
+    ui: &mut Ui,
+    view: &mut View,
+    i: usize,
+    files: &[FileChange],
+    clicks: &mut Vec<Click>,
+) {
+    Frame::NONE
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE))
+        .corner_radius(8)
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let n = files.len();
+            let label = format!("Changes · {n} {}", if n == 1 { "file" } else { "files" });
+            paint::micro_label(ui, &label, theme::TEXT_MUTED);
+            ui.add_space(4.0);
+            for (fi, f) in files.iter().enumerate() {
+                let rows = diff_lines(view, i, fi, f.before.as_deref().unwrap_or(""), &f.after);
+                let open = view.files_open.contains(&(i, fi));
+                let stale = view.stale.contains(&(i, fi));
+                change_row(ui, view, i, fi, f, &rows, open, stale, clicks);
+                if open {
+                    diff_rows(ui, &rows[..rows.len().min(CHANGES_LINES)]);
+                    if rows.len() > CHANGES_LINES {
+                        muted(
+                            ui,
+                            &format!(
+                                "{} more lines. Open the file to see them.",
+                                rows.len() - CHANGES_LINES
+                            ),
+                        );
+                    }
+                }
+            }
+            if files.iter().any(|f| !f.ours) {
+                ui.add_space(4.0);
+                muted(ui, "Only changes the agent reported are listed.");
+            }
+        });
+}
+
+#[expect(clippy::too_many_arguments, reason = "one row's drawing inputs")]
+fn change_row(
+    ui: &mut Ui,
+    view: &View,
+    i: usize,
+    fi: usize,
+    f: &FileChange,
+    rows: &[(char, String)],
+    open: bool,
+    stale: bool,
+    clicks: &mut Vec<Click>,
+) {
+    let added = rows.iter().filter(|r| r.0 == '+').count();
+    let removed = rows.iter().filter(|r| r.0 == '-').count();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (r, resp) = ui.allocate_exact_size(vec2(12.0, 24.0), Sense::click());
+        paint::chevron(ui.painter(), r.center(), open, theme::TEXT_GUTTER);
+        if resp.clicked() {
+            clicks.push(Click::ToggleFile(i, fi));
+        }
+        let (g, _) = ui.allocate_exact_size(vec2(8.0, 24.0), Sense::hover());
+        paint::file_glyph(
+            ui.painter(),
+            g.center(),
+            paint::FileGlyph::for_path(&f.path),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if f.rejected {
+                muted(ui, "Rejected");
+            } else {
+                if stale {
+                    paint::pill(ui, "Reject file", PillKind::Disabled, PillSize::Inline)
+                        .on_hover_text("Changed since the agent wrote it");
+                } else if paint::pill(ui, "Reject file", PillKind::Danger, PillSize::Inline)
+                    .clicked()
+                {
+                    clicks.push(Click::Reject(i, fi));
+                }
+                if paint::pill(ui, "Open", PillKind::Ghost, PillSize::Inline).clicked() {
+                    let line = crate::diff::hunks(f.before.as_deref().unwrap_or(""), &f.after)
+                        .first()
+                        .map_or(1, |h| h.after.start + 1);
+                    clicks.push(Click::Jump(f.path.clone(), line));
+                }
+            }
+            let count = |n: usize, sign: &str, colour| {
+                RichText::new(format!("{sign}{n}"))
+                    .font(theme::ui_font(theme::SMALL))
+                    .color(colour)
+            };
+            ui.label(count(removed, "−", theme::ERROR));
+            ui.label(count(added, "+", theme::MINT));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let name = ui
+                    .add(
+                        Label::new(
+                            RichText::new(file_name(&f.path))
+                                .font(theme::ui_font(theme::BODY))
+                                .color(theme::TEXT_PRIMARY),
+                        )
+                        .truncate()
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_text(f.path.display().to_string());
+                if name.clicked() {
+                    clicks.push(Click::ToggleFile(i, fi));
+                }
+                let folder = f
+                    .path
+                    .parent()
+                    .and_then(|p| p.strip_prefix(&view.root).ok())
+                    .filter(|p| !p.as_os_str().is_empty());
+                if let Some(folder) = folder {
+                    ui.add(
+                        Label::new(
+                            RichText::new(folder.display().to_string())
+                                .font(theme::ui_font(theme::CAPTION))
+                                .color(theme::TEXT_MUTED),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+        });
+    });
 }
 
 /// The row under a turn that did not simply end (§4.26).
@@ -1717,6 +2058,223 @@ mod tests {
         // One Ctrl+Z undoes the agent's whole edit.
         let _ = e.bufs[0].text.undo();
         assert_eq!(e.text_of(&file).as_deref(), Some("local a = 1\n"));
+    }
+
+    /// The index of the thread's last Changes item.
+    fn changes_index(p: &AgentPanel) -> usize {
+        p.session
+            .as_ref()
+            .unwrap()
+            .thread
+            .items
+            .iter()
+            .rposition(|i| matches!(i, Item::Changes { .. }))
+            .expect("a Changes item")
+    }
+
+    #[test]
+    fn reject_puts_an_open_file_back_in_one_undo_step() {
+        let folder = temp_folder("panel-reject");
+        let file = folder.join("open.luau");
+        std::fs::write(&file, "local a = 1\n").unwrap();
+        let mut e = Editors::new();
+        e.open(&file).unwrap();
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        let mut p = panel_with(&folder, s);
+        p.session.as_mut().unwrap().prompt("edit open.luau", None);
+        pump(&mut p, &mut e, turn_done);
+        let i = changes_index(&p);
+        let c = p.change(i, 0).unwrap();
+        assert_eq!((c.before.as_deref(), c.ours), (Some("local a = 1\n"), true));
+        // Asking first: the file still holds the agent's text.
+        let ctx = Context::default();
+        let mut out = Vec::new();
+        p.apply(Click::Reject(i, 0), &ctx, &e, &mut out);
+        assert!(matches!(
+            out[..],
+            [PanelEvent::ConfirmReject { created: false, .. }]
+        ));
+        let ev = p.reject(i, 0, &mut e);
+        assert!(matches!(&ev[..], [PanelEvent::Status(_, false)]), "{ev:?}");
+        assert_eq!(e.text_of(&file).as_deref(), Some("local a = 1\n"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"local a = 1\n");
+        assert!(p.change(i, 0).unwrap().rejected);
+        // The rejection itself is one undo step: Ctrl+Z gives the agent's text back.
+        let _ = e.bufs[0].text.undo();
+        assert_eq!(
+            e.text_of(&file).as_deref(),
+            Some("local a = 2 -- by the agent\n")
+        );
+    }
+
+    #[test]
+    fn reject_deletes_a_created_file_and_refuses_a_changed_one() {
+        let folder = temp_folder("panel-reject-new");
+        let mut e = Editors::new();
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        let mut p = panel_with(&folder, s);
+        // "write it" asks first, then creates sub/out.txt and reads it back.
+        p.session.as_mut().unwrap().prompt("write it", None);
+        pump(&mut p, &mut e, |p| {
+            !p.session
+                .as_ref()
+                .unwrap()
+                .thread
+                .items
+                .iter()
+                .all(|i| !matches!(i, Item::Permission { .. }))
+        });
+        let pi = p
+            .session
+            .as_ref()
+            .unwrap()
+            .thread
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Permission { .. }))
+            .unwrap();
+        p.session.as_mut().unwrap().answer(pi, "allow");
+        pump(&mut p, &mut e, turn_done);
+        let out_txt = folder.join("sub").join("out.txt");
+        let i = changes_index(&p);
+        assert_eq!(p.change(i, 0).unwrap().before, None);
+        // Changed since the agent wrote it: refused, and the button turns off.
+        std::fs::write(&out_txt, "edited by hand\n").unwrap();
+        let ctx = Context::default();
+        let mut out = Vec::new();
+        p.apply(Click::Reject(i, 0), &ctx, &e, &mut out);
+        assert!(out.is_empty());
+        assert!(p.view.stale.contains(&(i, 0)));
+        let ev = p.reject(i, 0, &mut e);
+        assert!(matches!(&ev[..], [PanelEvent::Status(_, true)]));
+        assert!(out_txt.exists());
+        // Back to the agent's text: rejecting deletes the file it created.
+        std::fs::write(&out_txt, "a\r\nb é\n").unwrap();
+        let ev = p.reject(i, 0, &mut e);
+        assert!(
+            matches!(&ev[..], [PanelEvent::Status(m, false)] if m == "Deleted out.txt"),
+            "{ev:?}"
+        );
+        assert!(!out_txt.exists());
+    }
+
+    /// The roadmap M5 gate: a transcript of 2,000 items draws in under 8 ms per frame while
+    /// it scrolls, and an idle panel asks for no repaint.
+    /// `cargo test --release -p atomacode bench -- --ignored --nocapture --test-threads=1`
+    #[test]
+    #[ignore]
+    fn bench_transcript_2k_items() {
+        let ctx = Context::default();
+        theme::install(&ctx);
+        let folder = temp_folder("panel-bench");
+        let mut t = Thread::new("claude", &folder, None);
+        // 2,000 items in 250 turns of 8; every text differs, so egui's galley cache can't
+        // answer for an item it hasn't seen.
+        for n in 0..250 {
+            t.begin_turn(
+                &format!("Turn {n}: make the door {n} open when a player touches it"),
+                None,
+            );
+            t.apply(SessionUpdate::AgentThoughtChunk(acp_chunk(&format!(
+                "Thinking about door {n}"
+            ))));
+            t.apply(SessionUpdate::AgentMessageChunk(acp_chunk(&format!(
+                "I'll edit **Door{n}.luau** and add a `Touched` handler:\n\n- find door {n}\n- tween it {n} studs up\n\n```lua\nlocal door{n} = workspace.Door{n}\n```"
+            ))));
+            let mut call = ToolCall::new(format!("t{n}"), format!("Edit Door{n}.luau"));
+            call.status = ToolCallStatus::Completed;
+            call.content = vec![ToolCallContent::Diff(
+                Diff::new(
+                    folder.join(format!("Door{n}.luau")),
+                    format!("local d = {n}\nreturn d\n"),
+                )
+                .old_text(format!("local d = 0\nreturn d -- {n}\n")),
+            )];
+            t.apply(SessionUpdate::ToolCall(call));
+            t.apply(SessionUpdate::Plan(Plan::new(vec![PlanEntry::new(
+                format!("Step {n}"),
+                PlanEntryPriority::High,
+                PlanEntryStatus::Completed,
+            )])));
+            t.apply(SessionUpdate::AgentMessageChunk(acp_chunk(&format!(
+                "Done with door {n}."
+            ))));
+            t.end_turn(Ok(StopReason::EndTurn));
+        }
+        let items = t.items.len();
+        let mut p = AgentPanel::new();
+        p.folder = Some(folder.clone());
+        p.session = Some(Session::new(t));
+        let e = Editors::new();
+        // One frame at 60 Hz time, so scroll smoothing and animations progress as in the app.
+        let mut clock = 0.0;
+        let mut run = |p: &mut AgentPanel, events: Vec<Event>| {
+            clock += 1.0 / 60.0;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 800.0))),
+                time: Some(clock),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let t = Instant::now();
+            let mut full = ctx.run_ui(input, |ui| {
+                p.ui(ui, &e);
+            });
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            full.textures_delta.clear(); // no renderer here
+            (
+                ms,
+                full.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            )
+        };
+        // The context's first frames build the font atlas, as at startup; the transcript
+        // opens at the bottom.
+        for _ in 0..5 {
+            run(&mut p, vec![]);
+        }
+        let mut ms = Vec::new();
+        for k in 0..240 {
+            // Scroll up 300 points every other frame: about 36,000 points, through the
+            // whole transcript.
+            let events = if k % 2 == 0 {
+                vec![
+                    Event::PointerMoved(pos2(200.0, 300.0)),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, 300.0),
+                        modifiers: Modifiers::NONE,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                    },
+                ]
+            } else {
+                vec![]
+            };
+            ms.push(run(&mut p, events).0);
+        }
+        ms.sort_by(f64::total_cmp);
+        let (med, p95, max) = (ms[ms.len() / 2], ms[ms.len() * 95 / 100], ms[ms.len() - 1]);
+        // Idle: no input and no turn running. Once scrolling and layout settle, the panel
+        // asks for no repaint at all.
+        let settled = (1..=300).find(|_| run(&mut p, vec![]).1 == Duration::MAX);
+        println!(
+            "transcript {items} items: median {med:.2} ms, p95 {p95:.2} ms, max {max:.2} ms; \
+             idle after {settled:?} frames"
+        );
+        assert!(settled.is_some(), "an idle panel kept asking for repaints");
+        // The scroll reached the top: the first turn's message was drawn.
+        assert!(
+            p.view.md.contains_key(&2),
+            "the transcript was not scrolled through"
+        );
+        assert!(max < 8.0, "the 8 ms gate");
+    }
+
+    fn acp_chunk(t: &str) -> agent_client_protocol::v1::schema::ContentChunk {
+        agent_client_protocol::v1::schema::ContentChunk::new(ContentBlock::Text(TextContent::new(
+            t,
+        )))
     }
 
     /// Draws the panel headlessly, with `events` as this frame's input.

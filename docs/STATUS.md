@@ -246,6 +246,31 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Not checked by hand yet:** typing, clicking and the menus in the running app (headless tests and screenshots only), and real Claude, Codex or Gemini (M5c).
     - Not built yet: the Changes card and `Reject file` (M5c). The rest of the gaps are in `docs/KNOWN_ISSUES.md`.
     - **Installer:** `dist\AtomaCode-Setup-0.1.0.exe` built locally (7.5 MB). The smoke script passed on the installer build's executable.
+  - **M5c, review and the gates (2026-11-13): built and measured. The manual run with real agents is still open.**
+    - **The Changes card** (ADR 0010 decision 8, design §4.26):
+      - When a turn ends, `thread.rs` adds a `Changes` item before its `TurnEnd`.
+      - It lists AtomaCode's own writes for the agent (exact before and after, recorded in `AgentPanel::poll`) and the diffs the agent reported in its tool calls. AtomaCode's own writes win for the same file.
+      - A file keeps its first before and its last after. A change back to the same text is dropped.
+      - Each file row has its `+a −d` counts, an expandable diff (400 lines, then a pointer to the file), `Open` (the first changed line) and `Reject file`.
+      - The note `Only changes the agent reported are listed.` shows when the agent wrote any file itself.
+    - **`Reject file`:**
+      - It checks that the file still holds the agent's text, at the click and again at the confirm. If not, the button turns off.
+      - It asks with a confirm sheet. `confirm_sheet` in `app.rs` now serves both Replace all and Reject.
+      - It puts the old text back: as one undo step and a save for an open file, with the crash-safe save otherwise. A file the turn created is deleted.
+      - The thread records `rejected`.
+    - **Transcript virtualisation:** only items inside the viewport are laid out and drawn; the others count with cached or estimated heights.
+    - **Benchmark** `bench_transcript_2k_items` (release, Windows 10, measured 2026-11-13). The panel is 420x800 with 2,000 items in 250 turns, and every text differs. The transcript is scrolled from the bottom to the top with the mouse wheel over 240 frames.
+
+      | Gate | Target | Before virtualisation | Measured |
+      |---|---|---|---|
+      | Frame time with 2,000 items | under 8 ms | median 7.16 ms, p95 8.43 ms, max 9.29 ms (failed) | median 0.16–0.17 ms, p95 0.38–0.43 ms, max 1.42–1.66 ms (3 runs) |
+      | Zero repaints when idle | none | — | none 29 frames after the last scroll (wheel smoothing), every run |
+
+    - **Tests:** 152 pass (3 new: the turn's changed files, rejecting an open file in one undo step, deleting a created file and refusing a changed one); 7 benchmarks ignored. `cargo fmt` and clippy `-D warnings` are clean. The agent tests passed 10 runs in a row.
+    - **Visual check** from a screenshot with a temporary hook (reverted):
+      - a Changes card with 4 files: an expanded diff, a created file in a subfolder, a file changed since (Reject off) and a rejected file;
+      - the agent-reported note.
+    - **Still open for M5's exit gate:** the manual run on Windows 10 19044 with real Claude, Codex and Gemini, which also finishes S1's open rows. It needs the owner to log in to each agent, and it uses their quota.
       - M5b adds nothing the installed app needs at run time: agents are the user's own installs (ADR 0011).
       - Not installed on this machine. CI does the install and uninstall on all 3 OSes once the commits are pushed.
 2. Owner decisions from research 0005, section 4: all settled.

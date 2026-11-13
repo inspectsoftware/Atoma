@@ -74,10 +74,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Not run with real Claude, Codex or Gemini yet.**
   - What has run: the in-process fake agent in tests, and the S1 spike's custom agent in the release build.
   - The real run is M5c's manual check, which also finishes S1.
-- **No per-turn review yet.** The Changes card and `Reject file` (ADR 0010 decision 8) come in M5c.
-  - Until then, an agent that writes to disk itself is seen only through the editor's own disk handling: clean buffers reload, dirty ones show CHANGED ON DISK.
-- **The transcript lays out every item each frame.** Only Markdown blocks skip what is off screen.
-  - Not measured yet: the 2,000-item, 8 ms gate is M5c's benchmark.
+- **The Changes card misses what an agent changes from a shell command.** It lists AtomaCode's own writes for the agent and the diffs the agent reports in its tool calls. M10's git checkpoints close that gap.
+- **An agent-reported diff may hold only the edited snippet, not the whole file** [H: not seen yet with a real agent].
+  - Then the card's diff shows the snippet only.
+  - `Reject file` refuses it, because the file never equals the snippet. That is safe, but it isn't useful.
+  - The manual run with Claude and Codex will show which form they send.
+- **`Reject file` is checked when it is clicked, not before.** A file changed since the agent wrote it turns its button off at the first click, with the status `{name} changed since the agent wrote it. Nothing was rejected.` (§4.26 says the button is off from the start).
+- **A file the agent wrote that exists but isn't UTF-8 text is not listed** in the Changes card, because it couldn't be put back.
+- **Transcript heights are estimates until an item is first drawn.** The scroll bar's size and position shift a little the first time you scroll through a long thread, as in Markdown.
 - **Thread files are appended on the UI thread** (`thread.rs`, `shortcut:` on `flush`). Writes happen only for settled items, but a large diff in a tool call is written in one go.
 - **The history menu reads every thread file of the folder when it opens**, on the UI thread. Many long threads could stall that frame.
 - **The agent menu can't show `Not logged in`** before an agent is used. Login is known only from the agent's own error.

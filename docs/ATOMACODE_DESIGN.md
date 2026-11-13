@@ -982,7 +982,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.26 Agent panel (M5)
 
-**Status:** with ADR 0010 (architecture) and ADR 0011 (agent policy), both accepted 2026-11-13. Built in M5b, except the Changes card, which is M5c. The panel fills the right dock reserved by ADR 0008. In M5 it shows one thread at a time.
+**Status:** with ADR 0010 (architecture) and ADR 0011 (agent policy), both accepted 2026-11-13. Built in M5b, and the Changes card in M5c. The panel fills the right dock reserved by ADR 0008. In M5 it shows one thread at a time.
 
 **Container.**
 - Right panel `agent`: 400px default, 320–720px, Ctrl+Alt+B. Fill bg.panel, with a 1px line.hairline on its left edge.
@@ -1043,9 +1043,15 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
   - Added lines on mint.wash, removed lines on error.wash, both in text.code. Context lines in text.secondary.
   - The diff shows up to 400 lines per file, then the row `{n} more lines. Open the file to see them.`
 - **`Reject file`:**
-  - It asks first, with the unsaved-changes sheet's frame: `Reject the agent's changes to {name}?` and `Cancel` / `Reject`. For a created file, the text is `Delete {name}? The agent created it in this turn.`
-  - Disabled with the tooltip `Changed since the agent wrote it` when the file no longer matches.
-  - Once done, the row shows `Rejected` in text.muted.
+  - It asks first, with the unsaved-changes sheet's frame and the micro label `REJECT`:
+    - `Reject the agent's changes to {name}?`, `It goes back to how it was before this turn.`;
+    - for a created file, `Delete {name}?`, `The agent created it in this turn.`;
+    - `Cancel` / `Reject`. Enter rejects and Esc cancels.
+  - **The file must still hold the agent's text** (the open buffer's, else the disk's). That is checked at the click and again at the confirm.
+    - If it changed since, the button turns off with the tooltip `Changed since the agent wrote it`.
+    - A failed check at the confirm shows the status `{name} changed since the agent wrote it. Nothing was rejected.`
+  - **An open file** gets its old text as one undo step, and is saved. A file that isn't open is written with the crash-safe save. A created file is deleted.
+  - The status reads `Rejected the agent's changes to {name}` or `Deleted {name}`. The row shows `Rejected` in text.muted, which the thread keeps.
 - **When the agent wrote files itself,** the card ends with `Only changes the agent reported are listed.` in 12px text.muted.
 
 **Composer** (bottom; 12px padding; a 1px line.hairline above).
@@ -1087,7 +1093,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - While a turn runs, the orb animates at the §6 loading-orb rate, and only while an in-progress tool call or thought is visible.
 - An idle thread requests no repaints.
 
-**Performance target** (roadmap M5): 2,000 items draw in under 8 ms per frame.
+**Performance target** (roadmap M5): 2,000 items draw in under 8 ms per frame. Only items inside the viewport are laid out and drawn; the others count with their last drawn height, or an estimate before that.
 
 ---
 

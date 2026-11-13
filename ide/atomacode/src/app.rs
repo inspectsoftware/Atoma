@@ -135,6 +135,8 @@ pub struct App {
     bottom_h: f32,
     /// The Replace all confirmation (§4.23) while open: (matches, files).
     confirm_replace: Option<(usize, usize)>,
+    /// `Reject file`'s confirmation (§4.26) while open: (item, file, name, created).
+    confirm_reject: Option<(usize, usize, String, bool)>,
 }
 
 const INFO_STATUS: Duration = Duration::from_secs(3);
@@ -194,6 +196,7 @@ impl App {
             side_w: 248.0,
             bottom_h: 180.0,
             confirm_replace: None,
+            confirm_reject: None,
         };
         if let Some(config) = &app.config {
             // The folder must exist to be watched; edits to its files apply live.
@@ -307,6 +310,13 @@ impl App {
                 PanelEvent::Log(level, text) => self.log_text(level, text),
                 PanelEvent::Jump(path, line) => self.jump(&path, line, 1),
                 PanelEvent::FocusEditor => self.editors.focus_code(),
+                PanelEvent::ConfirmReject {
+                    item,
+                    file,
+                    name,
+                    created,
+                } => self.confirm_reject = Some((item, file, name, created)),
+                PanelEvent::Status(text, error) => self.set_status(text, error),
             }
         }
     }
@@ -749,7 +759,11 @@ impl App {
     // ------------------------------------------------------------------ input
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.sheet.is_some() || self.palette.open || self.confirm_replace.is_some() {
+        if self.sheet.is_some()
+            || self.palette.open
+            || self.confirm_replace.is_some()
+            || self.confirm_reject.is_some()
+        {
             return;
         }
         // The keymap: user bindings, then the registry defaults (ADR 0007).
@@ -1327,62 +1341,45 @@ impl App {
         let Some((matches, files)) = self.confirm_replace else {
             return;
         };
-        let id = Id::unique("replace-sheet");
-        let frame = Frame::NONE
-            .fill(theme::BG_SURFACE)
-            .stroke(Stroke::new(1.0, theme::LINE_STRONG))
-            .corner_radius(16)
-            .inner_margin(Margin::same(20))
-            .shadow(ctx.global_style().visuals.window_shadow);
-        let area = egui::Modal::default_area(id).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -96.0));
-        let mut choice = None;
-        let modal = egui::Modal::new(id)
-            .area(area)
-            .frame(frame)
-            .backdrop_color(Color32::from_black_alpha(140))
-            .show(ctx, |ui| {
-                ui.set_width(380.0);
-                paint::micro_label(ui, "Replace", theme::WARN);
-                ui.add_space(8.0);
-                let plural = |n: usize, one: &str, many: &str| {
-                    format!("{n} {}", if n == 1 { one } else { many })
-                };
-                ui.label(
-                    RichText::new(format!(
-                        "Replace {} in {}?",
-                        plural(matches, "match", "matches"),
-                        plural(files, "file", "files")
-                    ))
-                    .font(theme::semibold(15.0))
-                    .color(theme::TEXT_PRIMARY),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Files that aren't open are saved directly and can't be undone.")
-                        .color(theme::TEXT_SECONDARY),
-                );
-                ui.add_space(20.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if paint::pill(ui, "Replace all", PillKind::Primary, PillSize::Inline).clicked()
-                    {
-                        choice = Some(true);
-                    }
-                    if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
-                        choice = Some(false);
-                    }
-                });
-            });
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-            choice = choice.or(Some(true));
-        }
-        if modal.should_close() {
-            choice = choice.or(Some(false));
-        }
-        if let Some(replace) = choice {
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let title = format!(
+            "Replace {} in {}?",
+            plural(matches, "match", "matches"),
+            plural(files, "file", "files")
+        );
+        let body = "Files that aren't open are saved directly and can't be undone.";
+        if let Some(replace) =
+            confirm_sheet(ctx, "replace-sheet", "Replace", &title, body, "Replace all")
+        {
             self.confirm_replace = None;
             if replace {
                 self.replace_all();
+            }
+        }
+    }
+
+    /// `Reject file`'s confirmation (§4.26 Changes card), in the same frame.
+    fn confirm_reject_ui(&mut self, ctx: &egui::Context) {
+        let Some((item, file, name, created)) = self.confirm_reject.clone() else {
+            return;
+        };
+        let (title, body) = if created {
+            (
+                format!("Delete {name}?"),
+                "The agent created it in this turn.",
+            )
+        } else {
+            (
+                format!("Reject the agent's changes to {name}?"),
+                "It goes back to how it was before this turn.",
+            )
+        };
+        if let Some(reject) = confirm_sheet(ctx, "reject-sheet", "Reject", &title, body, "Reject") {
+            self.confirm_reject = None;
+            if reject {
+                let ev = self.agent.reject(item, file, &mut self.editors);
+                self.panel_events(ev);
             }
         }
     }
@@ -1694,6 +1691,7 @@ impl eframe::App for App {
 
         self.sheet_ui(&ctx);
         self.confirm_replace_ui(&ctx);
+        self.confirm_reject_ui(&ctx);
         let lines = self.editors.active_lines();
         let src = Sources {
             keymap: &self.keymap,
@@ -1722,6 +1720,61 @@ impl eframe::App for App {
         self.tick_session(&ctx);
         self.screenshot(&ctx);
     }
+}
+
+/// A confirmation in the unsaved-changes sheet's frame (§4.19): a warn micro label, a title,
+/// one line, then `Cancel` and the primary `confirm`. Enter confirms, Esc or a click
+/// outside cancels. `Some(true)` confirmed, `Some(false)` cancelled, `None` still open.
+fn confirm_sheet(
+    ctx: &egui::Context,
+    id: &str,
+    label: &str,
+    title: &str,
+    body: &str,
+    confirm: &str,
+) -> Option<bool> {
+    let id = Id::unique(id);
+    let frame = Frame::NONE
+        .fill(theme::BG_SURFACE)
+        .stroke(Stroke::new(1.0, theme::LINE_STRONG))
+        .corner_radius(16)
+        .inner_margin(Margin::same(20))
+        .shadow(ctx.global_style().visuals.window_shadow);
+    let area = egui::Modal::default_area(id).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -96.0));
+    let mut choice = None;
+    let modal = egui::Modal::new(id)
+        .area(area)
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(140))
+        .show(ctx, |ui| {
+            ui.set_width(380.0);
+            paint::micro_label(ui, label, theme::WARN);
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(title)
+                    .font(theme::semibold(15.0))
+                    .color(theme::TEXT_PRIMARY),
+            );
+            ui.add_space(8.0);
+            ui.label(RichText::new(body).color(theme::TEXT_SECONDARY));
+            ui.add_space(20.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if paint::pill(ui, confirm, PillKind::Primary, PillSize::Inline).clicked() {
+                    choice = Some(true);
+                }
+                if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        choice = choice.or(Some(true));
+    }
+    if modal.should_close() {
+        choice = choice.or(Some(false));
+    }
+    choice
 }
 
 fn emath_cubic_out(t: f32) -> f32 {

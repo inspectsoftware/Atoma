@@ -554,17 +554,22 @@ impl WriteRequest {
     }
 
     /// Writes exactly the agent's bytes with the crash-safe save, creating folders as needed.
-    pub fn write_to_disk(self) {
+    /// `true` when it was written.
+    pub fn write_to_disk(self) -> bool {
         let r = self
             .path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| crate::files::write_atomic(&self.path, self.content.as_bytes()));
         match r {
-            Ok(()) => self.done(),
+            Ok(()) => {
+                self.done();
+                true
+            }
             Err(e) => {
                 let msg = format!("Couldn't write {}: {e}", self.path.display());
                 self.fail(&msg);
+                false
             }
         }
     }
@@ -1354,7 +1359,9 @@ pub(crate) mod tests {
             .unwrap();
         s.answer(index, "allow");
         pump(&mut s, turn_done, |n| match n {
-            Note::Write(w) => w.write_to_disk(),
+            Note::Write(w) => {
+                w.write_to_disk();
+            }
             Note::Read(r) => r.respond_from_disk(),
             _ => {}
         });
@@ -1405,7 +1412,9 @@ pub(crate) mod tests {
         let mut refused = Vec::new();
         pump(&mut s, turn_done, |n| match n {
             Note::Refused(msg) => refused.push(msg),
-            Note::Write(w) => w.write_to_disk(),
+            Note::Write(w) => {
+                w.write_to_disk();
+            }
             _ => {}
         });
         assert_eq!(refused.len(), 1);

@@ -7,8 +7,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, PermissionOption, Plan, SessionUpdate, StopReason, ToolCall, ToolCallStatus,
-    ToolCallUpdate,
+    ContentBlock, PermissionOption, Plan, SessionUpdate, StopReason, ToolCall, ToolCallContent,
+    ToolCallStatus, ToolCallUpdate,
 };
 use serde::{Deserialize, Serialize};
 
@@ -74,12 +74,32 @@ pub enum Item {
     Error {
         text: String,
     },
+    /// The files the turn changed (ADR 0010 decision 8), just before its `TurnEnd`.
+    Changes {
+        files: Vec<FileChange>,
+    },
     /// The turn ended. `stop` is the ACP stop reason, or `None` when the prompt failed (an
     /// `Error` item comes before it).
     TurnEnd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop: Option<StopReason>,
     },
+}
+
+/// One file a turn changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: PathBuf,
+    /// The text before the turn's first change to it; `None` when the turn created it.
+    pub before: Option<String>,
+    /// The text after the turn's last change to it.
+    pub after: String,
+    /// AtomaCode wrote it for the agent (`fs/write_text_file`), so both texts are exact.
+    /// Otherwise the agent wrote it itself and reported a diff in a tool call.
+    pub ours: bool,
+    /// `Reject file` put it back.
+    #[serde(default)]
+    pub rejected: bool,
 }
 
 impl Item {
@@ -93,7 +113,7 @@ impl Item {
             ),
             Item::Plan { .. } => false,
             Item::Permission { answer, .. } => answer.is_some(),
-            Item::Error { .. } | Item::TurnEnd { .. } => true,
+            Item::Error { .. } | Item::Changes { .. } | Item::TurnEnd { .. } => true,
         }
     }
 }
@@ -121,6 +141,8 @@ pub struct Thread {
     pub items: Vec<Item>,
     /// Where the current turn starts, while one runs.
     turn_start: Option<usize>,
+    /// The running turn's writes made for the agent, for its Changes item.
+    writes: Vec<FileChange>,
     /// Items changed since they were last written.
     dirty: BTreeSet<usize>,
     meta_dirty: bool,
@@ -172,6 +194,7 @@ impl Thread {
             },
             items: Vec::new(),
             turn_start: None,
+            writes: Vec::new(),
             dirty: BTreeSet::new(),
             meta_dirty: true,
             rewrite: false,
@@ -210,6 +233,7 @@ impl Thread {
                 meta,
                 items: by_index.into_values().collect(),
                 turn_start: None,
+                writes: Vec::new(),
                 dirty: BTreeSet::new(),
                 meta_dirty: false,
                 rewrite: gaps || skipped > 0,
@@ -257,9 +281,11 @@ impl Thread {
             selection,
         });
         self.turn_start = Some(i);
+        self.writes.clear();
     }
 
-    /// Ends the running turn. An error is recorded as an `Error` item first.
+    /// Ends the running turn. An error is recorded as an `Error` item first, then the
+    /// files the turn changed as a `Changes` item.
     pub fn end_turn(&mut self, result: Result<StopReason, String>) {
         let stop = match result {
             Ok(s) => Some(s),
@@ -268,8 +294,67 @@ impl Thread {
                 None
             }
         };
+        let files = self.turn_changes();
+        if !files.is_empty() {
+            self.push(Item::Changes { files });
+        }
         self.push(Item::TurnEnd { stop });
         self.turn_start = None;
+    }
+
+    /// AtomaCode wrote `after` to `path` for the agent; `before` is what was there (`None`:
+    /// no file).
+    pub fn record_write(&mut self, path: &Path, before: Option<String>, after: &str) {
+        match self.writes.iter_mut().find(|c| c.path == path) {
+            Some(c) => c.after = after.to_owned(),
+            None => self.writes.push(FileChange {
+                path: path.to_path_buf(),
+                before,
+                after: after.to_owned(),
+                ours: true,
+                rejected: false,
+            }),
+        }
+    }
+
+    /// The running turn's changed files: AtomaCode's own writes, then the diffs the agent
+    /// reported in its tool calls for files it wrote itself. A file changed several times
+    /// keeps its first `before` and its last `after`; a change back to the same text is
+    /// dropped.
+    fn turn_changes(&mut self) -> Vec<FileChange> {
+        let mut files = std::mem::take(&mut self.writes);
+        let from = self.turn_start.unwrap_or(self.items.len());
+        for item in &self.items[from.min(self.items.len())..] {
+            let Item::Tool { call } = item else { continue };
+            for c in &call.content {
+                let ToolCallContent::Diff(d) = c else {
+                    continue;
+                };
+                match files.iter_mut().find(|f| f.path == d.path) {
+                    Some(f) if f.ours => {}
+                    Some(f) => f.after = d.new_text.clone(),
+                    None => files.push(FileChange {
+                        path: d.path.clone(),
+                        before: d.old_text.clone(),
+                        after: d.new_text.clone(),
+                        ours: false,
+                        rejected: false,
+                    }),
+                }
+            }
+        }
+        files.retain(|f| f.before.as_deref() != Some(f.after.as_str()));
+        files
+    }
+
+    /// Marks file `file` of the `Changes` item at `index` as rejected.
+    pub fn reject(&mut self, index: usize, file: usize) {
+        if let Some(Item::Changes { files }) = self.items.get_mut(index)
+            && let Some(f) = files.get_mut(file)
+        {
+            f.rejected = true;
+            self.dirty.insert(index);
+        }
     }
 
     pub fn set_session(&mut self, session_id: &str, mode: Option<String>) {
@@ -567,10 +652,12 @@ mod tests {
                 Item::Plan { .. } => "plan",
                 Item::Permission { .. } => "permission",
                 Item::Error { .. } => "error",
+                Item::Changes { .. } => "changes",
                 Item::TurnEnd { .. } => "end",
             })
             .collect();
-        // Chunks merge; the second plan replaces the first.
+        // Chunks merge; the second plan replaces the first; the tool call's diff becomes the
+        // turn's Changes.
         assert_eq!(
             kinds,
             [
@@ -581,6 +668,7 @@ mod tests {
                 "permission",
                 "plan",
                 "agent",
+                "changes",
                 "end"
             ]
         );
@@ -600,6 +688,65 @@ mod tests {
         };
         assert_eq!(plan.entries[0].status, PlanEntryStatus::Completed);
         assert!(!t.is_turn_running());
+    }
+
+    #[test]
+    fn a_turn_lists_the_files_it_changed() {
+        let dir = temp_dir("changes");
+        let mut t = Thread::new("gemini", Path::new("/p"), Some(&dir));
+        t.begin_turn("go", None);
+        let (a, b, c, d) = (
+            PathBuf::from("/p/a.luau"),
+            PathBuf::from("/p/b.luau"),
+            PathBuf::from("/p/c.luau"),
+            PathBuf::from("/p/d.luau"),
+        );
+        // Two writes to a.luau keep the first before and the last after.
+        t.record_write(&a, Some("1\n".into()), "2\n");
+        t.record_write(&a, Some("2\n".into()), "3\n");
+        // A new file, written by AtomaCode.
+        t.record_write(&b, None, "new\n");
+        // The agent reports a.luau too (ours wins), c.luau it wrote itself, and d.luau back to
+        // the same text (dropped).
+        let mut call = ToolCall::new("t1", "Edit");
+        call.content = vec![
+            ToolCallContent::Diff(Diff::new(a.clone(), "x\n").old_text("y\n".to_string())),
+            ToolCallContent::Diff(Diff::new(c.clone(), "c2\n").old_text("c1\n".to_string())),
+            ToolCallContent::Diff(Diff::new(d.clone(), "same\n").old_text("same\n".to_string())),
+        ];
+        t.apply(SessionUpdate::ToolCall(call));
+        t.end_turn(Ok(StopReason::EndTurn));
+        let n = t.items.len();
+        assert_eq!(
+            t.items[n - 1],
+            Item::TurnEnd {
+                stop: Some(StopReason::EndTurn)
+            }
+        );
+        let Item::Changes { files } = &t.items[n - 2] else {
+            panic!("{:?}", t.items[n - 2])
+        };
+        let got: Vec<_> = files
+            .iter()
+            .map(|f| (f.path.clone(), f.before.clone(), f.after.clone(), f.ours))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (a, Some("1\n".into()), "3\n".into(), true),
+                (b, None, "new\n".into(), true),
+                (c, Some("c1\n".into()), "c2\n".into(), false),
+            ]
+        );
+        t.reject(n - 2, 1);
+        t.flush().unwrap();
+        let (back, _) = Thread::load(&dir.join(format!("{}.jsonl", t.meta.id))).unwrap();
+        assert!(matches!(&back.items[n - 2], Item::Changes { files } if files[1].rejected));
+        // The next turn starts with no writes, and a turn with no changes has no item.
+        t.begin_turn("again", None);
+        t.end_turn(Ok(StopReason::EndTurn));
+        assert!(!matches!(t.items[t.items.len() - 2], Item::Changes { .. }));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
