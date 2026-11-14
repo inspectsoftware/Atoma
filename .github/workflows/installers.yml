@@ -22,6 +22,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Signing (ADR 0019) runs only when the owner has added these secrets.
+  HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+  HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
 
 jobs:
   installer:
@@ -50,6 +53,45 @@ jobs:
           cargo clippy -p atomacode --all-targets -- -D warnings
       - name: Test
         run: cargo test -p atomacode
+
+      # The certificates go to the runner's temp folder for this job only (ADR 0019).
+      - name: Signing certificate (Windows)
+        if: runner.os == 'Windows' && env.HAS_WINDOWS_CERT == 'true'
+        shell: pwsh
+        env:
+          PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'atomacode-sign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX))
+          "WINDOWS_SIGN_PFX=$pfx" >> $env:GITHUB_ENV
+          "WINDOWS_SIGN_PASSWORD=$env:PFX_PASSWORD" >> $env:GITHUB_ENV
+      - name: Signing identity (macOS)
+        if: runner.os == 'macOS' && env.HAS_MACOS_CERT == 'true'
+        env:
+          P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/atomacode.keychain-db"
+          kcpass=$(uuidgen)
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/atomacode.p12"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          security import "$RUNNER_TEMP/atomacode.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          security set-key-partition-list -S apple-tool:,apple: -k "$kcpass" "$kc"
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/atomacode.p12"
+          {
+            echo "MACOS_SIGN_IDENTITY=$IDENTITY"
+            echo "APPLE_ID=$APPLE_ID"
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            echo "APPLE_APP_PASSWORD=$APPLE_APP_PASSWORD"
+          } >> "$GITHUB_ENV"
 
       - name: Build
         if: runner.os == 'Windows'

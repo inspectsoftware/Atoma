@@ -83,10 +83,27 @@ Darwin)
 </plist>
 EOF
     plutil -lint "$app/Info.plist"
+    # Developer ID signing and notarisation (ADR 0019), only when an identity is given:
+    # MACOS_SIGN_IDENTITY ("Developer ID Application: ..."), and for notarisation
+    # APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD. Without them the .dmg is unsigned.
+    if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+        for f in "$app/MacOS/luau-lsp" "$app/MacOS/atomacode" "$stage/AtomaCode.app"; do
+            codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "$f"
+        done
+        codesign --verify --strict --verbose=2 "$stage/AtomaCode.app"
+    fi
     ln -s /Applications "$stage/Applications"
     out="$dist/AtomaCode-$version.dmg"
     rm -f "$out"
     hdiutil create -volname AtomaCode -srcfolder "$stage" -ov -format UDZO "$out"
+    if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
+        codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$out"
+        if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
+            xcrun notarytool submit "$out" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple "$out"
+        fi
+    fi
     sum=$(shasum -a 256 "$out" | cut -d' ' -f1)
     ;;
 Linux)

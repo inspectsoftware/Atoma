@@ -588,6 +588,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M13a, release preparation, 2026-11-14:**
+    - **Third-party notices:** `scripts/third-party-notices.ps1` writes `installer/third-party/rust-crates.txt`: the 464 crates compiled into the binary, each with its licence expression, and the 222 distinct licence texts. Every installer ships it with the other notices. Run it again whenever a dependency changes.
+    - **Signing (ADR 0019):** wired in and off until the owner adds the certificates as CI secrets.
+      - **Windows:** `build-installer.ps1` signs the exe and the setup with signtool when `WINDOWS_SIGN_PFX` is set.
+      - **macOS:** `build-installer.sh` codesigns with the hardened runtime and notarises when `MACOS_SIGN_IDENTITY` and the Apple credentials are set.
+      - **Not tested:** nothing has been signed yet (no certificates), and CI cannot run until GitHub billing is fixed.
+    - **User guide:** `docs/USER_GUIDE.md` covers prerequisites, settings, tasks, agents and where state is kept.
   - **M12b, language registry, 2026-11-14:**
     - **Comment tokens:** `[lsp.<name>] comment = "//"` sets Ctrl+/'s line-comment token for that server's extensions, for open buffers too. The built-in table covers the rest. `CodeView.comment` is now a `String`.
     - **Semantic tokens:** the client declares `textDocument.semanticTokens` (full, relative). Once the text has rested 300 ms, `semanticTokens/full` is asked for when the server has a full legend.

@@ -54,6 +54,18 @@ try {
 }
 $bin = Join-Path $targetDir 'release'
 $exe = Join-Path $bin 'atomacode.exe'
+
+# Authenticode (ADR 0019): only when a certificate is given. WINDOWS_SIGN_PFX is the .pfx path,
+# WINDOWS_SIGN_PASSWORD its password. Without them the installer is built unsigned.
+function Invoke-Sign([string]$File) {
+    if (-not $env:WINDOWS_SIGN_PFX) { return }
+    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if (-not $signtool) { Stop-Build 'signtool.exe was not found' 'install the Windows 10 SDK, or unset WINDOWS_SIGN_PFX' }
+    Invoke-Native $signtool.FullName @('sign', '/fd', 'sha256', '/tr', 'http://timestamp.digicert.com', '/td', 'sha256',
+        '/f', $env:WINDOWS_SIGN_PFX, '/p', $env:WINDOWS_SIGN_PASSWORD, $File) "check the certificate in WINDOWS_SIGN_PFX"
+    Write-Host "signed $File"
+}
 $imports = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
 if ($imports -match '(?i)(vcruntime140|msvcp140)[_0-9]*\.dll') {
     Stop-Build "$exe imports $($Matches[0])" 'the static C runtime did not take effect; check RUSTFLAGS and .cargo\config.toml'
@@ -78,9 +90,11 @@ if (-not (& $hashOk)) {
 Expand-Archive -Force $zip $lspDir
 $luauLsp = Join-Path $lspDir 'luau-lsp.exe'
 
+Invoke-Sign $exe
 Invoke-Native $iscc @('/Q', "/DAppVersion=$version", "/DBin=$bin", "/DLuauLsp=$luauLsp", "/DNotices=$root\installer\third-party", "$root\installer\AtomaCode.iss") 'run ISCC yourself on installer\AtomaCode.iss to see the error'
 
 $setup = Get-Item (Join-Path $root "dist\AtomaCode-Setup-$version.exe")
+Invoke-Sign $setup.FullName
 $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash
 Write-Host "built $($setup.FullName)"
 Write-Host ("size  {0:N1} MB" -f ($setup.Length / 1MB))

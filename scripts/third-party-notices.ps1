@@ -1,0 +1,95 @@
+<#
+.SYNOPSIS
+  Writes installer\third-party\rust-crates.txt: every Rust crate compiled into atomacode
+  (normal dependencies, all target platforms), with its licence and the licence files it
+  ships. Identical licence texts are written once and referred to after that.
+
+.DESCRIPTION
+  Run it after a dependency changes and commit the result; the installers ship every .txt
+  in installer\third-party. Needs cargo. Runs in Windows PowerShell 5.1 and PowerShell 7.
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts\third-party-notices.ps1
+#>
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location $root
+try {
+    $lines = cargo tree -p atomacode -e normal --target all --prefix none -f '{p}'
+    if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
+    $meta = cargo metadata --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
+} finally {
+    Pop-Location
+}
+# "name v1.2.3", "name v1.2.3 (*)" or "name v1.2.3 (C:\path)" for path crates.
+$wanted = $lines | ForEach-Object {
+    if ($_ -match '^(\S+) v(\S+)') { "$($Matches[1]) $($Matches[2])" }
+} | Sort-Object -Unique
+$byKey = @{}
+foreach ($p in $meta.packages) { $byKey["$($p.name) $($p.version)"] = $p }
+
+$out = New-Object System.Text.StringBuilder
+[void]$out.AppendLine('Third-party Rust crates in AtomaCode')
+[void]$out.AppendLine('=====================================')
+[void]$out.AppendLine('')
+[void]$out.AppendLine('Each crate below is compiled into the atomacode program. Its licence is as its')
+[void]$out.AppendLine('author declared it; the licence files it ships follow. A text already given')
+[void]$out.AppendLine('above is named instead of repeated.')
+[void]$out.AppendLine('')
+$seen = @{}
+$std = @{}
+$count = 0
+foreach ($key in $wanted) {
+    $p = $byKey[$key]
+    if (-not $p -or $p.name -eq 'atomacode') { continue }
+    $count++
+    $license = if ($p.license) { $p.license } elseif ($p.license_file) { "see $($p.license_file)" } else { 'not declared' }
+    [void]$out.AppendLine(('-' * 78))
+    [void]$out.AppendLine("$($p.name) $($p.version)  ($license)")
+    if ($p.repository) { [void]$out.AppendLine($p.repository) }
+    $dir = Split-Path -Parent $p.manifest_path
+    $files = Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)' } | Sort-Object Name
+    if (-not $files) {
+        # The licence lives only in the crate's repository: the standard text is named once
+        # the whole list is known (it may come from a crate further down).
+        [void]$out.AppendLine('')
+        [void]$out.AppendLine("@@STD@@$license@@")
+    }
+    foreach ($f in $files) {
+        $text = (Get-Content -LiteralPath $f.FullName -Raw -Encoding utf8).Trim()
+        $sha = [System.BitConverter]::ToString(
+            [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))
+        )
+        [void]$out.AppendLine('')
+        if ($seen.ContainsKey($sha)) {
+            [void]$out.AppendLine("$($f.Name): the same text as $($seen[$sha]).")
+        } else {
+            $seen[$sha] = "$($f.Name) of $($p.name) $($p.version)"
+            [void]$out.AppendLine("$($f.Name):")
+            [void]$out.AppendLine($text)
+        }
+        # The first full text of each common licence, for crates that ship none.
+        $kind = switch -Regex ($f.Name) {
+            'APACHE' { 'Apache-2.0' } 'MIT' { 'MIT' } 'ZLIB' { 'Zlib' } 'BSD' { 'BSD-3-Clause' }
+            'UNLICENSE' { 'Unlicense' } 'UNICODE' { 'Unicode-3.0' } default { $null }
+        }
+        if ($kind -and -not $std.ContainsKey($kind)) { $std[$kind] = $seen[$sha] }
+    }
+    [void]$out.AppendLine('')
+}
+$text = [regex]::Replace($out.ToString(), '@@STD@@(.*?)@@', {
+    param($m)
+    $refs = @()
+    foreach ($id in 'Apache-2.0', 'MIT', 'Zlib', 'BSD-3-Clause', 'Unlicense', 'Unicode-3.0') {
+        if ($m.Groups[1].Value -match [regex]::Escape($id) -and $std.ContainsKey($id)) { $refs += "$id as in $($std[$id])" }
+    }
+    if ($refs) { "The package ships no licence file. Its licence text: $($refs -join '; ')." }
+    elseif ($m.Groups[1].Value -match 'BSL-1\.0') {
+        'The package ships no licence file. The Boost Software License 1.0 asks for no notice in machine-executable code; its text is at https://www.boost.org/LICENSE_1_0.txt.'
+    }
+    else { 'The package ships no licence file; see its repository.' }
+})
+$dest = Join-Path $root 'installer\third-party\rust-crates.txt'
+[System.IO.File]::WriteAllText($dest, $text.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding $false))
+Write-Host "wrote $dest ($count crates, $($seen.Count) distinct licence texts)"
