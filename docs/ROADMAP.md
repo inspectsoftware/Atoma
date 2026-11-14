@@ -252,6 +252,7 @@ Sizes are estimates: S is small, M medium, L large.
 
 ### M12: Tasks, language registry, debugging (M; DAP is L and conditional)
 - **Owner decisions (2026-11-14):** run spike S3 first; build DAP only if a working Luau adapter exists. Tasks ship either way.
+- **Outcome (ADR 0018):** no adapter exists for rustudio (research 0009), so DAP is post-v1.
 - **Tasks** (`.atomacode/tasks.toml`):
   - shell or process tasks, `dependsOn`, background tasks;
   - run in a terminal; Ctrl+Shift+B;
@@ -347,7 +348,8 @@ Sizes are estimates: S is small, M medium, L large.
 - tree-sitter, soft wrap, WASM extensions, remote development;
 - native Codex or Claude drivers; the ACP registry browser;
 - multi-model fan-out, side chats, subagent trees, PR and forge integration, mobile;
-- a 3-way merge editor; bidi (if the owner accepts); OS toasts; auto-update.
+- a 3-way merge editor; bidi (if the owner accepts); OS toasts; auto-update;
+- DAP debugging (ADR 0018: no Luau adapter for rustudio exists; research 0009 has the design).
 
 ## Verification of the roadmap
 

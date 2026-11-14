@@ -41,6 +41,7 @@ mod scm;
 mod search;
 mod session;
 mod settings;
+mod tasks;
 mod terminal;
 mod theme;
 mod thread;

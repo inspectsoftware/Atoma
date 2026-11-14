@@ -190,6 +190,8 @@ pub struct Terminal {
     pub title: String,
     /// `exited with code {n}` once the shell is gone.
     pub exited: Option<String>,
+    /// The exit code, once the shell is gone and gave one (tasks, M12).
+    pub code: Option<i32>,
     term: Arc<FairMutex<Term<Listener>>>,
     tx: EventLoopSender,
     rx: Receiver<TermEvent>,
@@ -252,6 +254,7 @@ impl Terminal {
         Ok(Terminal {
             title: name,
             exited: None,
+            code: None,
             term,
             tx,
             rx,
@@ -308,6 +311,7 @@ impl Terminal {
                 }
                 TermEvent::Title(t) => self.title = t,
                 TermEvent::ChildExit(status) => {
+                    self.code = status.code();
                     self.exited = Some(match status.code() {
                         Some(n) => format!("exited with code {n}"),
                         None => "exited".to_owned(),
@@ -356,6 +360,32 @@ impl Terminal {
             .map(|r| r.trim_end())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Every line written, scrollback included: wrapped rows joined, trailing spaces trimmed
+    /// (a task's output for its problem matcher, M12).
+    pub fn all_text(&self) -> String {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cols = grid.columns();
+        let mut out = String::new();
+        for l in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
+            let row = &grid[Line(l)];
+            let mut s = String::new();
+            for c in 0..cols {
+                let cell = &row[Column(c)];
+                if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    s.push(cell.c);
+                }
+            }
+            if row[Column(cols - 1)].flags.contains(Flags::WRAPLINE) {
+                out += &s;
+            } else {
+                out += s.trim_end();
+                out.push('\n');
+            }
+        }
+        out.trim_end().to_owned()
     }
 
     /// The grid position under `p`, for selection.
@@ -679,6 +709,29 @@ impl Terminals {
         self.list.push(t);
         self.active = self.list.len() - 1;
         Ok(())
+    }
+
+    /// A task's terminal (M12): runs `spec` itself (no interactive shell) in `cwd`, named
+    /// after the task, and becomes the active tab. Returns its id to follow it.
+    pub fn start_task(
+        &mut self,
+        title: &str,
+        spec: &ShellSpec,
+        cwd: Option<&Path>,
+    ) -> Result<Id, String> {
+        let ctx = self.ctx.clone().ok_or("The terminal isn't ready yet.")?;
+        self.next_id += 1;
+        let id = Id::unique(("task-terminal", self.next_id));
+        let mut t = Terminal::start(spec, cwd, Some(ctx), id)?;
+        t.title = format!("task: {title}");
+        self.list.push(t);
+        self.active = self.list.len() - 1;
+        Ok(id)
+    }
+
+    /// The terminal with `id`, if it is still open.
+    pub fn by_id(&self, id: Id) -> Option<&Terminal> {
+        self.list.iter().find(|t| t.id == id)
     }
 
     /// `Log in` (§4.26): a new terminal in `cwd` with `line` typed into it and run.

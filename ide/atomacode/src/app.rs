@@ -95,6 +95,14 @@ struct PendingEdit {
     then: Option<lsp_types::Command>,
 }
 
+/// A task chain being run (M12): what was asked for, the steps left, and the step whose
+/// terminal is being waited on.
+struct TaskRun {
+    name: String,
+    steps: std::collections::VecDeque<crate::tasks::Task>,
+    current: Option<(crate::tasks::Task, Id)>,
+}
+
 pub struct App {
     folder: Option<Folder>,
     editors: Editors,
@@ -150,6 +158,9 @@ pub struct App {
     /// The `@` mention last ranked for the composer, and when the problems were last given.
     mention_query: Option<String>,
     problems_at: Option<Instant>,
+    /// The task chain running (M12), and the tasks the palette lists.
+    task_run: Option<TaskRun>,
+    task_list: Vec<(String, String)>,
     side_tab: usize,
     show_side: bool,
     show_output: bool,
@@ -236,6 +247,8 @@ impl App {
             mcp: crate::mcp::Server::start(Some(ctx.clone())).ok(),
             mention_query: None,
             problems_at: None,
+            task_run: None,
+            task_list: Vec::new(),
             side_tab: 0,
             show_side: true,
             show_output: true,
@@ -1193,6 +1206,123 @@ impl App {
         }
     }
 
+    /// The folder's tasks (M12), read fresh. `None`, with a status message, when the folder
+    /// isn't trusted or the file has an error; no file is no tasks.
+    fn load_tasks(&mut self) -> Option<Vec<crate::tasks::Task>> {
+        let root = self.folder.as_ref()?.root.clone();
+        if !self.trusted {
+            self.set_status(
+                "Tasks run programs: trust this folder first (command palette: Trust this folder)",
+                true,
+            );
+            return None;
+        }
+        let file = crate::tasks::tasks_file(&root);
+        let text = match std::fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+            Err(e) => {
+                self.set_status(format!("Couldn't read {}: {e}", file.display()), true);
+                return None;
+            }
+        };
+        match crate::tasks::parse(&text) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                self.set_status(format!("{}: {e}", file.display()), true);
+                None
+            }
+        }
+    }
+
+    /// Runs task `name` after its dependencies, each in its own terminal tab (M12).
+    fn run_task(&mut self, name: &str) {
+        if self.task_run.is_some() {
+            self.set_status("A task is already running", true);
+            return;
+        }
+        let Some(tasks) = self.load_tasks() else {
+            return;
+        };
+        match crate::tasks::order(&tasks, name) {
+            Ok(steps) => {
+                self.show_output = true;
+                self.tabs.selected = output::TAB_TERMINAL;
+                self.task_run = Some(TaskRun {
+                    name: name.to_owned(),
+                    steps: steps.into(),
+                    current: None,
+                });
+                self.tick_tasks();
+            }
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
+    /// Moves the running task chain on: when a step's terminal ends, its problems go to
+    /// Problems; a failure stops the chain; the next step starts. Background steps aren't
+    /// waited for.
+    fn tick_tasks(&mut self) {
+        let Some(mut run) = self.task_run.take() else {
+            return;
+        };
+        let Some(root) = self.folder.as_ref().map(|f| f.root.clone()) else {
+            return;
+        };
+        if let Some((task, id)) = &run.current {
+            let Some(t) = self.terminals.by_id(*id) else {
+                self.set_status(format!("Task {} was closed", task.name), true);
+                return;
+            };
+            if t.exited.is_none() {
+                self.task_run = Some(run);
+                return;
+            }
+            let (code, text) = (t.code, t.all_text());
+            if let Some(m) = &task.problem_matcher {
+                let found = crate::tasks::problems(m, &text, &root, &task.name);
+                self.lsp.set_external(&task.name, found);
+            }
+            if code != Some(0) {
+                let how = code.map_or("without an exit code".to_owned(), |c| {
+                    format!("with code {c}")
+                });
+                self.set_status(format!("Task {} failed {how}", task.name), true);
+                return;
+            }
+            run.current = None;
+        }
+        while let Some(task) = run.steps.pop_front() {
+            self.lsp.set_external(&task.name, Default::default());
+            let shell = match self.terminals.shell.clone() {
+                Some(s) => s,
+                None => match crate::terminal::default_shell() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.set_status(e, true);
+                        return;
+                    }
+                },
+            };
+            let spec = crate::tasks::spec(&task, &shell);
+            let cwd = root.join(task.cwd.as_deref().unwrap_or("."));
+            match self.terminals.start_task(&task.name, &spec, Some(&cwd)) {
+                Ok(_) if task.background => continue,
+                Ok(id) => {
+                    self.set_status(format!("Running task {}", task.name), false);
+                    run.current = Some((task, id));
+                    self.task_run = Some(run);
+                    return;
+                }
+                Err(e) => {
+                    self.set_status(format!("Task {}: {e}", task.name), true);
+                    return;
+                }
+            }
+        }
+        self.set_status(format!("Task {} finished", run.name), false);
+    }
+
     /// Hands the agent composer what its `@` mentions need (M11): the folder files matching
     /// the mention being typed, ranked when the query changes; and the problems list, at
     /// most twice a second while `@problems` is in the message.
@@ -1600,6 +1730,35 @@ impl App {
                 }
             }
             Command::AgentSlash => self.palette.show(Mode::AgentCommands),
+            Command::RunTask => {
+                if let Some(tasks) = self.load_tasks() {
+                    self.task_list = tasks
+                        .iter()
+                        .map(|t| {
+                            let what = t.command.clone().unwrap_or_else(|| {
+                                format!(
+                                    "{} {}",
+                                    t.program.as_deref().unwrap_or(""),
+                                    t.args.join(" ")
+                                )
+                            });
+                            (t.name.clone(), what)
+                        })
+                        .collect();
+                    self.palette.show(Mode::Tasks);
+                }
+            }
+            Command::RunBuildTask => {
+                if let Some(tasks) = self.load_tasks() {
+                    match tasks.iter().find(|t| t.default) {
+                        Some(t) => {
+                            let name = t.name.clone();
+                            self.run_task(&name);
+                        }
+                        None => self.run(Command::RunTask, ctx),
+                    }
+                }
+            }
             Command::BlameLine | Command::DiffHead => {
                 let (Some(f), Some(b)) = (
                     self.folder.as_ref(),
@@ -2673,6 +2832,7 @@ impl eframe::App for App {
         self.answer_mcp();
         self.feed_mentions();
         self.terminals.poll(&ctx);
+        self.tick_tasks();
         self.tick_git(&ctx);
         self.tick_lsp(&ctx);
         // The agent runs whether or not its panel is shown.
@@ -2822,7 +2982,9 @@ impl eframe::App for App {
         } else {
             Vec::new()
         };
+        let task_list = std::mem::take(&mut self.task_list);
         let src = Sources {
+            tasks: &task_list,
             agent_commands: &agent_commands,
             keymap: &self.keymap,
             index: self.folder.as_ref().map(|f| &f.index),
@@ -2866,7 +3028,11 @@ impl eframe::App for App {
                 self.show_agent = true;
                 self.agent.use_command(&name);
             }
+            Some(Pick::Task(name)) => self.run_task(&name),
             None => {}
+        }
+        if self.palette.open && self.palette.mode() == Mode::Tasks {
+            self.task_list = task_list;
         }
         self.track_recent();
         let ctrl = ctx.input(|i| i.modifiers.command);

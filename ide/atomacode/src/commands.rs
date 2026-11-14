@@ -75,6 +75,10 @@ pub enum Command {
     DiffHead,
     /// Pick one of the agent's slash commands (M11).
     AgentSlash,
+    /// Pick a task to run (M12).
+    RunTask,
+    /// Ctrl+Shift+B: the default task, else the task list.
+    RunBuildTask,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -384,6 +388,18 @@ pub const COMMANDS: &[Entry] = &[
         id: "git_push",
         title: "Git: Push",
         keys: &[],
+    },
+    Entry {
+        command: Command::RunTask,
+        id: "run_task",
+        title: "Run task",
+        keys: &[],
+    },
+    Entry {
+        command: Command::RunBuildTask,
+        id: "run_build_task",
+        title: "Run build task",
+        keys: &[key(CMD_SHIFT, Key::B)],
     },
     Entry {
         command: Command::AgentSlash,
@@ -780,6 +796,8 @@ pub enum Mode {
     Branches,
     /// The shown agent thread's slash commands (M11).
     AgentCommands,
+    /// The folder's tasks (M12).
+    Tasks,
 }
 
 /// What the user picked.
@@ -796,6 +814,8 @@ pub enum Pick {
     Branch(String, bool),
     /// An agent slash command, by name.
     AgentCommand(String),
+    /// A task to run, by name.
+    Task(String),
 }
 
 /// A symbol from the language server, for the symbol modes.
@@ -829,6 +849,8 @@ pub struct Sources<'a> {
     pub branch: &'a str,
     /// The shown agent thread's slash commands: (name, description).
     pub agent_commands: &'a [(String, String)],
+    /// The folder's tasks: (name, what it runs).
+    pub tasks: &'a [(String, String)],
 }
 
 /// One palette row. Rows without a pick are notes (`Indexing…`).
@@ -912,6 +934,7 @@ impl Palette {
             Mode::Symbols | Mode::WorkspaceSymbols => Some(src.symbols_gen),
             Mode::Branches => Some(src.branches.len() as u64),
             Mode::AgentCommands => Some(src.agent_commands.len() as u64),
+            Mode::Tasks => Some(src.tasks.len() as u64),
             _ => src.index.map(|i| i.generation),
         };
         let key = (self.mode, self.query.clone(), generation);
@@ -994,6 +1017,32 @@ impl Palette {
                 }],
                 _ => Vec::new(),
             },
+            Mode::Tasks => {
+                let q = self.query.trim();
+                let mut found: Vec<(i32, usize, Vec<usize>)> = src
+                    .tasks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, (n, _))| fuzzy(q, n).map(|(s, p)| (s, i, p)))
+                    .collect();
+                found.sort_by_key(|(s, i, _)| (std::cmp::Reverse(*s), *i));
+                found
+                    .into_iter()
+                    .take(MAX_ROWS)
+                    .map(|(_, i, bold)| {
+                        let (name, what) = &src.tasks[i];
+                        Row {
+                            glyph: None,
+                            mark: None,
+                            title: name.clone(),
+                            bold,
+                            after: what.clone(),
+                            right: String::new(),
+                            pick: Some(Pick::Task(name.clone())),
+                        }
+                    })
+                    .collect()
+            }
             Mode::AgentCommands => {
                 let q = self.query.trim().trim_start_matches('/');
                 let mut found: Vec<(i32, usize, Vec<usize>)> = src
@@ -1133,6 +1182,7 @@ impl Palette {
             (Mode::WorkspaceSymbols, _) => "Go to symbol in folder".to_owned(),
             (Mode::Branches, _) => "Switch to a branch, or type a new one".to_owned(),
             (Mode::AgentCommands, _) => "Run one of the agent's slash commands".to_owned(),
+            (Mode::Tasks, _) => "Run a task".to_owned(),
         };
         let empty = match self.mode {
             Mode::Commands => "No matching commands",
@@ -1143,6 +1193,7 @@ impl Palette {
             Mode::AgentCommands if src.agent_commands.is_empty() => {
                 "The agent hasn't listed any commands yet"
             }
+            Mode::Tasks if src.tasks.is_empty() => "No tasks: add them to .atomacode/tasks.toml",
             _ => "",
         };
 
@@ -1512,6 +1563,7 @@ when = \"editor\"
             branches: &branches,
             branch: "main",
             agent_commands: &[],
+            tasks: &[],
         };
         let frame = |p: &mut Palette, events: Vec<egui::Event>| {
             let input = egui::RawInput {

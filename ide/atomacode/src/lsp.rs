@@ -991,6 +991,8 @@ pub struct Lsp {
     connect: Connect,
     /// Changes to a document go out at most this often while typing ([`BATCH`]).
     batch: Duration,
+    /// Problems from task matchers (M12), by task name, then by normalised path.
+    external: HashMap<String, BTreeMap<PathBuf, Vec<Diagnostic>>>,
 }
 
 impl Lsp {
@@ -1012,6 +1014,7 @@ impl Lsp {
             skipped: HashSet::new(),
             connect,
             batch: BATCH,
+            external: HashMap::new(),
         }
     }
 
@@ -1035,6 +1038,7 @@ impl Lsp {
     /// Another folder (or none): every server stops.
     pub fn set_folder(&mut self, root: Option<PathBuf>) {
         self.shutdown();
+        self.external.clear();
         self.root = root;
         self.checked.clear();
         self.skipped.clear();
@@ -1192,24 +1196,42 @@ impl Lsp {
         }
     }
 
-    /// Every diagnostic for `path`, from every server.
+    /// Every diagnostic for `path`, from every server and every task.
     pub fn diagnostics_for(&self, path: &Path) -> impl Iterator<Item = &Diagnostic> {
         let key = norm(path);
+        let k2 = key.clone();
         self.servers
             .iter()
             .filter_map(move |s| s.diagnostics.get(&key))
+            .chain(self.external.values().filter_map(move |m| m.get(&k2)))
             .flatten()
     }
 
-    /// Every file's diagnostics, merged across servers, sorted by path.
+    /// Every file's diagnostics, merged across servers and tasks, sorted by path.
     pub fn all_diagnostics(&self) -> BTreeMap<&Path, Vec<&Diagnostic>> {
         let mut all: BTreeMap<&Path, Vec<&Diagnostic>> = BTreeMap::new();
-        for s in &self.servers {
-            for (p, d) in &s.diagnostics {
+        let maps = self
+            .servers
+            .iter()
+            .map(|s| &s.diagnostics)
+            .chain(self.external.values());
+        for m in maps {
+            for (p, d) in m {
                 all.entry(p.as_path()).or_default().extend(d);
             }
         }
         all
+    }
+
+    /// Replaces the problems a task's matcher found (M12); an empty map clears them.
+    pub fn set_external(&mut self, source: &str, diags: HashMap<PathBuf, Vec<Diagnostic>>) {
+        let diags: BTreeMap<PathBuf, Vec<Diagnostic>> =
+            diags.into_iter().map(|(p, d)| (norm(&p), d)).collect();
+        if diags.is_empty() {
+            self.external.remove(source);
+        } else {
+            self.external.insert(source.to_owned(), diags);
+        }
     }
 
     /// The servers for the status bar.

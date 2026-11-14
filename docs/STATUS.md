@@ -582,6 +582,12 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Resume:** the shown thread's file is saved in the session and reopened with the folder. Sending re-attaches it through `session/load`.
     - **Tests:** 220 pass (4 new: mention parsing and completion, attachment blocks, follow, resume; the session round trip now carries the thread); 17 ignored. Clippy and fmt are clean.
     - **M11 roadmap checks not run:** the three real agents calling `get_diagnostics`, and the harness checklist (they need the owner's logins).
+  - **M12a, tasks (ADR 0018), 2026-11-14:**
+    - **`tasks.rs`:** parses and checks `.atomacode/tasks.toml`; orders the run (dependencies first); builds the shell or program spec; and has the `luau`, `selene`, `generic` and regex matchers.
+    - **Running:** each step is its own terminal tab (`Terminals::start_task`). The exit code and the full scrollback (`Terminal::all_text`) feed the matcher, and the findings go to Problems through `Lsp::set_external`.
+    - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
+    - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
+    - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.
