@@ -38,6 +38,8 @@ trash = { version = "5.3.0", default-features = false, features = ["coinit_apart
 # ADR 0020: VS Code grammars. Pinned exactly: a young crate, kept behind grammar.rs. No
 # default features: no bundled grammars or themes. It brings ferroni (pure-Rust Oniguruma).
 irosashi = { version = "=0.3.1", default-features = false }
+# ADR 0020: unpacking .vsix files (vsix.rs). Already in the tree (1.1.11) through egui's png.
+flate2 = "1"
 
 [target."cfg(windows)".dependencies]
 # Win32_System_SystemInformation: GetLocalTime for Output's local times (output.rs).

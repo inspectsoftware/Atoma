@@ -336,6 +336,8 @@ pub enum ViewGlyph {
     Search,
     /// A branch: two 3px dots joined by a 1.5px curve (ADR 0008, M9).
     SourceControl,
+    /// Three 5px blocks in an L and a fourth lifted off the corner (ADR 0020).
+    Extensions,
 }
 
 /// Paints `g` centred on `c`.
@@ -384,6 +386,13 @@ pub fn view_glyph(p: &Painter, c: Pos2, g: ViewGlyph, colour: Color32) {
             ));
             p.circle_filled(a, 1.5, colour);
             p.circle_filled(b, 1.5, colour);
+        }
+        ViewGlyph::Extensions => {
+            let block = |x: f32, y: f32| Rect::from_min_size(c + vec2(x, y), vec2(5.0, 5.0));
+            p.rect_filled(block(-7.0, -4.5), 1.2, colour);
+            p.rect_filled(block(-7.0, 1.5), 1.2, colour);
+            p.rect_filled(block(-1.0, 1.5), 1.2, colour);
+            p.rect_filled(block(1.5, -7.0), 1.2, colour);
         }
     }
 }

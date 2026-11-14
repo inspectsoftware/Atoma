@@ -15,6 +15,9 @@ pub fn dir(state: &Path) -> PathBuf {
 pub struct Extension {
     /// `publisher.name`.
     pub id: String,
+    /// Its name for people: `displayName`, else `name`.
+    pub title: String,
+    pub description: String,
     pub version: String,
     pub dir: PathBuf,
     /// It has `main` or `browser`: code that AtomaCode doesn't run.
@@ -51,6 +54,9 @@ struct Manifest {
     name: String,
     publisher: String,
     version: String,
+    #[serde(rename = "displayName")]
+    display_name: String,
+    description: String,
     main: Option<serde_json::Value>,
     browser: Option<serde_json::Value>,
     contributes: Contributes,
@@ -79,6 +85,34 @@ struct RawGrammar {
     scope_name: String,
     path: String,
     inject_to: Vec<String>,
+}
+
+/// The id (`publisher.name`) and the version in a `package.json`, for an install. Both go
+/// into a folder name, so their characters are limited.
+pub fn identity(manifest: &str) -> Result<(String, String), String> {
+    let m: Manifest = serde_json::from_str(manifest.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("package.json: {e}"))?;
+    let plain = |s: &str, also: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c) || also.contains(c))
+    };
+    if !plain(&m.publisher, "") || !plain(&m.name, "") {
+        return Err(
+            "package.json needs a name and a publisher made of letters, digits, `-`, `_` and `.`"
+                .to_owned(),
+        );
+    }
+    let version = if m.version.is_empty() {
+        "0.0.0".to_owned()
+    } else {
+        m.version
+    };
+    if !plain(&version, "+") {
+        return Err(format!("package.json has an unusable version: {version:?}"));
+    }
+    Ok((format!("{}.{}", m.publisher, m.name), version))
 }
 
 /// Every extension folder in `dir`, in name order. A broken one is skipped and reported; a
@@ -169,8 +203,23 @@ fn load(dir: &Path, problems: &mut Vec<String>) -> Result<Extension, String> {
             })
         })
         .collect();
+    // `%key%` texts are in package.nls.json, as a string or as `{ "message": … }`.
+    let nls: serde_json::Value = std::fs::read_to_string(dir.join("package.nls.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default();
+    let text = |s: String| {
+        let key = s.strip_prefix('%').and_then(|k| k.strip_suffix('%'));
+        let found = key
+            .map(|k| &nls[k])
+            .and_then(|v| v.as_str().or_else(|| v["message"].as_str()));
+        found.map(str::to_owned).unwrap_or(s)
+    };
+    let title = text(m.display_name);
     Ok(Extension {
         id,
+        title: if title.is_empty() { m.name } else { title },
+        description: text(m.description),
         version: m.version,
         dir: dir.to_path_buf(),
         has_code: m.main.is_some() || m.browser.is_some(),

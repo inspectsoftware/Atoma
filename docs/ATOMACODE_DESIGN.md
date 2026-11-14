@@ -1414,6 +1414,33 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 
 **Status messages:** `Renamed to {name}`, `Moved {name} to {folder}`, `Copied to {name}`, `Moved {name} to the Recycle Bin`, `Copied the path`, `Copied the relative path`. Errors are the operation's sentence, such as `{name} already exists.` or `Couldn't rename {name}: {os error}`.
 
+### 4.33 Extensions view (ADR 0020, owner request, 2026-11-14)
+
+The fifth side view: `Extensions (Ctrl+Shift+X)`. Its glyph is three 5px blocks in an L with a fourth lifted off the corner. It is the one side view that works with no folder open.
+
+**Header.** 12px side padding, 8px above and below:
+- a micro label `INSTALLED · {n}` in text.muted;
+- 6px below it, an outlined inline pill `INSTALL FROM VSIX…`. While an install runs it is disabled and reads `INSTALLING…`.
+
+**Empty.** Under the header, in small text.secondary: `An extension adds a language: its file types and its colours. AtomaCode reads VS Code extensions (.vsix files) and never runs their code.`
+
+**A row per extension,** in folder-name order, each under a 1px line.hairline, with the header's padding:
+
+| Line | Text | Style |
+|---|---|---|
+| Name | `displayName`, else `name` | body semibold, text.primary |
+| Id | `{publisher.name} · {version}` | small, text.muted |
+| Description | as the manifest gives it; it wraps | small, text.secondary |
+| What is used | `Languages: {ids}`, or `Grammars: {n}`, or `Nothing AtomaCode uses yet.` | small, text.secondary |
+| Code note | `Has code that AtomaCode doesn't run.`, only for an extension with `main` or `browser` | small, warn |
+| Action | outlined inline pill `UNINSTALL`, 4px below | |
+
+The list scrolls. Nothing in a row is clickable except its pill.
+
+**Status messages:** `Installing {file}…`, `Installed {id} {version}.` (with ` AtomaCode uses its data; its code doesn't run.` for an extension with code), `Couldn't install {file}: {reason}` (also a row in Output › AtomaCode), `Uninstalled {folder}.`, `Couldn't uninstall {folder}: {reason}`.
+
+**Commands:** `Show extensions` (Ctrl+Shift+X, View menu), `Install extension from VSIX…` (File menu).
+
 ---
 
 ## 5. States

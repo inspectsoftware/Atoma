@@ -93,6 +93,9 @@ pub enum Command {
     CopyPath,
     CopyRelativePath,
     Quit,
+    /// ADR 0020: unpack a `.vsix` file into the extensions folder.
+    InstallVsix,
+    ShowExtensions,
 }
 
 /// The menu bar (§4.32): each menu's title and its commands, `None` for a separator. The
@@ -126,6 +129,7 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
                 Some(OpenSettings),
                 Some(OpenWorkspaceSettings),
                 Some(TrustFolder),
+                Some(InstallVsix),
                 None,
                 Some(Quit),
             ],
@@ -162,6 +166,7 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
                 Some(ShowInstances),
                 Some(ShowSearch),
                 Some(ShowSourceControl),
+                Some(ShowExtensions),
                 None,
                 Some(ShowProblems),
                 Some(FocusOutput),
@@ -405,6 +410,18 @@ pub const COMMANDS: &[Entry] = &[
         id: "open_keymap",
         title: "Open keyboard shortcuts",
         keys: &[],
+    },
+    Entry {
+        command: Command::InstallVsix,
+        id: "install_vsix",
+        title: "Install extension from VSIX…",
+        keys: &[],
+    },
+    Entry {
+        command: Command::ShowExtensions,
+        id: "show_extensions",
+        title: "Show extensions",
+        keys: &[key(CMD_SHIFT, Key::X)],
     },
     Entry {
         command: Command::ShowSearch,

@@ -498,6 +498,7 @@ dependencies = [
  "base64 0.22.1",
  "eframe",
  "egui",
+ "flate2",
  "futures",
  "getrandom 0.3.4",
  "globset",

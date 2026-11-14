@@ -49,14 +49,17 @@ struct Folder {
 }
 
 /// The side views in switch order (§2, Layout v2), as `side_tab` indexes them.
-const SIDE_VIEWS: [(ViewGlyph, &str); 4] = [
+const SIDE_VIEWS: [(ViewGlyph, &str); 5] = [
     (ViewGlyph::Files, "Files (Ctrl+Shift+E)"),
     (ViewGlyph::Instances, "Instances"),
     (ViewGlyph::Search, "Search (Ctrl+Shift+F)"),
     (ViewGlyph::SourceControl, "Source control (Ctrl+Shift+G)"),
+    (ViewGlyph::Extensions, "Extensions (Ctrl+Shift+X)"),
 ];
 const SEARCH_VIEW: usize = 2;
 const SCM_VIEW: usize = 3;
+/// The Extensions view (ADR 0020): the one side view that needs no open folder.
+const EXT_VIEW: usize = 4;
 /// Recent files kept for Go to file.
 const RECENT: usize = 50;
 
@@ -146,6 +149,10 @@ pub struct App {
     format: crate::format::FormatSettings,
     /// A running `Download Roblox type definitions`, reporting when it is done.
     definitions: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// A `.vsix` being installed on a thread (ADR 0020): its file name and the outcome.
+    installing: Option<std::sync::mpsc::Receiver<(String, Result<crate::vsix::Installed, String>)>>,
+    /// The installed extensions, as last read.
+    extensions: Vec<crate::ext::Extension>,
     /// The Output channel shown: 0 AtomaCode (the default), 1 rustudio, then the agents' channels.
     channel: usize,
     /// The agent panel (§4.26) on the right dock, its visibility and width (ADR 0008).
@@ -248,6 +255,8 @@ impl App {
             gutter_job: None,
             format: Default::default(),
             definitions: None,
+            installing: None,
+            extensions: Vec::new(),
             channel: 0,
             agent: AgentPanel::new(),
             show_agent: false,
@@ -417,6 +426,50 @@ impl App {
             self.log_text(Level::Warn, p);
         }
         self.editors.set_grammars(Some(Arc::new(grammars)));
+        self.extensions = found;
+    }
+
+    /// Removes an installed extension's folder and reads the extensions again.
+    fn uninstall_extension(&mut self, folder: &Path) {
+        let Some(dir) = self.state.as_deref().map(crate::ext::dir) else {
+            return;
+        };
+        let name = file_name(folder);
+        match crate::vsix::uninstall(&dir, folder) {
+            Ok(()) => {
+                self.load_extensions();
+                self.set_status(format!("Uninstalled {name}."), false);
+            }
+            Err(e) => self.set_status(format!("Couldn't uninstall {name}: {e}"), true),
+        }
+    }
+
+    /// `Install extension from VSIX…` (ADR 0020 decision 5): unpacks the chosen file on a
+    /// thread, then reads the extensions again, so open files take its grammar at once.
+    fn install_vsix(&mut self, ctx: &egui::Context) {
+        let Some(dir) = self.state.as_deref().map(crate::ext::dir) else {
+            self.set_status("There is no state folder on this system.", true);
+            return;
+        };
+        if self.installing.is_some() {
+            return;
+        }
+        let Some(file) = rfd::FileDialog::new()
+            .set_title("Install extension from VSIX")
+            .add_filter("VS Code extension", &["vsix"])
+            .pick_file()
+        else {
+            return;
+        };
+        let name = file_name(&file);
+        self.set_status(format!("Installing {name}…"), false);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.installing = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((name, crate::vsix::install(&file, &dir)));
+            ctx.request_repaint();
+        });
     }
 
     /// A row on a program's own Output channel, made on its first line.
@@ -496,6 +549,34 @@ impl App {
                     self.set_status("Downloaded Roblox type definitions. Luau restarted.", false);
                 }
                 Err(e) => self.set_status(e, true),
+            }
+        }
+        if let Some(rx) = &self.installing
+            && let Ok((file, result)) = rx.try_recv()
+        {
+            self.installing = None;
+            match result {
+                Ok(done) => {
+                    self.load_extensions();
+                    let has_code = self
+                        .extensions
+                        .iter()
+                        .any(|e| e.id == done.id && e.has_code);
+                    let note = if has_code {
+                        " AtomaCode uses its data; its code doesn't run."
+                    } else {
+                        ""
+                    };
+                    self.set_status(
+                        format!("Installed {} {}.{note}", done.id, done.version),
+                        false,
+                    );
+                }
+                Err(e) => {
+                    let text = format!("Couldn't install {file}: {e}");
+                    self.log_text(Level::Error, text.clone());
+                    self.set_status(text, true);
+                }
             }
         }
     }
@@ -1887,6 +1968,11 @@ impl App {
                 self.set_status("Language servers restarted.", false);
             }
             Command::DownloadDefinitions => self.download_definitions(ctx),
+            Command::InstallVsix => self.install_vsix(ctx),
+            Command::ShowExtensions => {
+                self.show_side = true;
+                self.side_tab = EXT_VIEW;
+            }
             Command::TriggerSuggest => self.intel.complete(&mut self.lsp, &self.editors),
             Command::ShowHover => self.intel.hover_at_caret(&mut self.lsp, &self.editors),
             Command::GoToDefinition => {
@@ -2377,6 +2463,15 @@ impl App {
                 &mut self.side_tab,
             );
         });
+        if self.side_tab == EXT_VIEW {
+            let busy = self.installing.is_some();
+            match crate::ext_ui::ui(ui, &self.extensions, busy) {
+                Some(crate::ext_ui::Action::InstallVsix) => self.install_vsix(ctx),
+                Some(crate::ext_ui::Action::Uninstall(folder)) => self.uninstall_extension(&folder),
+                None => {}
+            }
+            return;
+        }
         let Some(folder) = self.folder.as_mut() else {
             let tab = self.side_tab;
             ui.with_layout(Layout::top_down(Align::Center), |ui| {

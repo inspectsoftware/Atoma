@@ -42,18 +42,13 @@ comment = "//"          # the line comment Ctrl+/ uses for these files
 
 AtomaCode reads extensions in VS Code's format and uses their data: today, their languages and their grammars, which colour the code. **It never runs an extension's code**, so an extension's commands, views and its own language server do nothing.
 
-Installing is by hand for now; an Extensions view is on the way.
-
 1. Get the extension's `.vsix` file, for example from [open-vsx.org](https://open-vsx.org). VS Code's own language grammars are there under the `vscode` publisher, such as `vscode.rust`.
-2. A `.vsix` is a zip. Unpack it, and copy its `extension` folder into AtomaCode's `extensions` folder, under any name:
-   - Windows: `%LOCALAPPDATA%\AtomaCode\extensions\vscode.rust\`
-   - macOS: `~/Library/Application Support/AtomaCode/extensions/vscode.rust/`
-   - Linux: `~/.local/state/atomacode/extensions/vscode.rust/`
+2. Open the **Extensions** view (Ctrl+Shift+X, the last icon of the side panel) and choose **Install from VSIX…**. Open files of the new language are coloured at once.
+3. **Uninstall** in that view removes an extension.
 
-   `package.json` must sit directly in that folder.
-3. Restart AtomaCode. Problems with an extension are listed in **Output › AtomaCode**.
+Problems with an extension are listed in **Output › AtomaCode**. An extension marked `Has code that AtomaCode doesn't run` still gives its languages and grammars.
 
-To remove an extension, delete its folder. `.luau` and `.lua` files always use AtomaCode's own Luau colouring. For completion and diagnostics in another language, add its language server under `[lsp.<name>]` in the settings, as above.
+Extensions live in the `extensions` folder of AtomaCode's state folder (see "Where things are kept"). `.luau` and `.lua` files always use AtomaCode's own Luau colouring. For completion and diagnostics in another language, add its language server under `[lsp.<name>]` in the settings, as above.
 
 ## Tasks
 
@@ -106,4 +101,5 @@ The command palette (Ctrl+Shift+P) shows every command with its keys. **Open key
 - **Threads:** under the state folder (`%LOCALAPPDATA%\AtomaCode` on Windows, `~/Library/Application Support/AtomaCode` on macOS, `~/.local/state/atomacode` on Linux), `threads/`.
 - **Worktrees:** `worktrees/`.
 - **Sessions:** `sessions/`.
+- **Extensions:** `extensions/`, one folder for each.
 - **Third-party licences:** shipped with the installer, in the `third-party` folder.

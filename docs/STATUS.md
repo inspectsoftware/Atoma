@@ -588,6 +588,25 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M14b part 1, install from a file and the Extensions view, 2026-11-14** (ADR 0020 decision 5):
+    - **`vsix.rs`:** installs a `.vsix` with AtomaCode's own zip reader over `flate2`. It is a trust boundary:
+      - it reads stored and deflated entries, and checks each one's length and CRC against the archive's list;
+      - only files under `extension/` are written; a name with `..`, `\`, `:`, a control character or an empty part fails the install;
+      - at most 20,000 entries and 512 MB; a file that unpacks to more than the list says fails;
+      - zip64 and encrypted archives are refused;
+      - the files go to a `.installing-…` folder, which is renamed into place only when all were written; another version of the same extension is removed first;
+      - the id and version from `package.json` name the folder, so their characters are limited (`ext::identity`).
+    - **The Extensions view** (`ext_ui.rs`, §4.33): the fifth side view, Ctrl+Shift+X, shown with or without an open folder. It lists each extension's name, id, version, description and languages, with **Uninstall**, and has **Install from VSIX…**. An extension that has code is marked `Has code that AtomaCode doesn't run.`
+      - Names and descriptions written as `%key%` are read from `package.nls.json`.
+    - **Commands:** `Install extension from VSIX…` (File menu) and `Show extensions` (View menu).
+    - **No restart:** after an install or an uninstall the extensions are read again, and open files take or lose their grammar at once. The install runs on a thread.
+    - **Crate:** `flate2` is now a direct dependency. It was already in the build through egui's `png` [measured: no package added to `Cargo.lock`].
+    - **Tests:** 251 pass (4 new), 20 ignored, plus 2 integration tests. Clippy and fmt are clean.
+      - The archive tests build zips by hand: a good one, an upgrade, and 15 bad shapes (not a zip, cut off, damaged data, a lying length, a declared size over the limit, too many entries, five unsafe names, no manifest, a bad id, a bad version). Each bad one leaves the folder as it was.
+      - The ignored `installs_real_vsix_files` installed the 15 real VS Code archives of spike S4: all 15 load, and 23 of their languages get a working grammar. One grammar is plist and is reported.
+    - **Checked in the running app:** the view listing four real extensions (a `--screenshot` capture).
+    - **Not checked by hand:** clicking **Install from VSIX…** (an OS dialog) and **Uninstall** in the running app.
+    - **Not built yet:** Open VSX search and install (M14b part 2).
   - **M14a, grammar highlighting from extensions, 2026-11-14** (scope added to v1 by the owner; ADR 0020, research 0010):
     - **Owner decisions:** extensions are VS Code packages used as data only; they come from Open VSX or a `.vsix` file; the first version covers languages, language servers and formatters, snippets, colour themes, and problem matchers and tasks; the engine is `irosashi` 0.3.1.
     - **Spike S4** (research 0010 §8) [measured]:

@@ -48,9 +48,11 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - delete, then restore it from the Recycle Bin;
   - Open file and Save as.
 - [ ] Extensions (ADR 0020), as far as they are built:
-  - copy the unpacked `vscode.rust` extension into the `extensions` folder (`docs/USER_GUIDE.md`), restart, and open a `.rs` file: it is coloured as Rust;
+  - download `vscode.rust` from open-vsx.org, and install it with **Install from VSIX…** in the Extensions view (Ctrl+Shift+X): an open `.rs` file is coloured as Rust at once;
   - a `.luau` file still has its Luau colours;
-  - an extension with a broken `package.json` gives one row in Output › AtomaCode and nothing else breaks.
+  - install an extension that has code (for example a language-server extension): the view says its code doesn't run;
+  - choose a file that is not a `.vsix`: the status bar says why, and nothing is installed;
+  - **Uninstall** removes it, and the `.rs` file loses its Rust colours.
 
 ## 5. Accessibility
 

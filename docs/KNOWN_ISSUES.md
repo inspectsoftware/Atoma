@@ -34,9 +34,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 ## AtomaCode extensions (ADR 0020, M14)
 
-- **Extensions can't be installed from the app yet** (M14a). Copy an unpacked extension into `extensions/` in the state folder and restart. M14b adds the Extensions view and `Install from VSIX…`.
+- **There is no search for extensions yet.** `Install from VSIX…` takes a file you downloaded. Open VSX search and install is M14b part 2.
 - **An extension's code never runs** (by design, ADR 0020). Its commands, views and its own language client do nothing. Only its languages and grammars are used so far.
-- **Extensions are read at start only** (`app.rs`, `load_extensions`). A change to the folder needs a restart, until M14b.
+- **Installing (`vsix.rs`):**
+  - A download is not checked against Open VSX's signature or hash (ADR 0020 decision 5).
+  - Archives over 4 GB (zip64) and archives with more than 20,000 entries or 512 MB unpacked are refused.
+  - An extension can't be turned off, only uninstalled. Extensions don't update themselves.
+  - An extension copied into the folder by hand is seen after a restart, or after the next install or uninstall.
+- **The Extensions view shows the manifest's texts as they are.** It does not show an extension's icon, licence or readme.
 - **Highlighting from grammars:**
   - The engine, `irosashi` 0.3.1, was first published in 2026 by one author. It matched VS Code on every line of spike S4's 20 files, and nothing else is known about it. It sits behind `grammar.rs`.
   - Grammars in plist format (`.tmLanguage`) are skipped with a message in Output. About 3 in 66 grammar files of popular extensions are plist [measured, research 0010].

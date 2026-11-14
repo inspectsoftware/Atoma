@@ -20,6 +20,7 @@ mod diff;
 mod editing;
 mod editor;
 mod ext;
+mod ext_ui;
 mod fileops;
 mod files;
 mod find;
@@ -48,6 +49,7 @@ mod tasks;
 mod terminal;
 mod theme;
 mod thread;
+mod vsix;
 mod worktree;
 
 use std::path::PathBuf;
