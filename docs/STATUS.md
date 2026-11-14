@@ -588,6 +588,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M12b, language registry, 2026-11-14:**
+    - **Comment tokens:** `[lsp.<name>] comment = "//"` sets Ctrl+/'s line-comment token for that server's extensions, for open buffers too. The built-in table covers the rest. `CodeView.comment` is now a `String`.
+    - **Semantic tokens:** the client declares `textDocument.semanticTokens` (full, relative). Once the text has rested 300 ms, `semanticTokens/full` is asked for when the server has a full legend.
+      - **Spans:** decoded through UTF-16 positions into byte spans per line, keyed by the line text's FNV hash (`code_view::Semantic`), so they survive edits elsewhere.
+      - **Colours:** functions and methods take the function colour, type-like kinds the type colour, and the default library (`game`, `math`, `print`) the builtin colour. They land only on the lexer's plain spans.
+    - **Tests:** 227 pass (3 new), 17 ignored. They cover registry comment tokens for new and open buffers; the overlay's sections; and semantic tokens end to end through the fake server, with the legend, a token past the line's end dropped, and the default-library colour. Clippy and fmt are clean.
+    - **M12 is done** except DAP, which is out of v1 (ADR 0018).
   - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.

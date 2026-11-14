@@ -72,6 +72,9 @@ impl Status {
 /// Our own saves are recognised when the watcher reports them (the bytes on disk equal the
 /// last saved bytes), so they never show a banner.
 pub struct Editors {
+    /// Line-comment tokens by file extension from the language registry (M12); the
+    /// built-in table covers the rest.
+    pub comments: std::collections::HashMap<String, String>,
     pub bufs: Vec<Buffer>,
     pub active: Option<usize>,
     /// Open tabs' paths, most recently used first (Ctrl+Tab).
@@ -99,6 +102,7 @@ enum Banner {
 impl Editors {
     pub fn new() -> Self {
         Editors {
+            comments: std::collections::HashMap::new(),
             bufs: Vec::new(),
             active: None,
             mru: Vec::new(),
@@ -108,6 +112,20 @@ impl Editors {
             find: FindBar::default(),
             root: None,
         }
+    }
+
+    /// The language registry's line-comment tokens by extension (M12), for open buffers too.
+    pub fn set_comments(&mut self, comments: std::collections::HashMap<String, String>) {
+        for b in &mut self.bufs {
+            let ext = b
+                .path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase());
+            if let Some(c) = ext.and_then(|e| comments.get(&e)) {
+                b.view.comment = c.clone();
+            }
+        }
+        self.comments = comments;
     }
 
     /// Ctrl+F (`replace` false) / Ctrl+H (true): opens the find bar for the active buffer,
@@ -203,7 +221,7 @@ impl Editors {
         self.bufs.push(Buffer {
             path: path.to_path_buf(),
             text: Document::new(&text),
-            view: view_for(path),
+            view: view_for(path, &self.comments),
             dirty: false,
             disk: DiskState::InSync,
             save_error: None,
@@ -247,7 +265,7 @@ impl Editors {
                 self.bufs.push(Buffer {
                     path: tab.path.clone(),
                     text: Document::new(text),
-                    view: view_for(&tab.path),
+                    view: view_for(&tab.path, &self.comments),
                     dirty,
                     disk,
                     save_error: None,
@@ -1159,19 +1177,21 @@ fn line_count(rope: &ropey::Rope) -> usize {
     }
 }
 
-/// A code view for `path`, with the line-comment token of its file type (§4.29).
-fn view_for(path: &Path) -> CodeView {
+/// A code view for `path`, with the line-comment token of its file type (§4.29): the
+/// language registry's (M12), else the built-in table.
+fn view_for(path: &Path, comments: &std::collections::HashMap<String, String>) -> CodeView {
     let mut view = CodeView::new(Id::unique(("code", path)));
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     view.comment = match ext.as_str() {
-        "toml" | "py" | "sh" | "yaml" | "yml" | "ps1" | "rb" => "#",
+        e if comments.contains_key(e) => comments[e].clone(),
+        "toml" | "py" | "sh" | "yaml" | "yml" | "ps1" | "rb" => "#".into(),
         "rs" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "cs" | "go" | "java" | "jsonc" => {
-            "//"
+            "//".into()
         }
-        _ => "--",
+        _ => "--".into(),
     };
     view
 }
@@ -1215,6 +1235,27 @@ mod tests {
         let b = &mut e.bufs[e.active.unwrap()];
         b.text.insert(s, 0.0);
         b.dirty = true;
+    }
+
+    #[test]
+    fn comment_tokens_from_the_registry() {
+        let d = TempDir::new("comments");
+        let mut e = Editors::new();
+        let open = d.file("a.foo", b"x\n");
+        e.open(&open).unwrap();
+        assert_eq!(e.bufs[0].view.comment, "--", "the built-in default");
+        let map = std::collections::HashMap::from([("foo".to_owned(), "%%".to_owned())]);
+        e.set_comments(map);
+        assert_eq!(
+            e.bufs[0].view.comment, "%%",
+            "an open buffer follows the registry"
+        );
+        let later = d.file("b.foo", b"y\n");
+        e.open(&later).unwrap();
+        assert_eq!(e.bufs[1].view.comment, "%%");
+        let rs = d.file("c.rs", b"z\n");
+        e.open(&rs).unwrap();
+        assert_eq!(e.bufs[2].view.comment, "//");
     }
 
     #[test]

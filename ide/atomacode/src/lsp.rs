@@ -45,6 +45,8 @@ pub struct ServerSpec {
     pub args: Vec<String>,
     /// File extensions it serves, lower case, without the dot.
     pub extensions: Vec<String>,
+    /// The line-comment token of its language (M12), for Ctrl+/.
+    pub comment: Option<String>,
     /// What `workspace/configuration` returns for [`ServerSpec::section`].
     pub settings: Value,
     pub section: Option<String>,
@@ -144,6 +146,7 @@ struct Entry {
     command: Option<String>,
     args: Option<Vec<String>>,
     extensions: Option<Vec<String>>,
+    comment: Option<String>,
     settings: Option<toml::Table>,
     settings_section: Option<String>,
     definitions: Option<String>,
@@ -198,6 +201,7 @@ pub fn from_settings(
                 .iter()
                 .map(|x| x.trim_start_matches('.').to_ascii_lowercase())
                 .collect(),
+            comment: e.comment,
             settings: to_json(e.settings),
             section: e.settings_section,
         });
@@ -233,6 +237,7 @@ fn luau(e: Entry, state: Option<&Path>) -> ServerSpec {
         extensions: e
             .extensions
             .unwrap_or_else(|| vec!["luau".into(), "lua".into()]),
+        comment: e.comment,
         settings: to_json(e.settings),
         section: Some(e.settings_section.unwrap_or_else(|| "luau-lsp".into())),
     }
@@ -527,6 +532,23 @@ impl Server {
                     "references": {},
                     "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
                     "foldingRange": {"lineFoldingOnly": true},
+                    // M12: whole-document tokens only, relative format.
+                    "semanticTokens": {
+                        "requests": {"full": true},
+                        "tokenTypes": [
+                            "namespace", "type", "class", "enum", "interface", "struct",
+                            "typeParameter", "parameter", "variable", "property", "enumMember",
+                            "event", "function", "method", "macro", "keyword", "modifier",
+                            "comment", "string", "number", "regexp", "operator"
+                        ],
+                        "tokenModifiers": [
+                            "declaration", "definition", "readonly", "static", "deprecated",
+                            "abstract", "async", "modification", "documentation", "defaultLibrary"
+                        ],
+                        "formats": ["relative"],
+                        "overlappingTokenSupport": false,
+                        "multilineTokenSupport": false
+                    },
                     "rename": {},
                     "codeAction": {
                         "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
@@ -1417,6 +1439,13 @@ pub(crate) mod tests {
                                     "workspaceSymbolProvider": true,
                                     "renameProvider": true,
                                     "foldingRangeProvider": true,
+                                    "semanticTokensProvider": {
+                                        "legend": {
+                                            "tokenTypes": ["function", "variable", "type"],
+                                            "tokenModifiers": ["defaultLibrary"]
+                                        },
+                                        "full": true
+                                    },
                                     "codeActionProvider": {"resolveProvider": true},
                                     "executeCommandProvider": {"commands": ["fake.cmd"]}
                                 },
@@ -1545,6 +1574,14 @@ pub(crate) mod tests {
                         json!({"jsonrpc": "2.0", "id": msg["id"], "result": [
                             {"startLine": 0, "endLine": 1}, {"startLine": 2, "endLine": 2}
                         ]}),
+                    ),
+                    // Line 0 col 6, 3 long: a function; line 1 col 0, 4 long: a default
+                    // library variable (`game`).
+                    "textDocument/semanticTokens/full" => out(
+                        &mut write,
+                        json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
+                            "data": [0, 6, 3, 0, 0, 1, 0, 4, 1, 1]
+                        }}),
                     ),
                     "workspace/executeCommand" => out(
                         &mut write,
@@ -1696,6 +1733,7 @@ pub(crate) mod tests {
                 command: "fake".into(),
                 args: vec![],
                 extensions: vec!["luau".into()],
+                comment: None,
                 settings: json!({"answer": 42}),
                 section: Some("fake".into()),
             }],

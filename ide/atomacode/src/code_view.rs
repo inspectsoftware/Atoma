@@ -84,7 +84,7 @@ pub struct CodeView {
     /// The vertical scroll offset last shown, for session restore.
     top: f32,
     /// The line-comment token Ctrl+/ toggles (`--` for Luau), set from the file's type.
-    pub comment: &'static str,
+    pub comment: String,
     /// A Shift+Alt drag's start: (line, x from the text origin).
     column_from: Option<(usize, f32)>,
     /// The folded ranges and the row map (§4.29).
@@ -92,6 +92,8 @@ pub struct CodeView {
     /// The language server's folding ranges as (header, last line); `None` folds by
     /// indentation.
     pub fold_ranges: Option<Vec<(usize, usize)>>,
+    /// The language server's semantic colours (M12), or None before its first answer.
+    pub semantic: Option<Arc<Semantic>>,
     /// The `⋯` markers drawn last frame and their header lines: a click opens the fold.
     markers: Vec<(Rect, usize)>,
     /// The gutter's width last frame, for clicks on its chevrons.
@@ -177,10 +179,11 @@ impl CodeView {
             ctrl_click: None,
             reveal: false,
             top: 0.0,
-            comment: "--",
+            comment: "--".into(),
             column_from: None,
             folds: Default::default(),
             fold_ranges: None,
+            semantic: None,
             markers: Vec::new(),
             gutter_w: 0.0,
             lex_deadline: None,
@@ -432,10 +435,20 @@ impl CodeView {
         let mut job = LayoutJob::default();
         job.wrap.max_width = f32::INFINITY;
         if lexed {
+            // Semantic colours (M12) land on the lexer's plain spans only.
+            let over = self
+                .semantic
+                .as_ref()
+                .and_then(|s| s.get(&text_hash(&text)).cloned());
             let mut start = 0;
             for &(end, t) in &self.lines[l].spans {
                 let end = end as usize;
-                job.append(&text[start..end], 0.0, luau::text_format(t, font));
+                match (&over, t) {
+                    (Some(over), Tok::Plain) => {
+                        append_overlaid(&mut job, &text, (start, end), over, font);
+                    }
+                    _ => job.append(&text[start..end], 0.0, luau::text_format(t, font)),
+                }
                 start = end;
             }
         } else {
@@ -763,7 +776,7 @@ impl CodeView {
                 doc.redo();
             }
             // Line commands and comments (§4.29).
-            Key::Slash if m.command => editing::toggle_comment(doc, self.comment, now),
+            Key::Slash if m.command => editing::toggle_comment(doc, &self.comment, now),
             Key::K if m.command && m.shift => editing::delete_lines(doc, now),
             Key::L if m.command && !m.shift => editing::select_lines(doc),
             // Folding (§4.29).
@@ -1204,8 +1217,47 @@ fn line_range(rope: &Rope, l: usize) -> Range<usize> {
 
 /// The text of line `l` without its line break, borrowed from the rope when the line sits in
 /// one chunk (most lines), copied otherwise.
-fn line_text(rope: &Rope, l: usize) -> Cow<'_, str> {
+pub(crate) fn line_text(rope: &Rope, l: usize) -> Cow<'_, str> {
     rope.slice(line_range(rope, l)).into()
+}
+
+/// Semantic colours (M12): byte spans of identifiers per line, keyed by [`text_hash`] of the
+/// line's text.
+pub type Semantic = std::collections::HashMap<u64, Vec<(usize, usize, egui::Color32)>>;
+
+/// FNV-1a of a line's text: the key of its semantic spans.
+pub fn text_hash(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Appends `text[start..end]` (a plain span) with the semantic colours that fall in it.
+fn append_overlaid(
+    job: &mut LayoutJob,
+    text: &str,
+    (start, end): (usize, usize),
+    over: &[(usize, usize, egui::Color32)],
+    font: &FontId,
+) {
+    let plain = luau::text_format(Tok::Plain, font);
+    let mut pos = start;
+    for &(a, b, colour) in over {
+        let (a, b) = (a.max(start), b.min(end));
+        if a >= b || a < pos {
+            continue;
+        }
+        if a > pos {
+            job.append(&text[pos..a], 0.0, plain.clone());
+        }
+        let mut f = plain.clone();
+        f.color = colour;
+        job.append(&text[a..b], 0.0, f);
+        pos = b;
+    }
+    if pos < end {
+        job.append(&text[pos..end], 0.0, plain);
+    }
 }
 
 /// `p`'s line and its text (no line break), and `p`'s byte offset in it when `p` is inside
@@ -1666,6 +1718,30 @@ mod tests {
         assert_eq!(h.doc.text(), "a\nb two", "pasted CRLF follows the LF file");
         h.frame(vec![Event::Ime(ImeEvent::Commit("é".into()))]);
         assert_eq!(h.doc.text(), "a\nbé two");
+    }
+
+    #[test]
+    fn semantic_colours_overlay_plain_spans() {
+        let font = FontId::monospace(14.0);
+        let mut job = LayoutJob::default();
+        let red = egui::Color32::RED;
+        append_overlaid(&mut job, "local game = x", (5, 14), &[(6, 10, red)], &font);
+        let parts: Vec<(&str, egui::Color32)> = job
+            .sections
+            .iter()
+            .map(|s| {
+                (
+                    &job.text[s.byte_range.start.0..s.byte_range.end.0],
+                    s.format.color,
+                )
+            })
+            .collect();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].0, " ");
+        assert_eq!(parts[1], ("game", red));
+        assert_eq!(parts[2].0, " = x");
+        assert_eq!(text_hash("abc"), text_hash("abc"));
+        assert_ne!(text_hash("abc"), text_hash("abd"));
     }
 
     #[test]

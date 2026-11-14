@@ -367,6 +367,14 @@ impl App {
         // next needed.
         let (lsp, mut problems) =
             crate::lsp::from_settings(self.settings.lsp.as_ref(), self.state.as_deref());
+        // The language registry's comment tokens (M12), by extension.
+        let comments = lsp
+            .servers
+            .iter()
+            .filter_map(|s| Some((s, s.comment.clone()?)))
+            .flat_map(|(s, c)| s.extensions.iter().map(move |e| (e.clone(), c.clone())))
+            .collect();
+        self.editors.set_comments(comments);
         self.lsp.set_settings(lsp);
         let (format, more) = crate::format::from_settings(self.settings.format.as_ref());
         self.format = format;

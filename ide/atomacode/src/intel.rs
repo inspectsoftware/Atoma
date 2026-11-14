@@ -452,6 +452,103 @@ pub struct Intel {
     /// Folding ranges (§4.29): the question out, and the file and revision last asked about.
     fold_asked: Option<(ReqId, PathBuf)>,
     fold_for: Option<(PathBuf, u64)>,
+    /// Semantic tokens (M12): the question out with the server's legend, and the file and
+    /// revision last asked about.
+    sem_asked: Option<(ReqId, PathBuf, Legend)>,
+    sem_for: Option<(PathBuf, u64)>,
+}
+
+/// A server's semantic token legend: type names, then modifier names.
+type Legend = (Vec<String>, Vec<String>);
+
+/// The legend, when the server answers whole-document semantic token requests.
+fn semantic_legend(c: &lsp_types::SemanticTokensServerCapabilities) -> Option<Legend> {
+    use lsp_types::SemanticTokensServerCapabilities as S;
+    let o = match c {
+        S::SemanticTokensOptions(o) => o,
+        S::SemanticTokensRegistrationOptions(r) => &r.semantic_tokens_options,
+    };
+    o.full.as_ref()?;
+    Some((
+        o.legend
+            .token_types
+            .iter()
+            .map(|t| t.as_str().to_owned())
+            .collect(),
+        o.legend
+            .token_modifiers
+            .iter()
+            .map(|m| m.as_str().to_owned())
+            .collect(),
+    ))
+}
+
+/// The colour a semantic token gets over the lexer's plain text, if any: functions and
+/// types, and the default library (`game`, `math`, `print`).
+fn semantic_colour(kind: &str, default_library: bool) -> Option<Color32> {
+    match kind {
+        _ if default_library => Some(theme::SYN_BUILTIN()),
+        "function" | "method" => Some(theme::SYN_FUNCTION()),
+        "type" | "class" | "interface" | "enum" | "struct" | "typeParameter" | "namespace" => {
+            Some(theme::SYN_TYPE())
+        }
+        _ => None,
+    }
+}
+
+/// Decodes relative semantic tokens into byte spans per line, keyed by the hash of the
+/// line's text (so they survive edits elsewhere; an edited line waits for the next answer).
+fn decode_semantic(
+    doc: &crate::buffer::Document,
+    data: &[lsp_types::SemanticToken],
+    legend: &Legend,
+) -> crate::code_view::Semantic {
+    let rope = doc.rope();
+    let lib = legend.1.iter().position(|m| m == "defaultLibrary");
+    let mut out = crate::code_view::Semantic::new();
+    let (mut line, mut col) = (0usize, 0usize);
+    let mut cur: Vec<(usize, usize, Color32)> = Vec::new();
+    let flush = |line: usize,
+                 cur: &mut Vec<(usize, usize, Color32)>,
+                 out: &mut crate::code_view::Semantic| {
+        if cur.is_empty() || line >= rope.len_lines() {
+            cur.clear();
+            return;
+        }
+        let text = crate::code_view::line_text(rope, line);
+        out.insert(crate::code_view::text_hash(&text), std::mem::take(cur));
+    };
+    for t in data {
+        if t.delta_line > 0 {
+            flush(line, &mut cur, &mut out);
+            line += t.delta_line as usize;
+            col = 0;
+        }
+        col += t.delta_start as usize;
+        let Some(kind) = legend.0.get(t.token_type as usize) else {
+            continue;
+        };
+        let default_library = lib.is_some_and(|i| t.token_modifiers_bitset & (1 << i) != 0);
+        let Some(colour) = semantic_colour(kind, default_library) else {
+            continue;
+        };
+        if line >= rope.len_lines() {
+            break;
+        }
+        let ls = rope.line_to_char(line);
+        let a = doc.char_at_utf16(line, col).saturating_sub(ls);
+        let b = doc
+            .char_at_utf16(line, col + t.length as usize)
+            .saturating_sub(ls);
+        let text = crate::code_view::line_text(rope, line);
+        let byte = |c: usize| text.char_indices().nth(c).map_or(text.len(), |(i, _)| i);
+        let (ba, bb) = (byte(a), byte(b));
+        if bb > ba {
+            cur.push((ba, bb, colour));
+        }
+    }
+    flush(line, &mut cur, &mut out);
+    out
 }
 
 /// The colour of a symbol kind's glyph, as for completion kinds (§4.28).
@@ -1113,6 +1210,43 @@ impl Intel {
                 });
             if let Some(b) = editors.bufs.iter_mut().find(|b| b.path == p) {
                 b.view.fold_ranges = ranges;
+            }
+        }
+        // Semantic tokens (M12), the same way: once the text has rested 300 ms.
+        if let Some(b) = Self::active(editors) {
+            let path = b.path.clone();
+            let rev = b.text.revision();
+            if now - self.rest.0 >= 0.3
+                && self.sem_asked.is_none()
+                && self.sem_for.as_ref() != Some(&(path.clone(), rev))
+                && let Some(legend) = lsp
+                    .capabilities(&path)
+                    .and_then(|c| c.semantic_tokens_provider.as_ref())
+                    .and_then(semantic_legend)
+            {
+                self.sem_for = Some((path.clone(), rev));
+                let params = json!({"textDocument": {"uri": path_to_uri(&path)}});
+                self.sem_asked = lsp
+                    .request(b, "textDocument/semanticTokens/full", params)
+                    .map(|id| (id, path, legend));
+            }
+        }
+        if let Some((id, p, legend)) = self.sem_asked.clone()
+            && let Some(answer) = lsp.answer(&id)
+        {
+            self.sem_asked = None;
+            let data = answer
+                .ok()
+                .and_then(|v| {
+                    serde_json::from_value::<Option<lsp_types::SemanticTokensResult>>(v).ok()
+                })
+                .flatten()
+                .map(|r| match r {
+                    lsp_types::SemanticTokensResult::Tokens(t) => t.data,
+                    lsp_types::SemanticTokensResult::Partial(p) => p.data,
+                });
+            if let (Some(data), Some(b)) = (data, editors.bufs.iter_mut().find(|b| b.path == p)) {
+                b.view.semantic = Some(Arc::new(decode_semantic(&b.text, &data, &legend)));
             }
         }
         self.answers(lsp, editors, &mut out);
@@ -2365,6 +2499,35 @@ mod tests {
             e.bufs[0].view.fold_ranges.is_some()
         });
         assert_eq!(e.bufs[0].view.fold_ranges, Some(vec![(0, 1)]));
+        // Semantic tokens (M12) reach the view as spans by line-text hash. The fake's first
+        // token lies past the end of `--x` and is dropped; its second, a default-library
+        // variable at line 1 column 0, 4 long, takes the builtin colour.
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            e.bufs[0].view.semantic.is_some()
+        });
+        let sem = e.bufs[0].view.semantic.clone().unwrap();
+        let line1 = crate::code_view::line_text(e.bufs[0].text.rope(), 1).into_owned();
+        assert_eq!(
+            sem.get(&crate::code_view::text_hash(&line1)),
+            Some(&vec![(0, 4, theme::SYN_BUILTIN())])
+        );
+        assert_eq!(sem.len(), 1);
+    }
+
+    #[test]
+    fn semantic_colours_by_kind() {
+        assert_eq!(
+            semantic_colour("function", false),
+            Some(theme::SYN_FUNCTION())
+        );
+        assert_eq!(semantic_colour("class", false), Some(theme::SYN_TYPE()));
+        assert_eq!(
+            semantic_colour("variable", true),
+            Some(theme::SYN_BUILTIN())
+        );
+        assert_eq!(semantic_colour("variable", false), None);
+        assert_eq!(semantic_colour("parameter", false), None);
     }
 
     #[test]

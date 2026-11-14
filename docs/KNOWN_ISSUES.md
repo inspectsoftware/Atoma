@@ -51,6 +51,13 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
 - **The bottom panel has three of its four tabs:** Output, Problems (M6) and Terminal (M8). Debug (M12) comes later (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
 
+## AtomaCode tasks and the language registry (ADR 0018, M12)
+
+- **A task's problems are read once, when it exits.** A background task's output is never matched.
+- **One task chain runs at a time.** A matcher sees what the terminal kept (10,000 lines).
+- **Semantic tokens are asked for whole,** once the text has rested 300 ms, with no `range` or `delta` requests. A line edited since keeps only the lexer's colours until the next answer. Only the active buffer is asked.
+- **Semantic colours apply to identifiers the lexer left plain;** keywords, strings, numbers and comments keep the lexer's colours.
+
 ## AtomaCode checkpoints and worktrees (ADR 0016)
 
 - **Worktrees of old threads aren't removed automatically.** Remove them from the thread's worktree strip, or with `git worktree remove`. Threads can't be deleted yet.
