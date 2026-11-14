@@ -206,6 +206,10 @@ pub struct Terminal {
     spoke: bool,
     /// Where it started: `path:line` links resolve from here.
     cwd: Option<PathBuf>,
+    /// Mouse reporting (ADR 0021 decision 5): the button held down on the terminal, and the
+    /// cell last reported, so a move inside one cell is sent once.
+    mouse_down: Option<u8>,
+    mouse_cell: Option<(usize, usize)>,
     /// The shell's kill-on-close Job Object (ADR 0013 decision 3).
     #[cfg(windows)]
     _job: Option<crate::proc::Adopted>,
@@ -280,6 +284,8 @@ impl Terminal {
             want_focus: true,
             spoke: false,
             cwd: cwd.map(Path::to_path_buf),
+            mouse_down: None,
+            mouse_cell: None,
             #[cfg(windows)]
             _job: job,
         })
@@ -440,24 +446,32 @@ impl Terminal {
             .collect::<String>()
     }
 
-    /// Ctrl+Click on a `path:line` that exists from where the terminal started: the file
-    /// and its 1-based line and column.
-    fn link(&self, p: Pos2, origin: Pos2) -> Option<(PathBuf, usize, usize)> {
+    /// Ctrl+Click on a `path:line`: the file and its 1-based line and column, when it exists
+    /// from where the terminal started. Otherwise a relative path is handed to the app to
+    /// look for in the folder (ADR 0021 decision 5): the shell may have changed folder.
+    fn link(&self, p: Pos2, origin: Pos2) -> Option<TermAction> {
         let col = ((p.x - origin.x) / self.cell.0).floor().max(0.0) as usize;
         let row = ((p.y - origin.y) / self.cell.1).floor().max(0.0) as usize;
         let (text, line, c) = link_at(&self.row_text(row), col)?;
+        let (line, c) = (line.unwrap_or(1), c.unwrap_or(1));
         let path = PathBuf::from(&text);
-        let path = match &self.cwd {
-            Some(cwd) if path.is_relative() => cwd.join(path),
-            _ => path,
+        let full = match &self.cwd {
+            Some(cwd) if path.is_relative() => cwd.join(&path),
+            _ => path.clone(),
         };
-        path.is_file()
-            .then(|| (path, line.unwrap_or(1), c.unwrap_or(1)))
+        if full.is_file() {
+            Some(TermAction::Open(full, line, c))
+        } else if path.is_relative() && text.contains(['/', '\\', '.']) {
+            // Only what looks like a path: a click on a plain word stays quiet.
+            Some(TermAction::Find(text, line, c))
+        } else {
+            None
+        }
     }
 
     /// Draws the terminal in `rect` and handles its input. A Ctrl+Click on a `path:line`
     /// comes back as the place to open.
-    pub fn ui(&mut self, ui: &mut Ui, rect: Rect) -> Option<(PathBuf, usize, usize)> {
+    pub fn ui(&mut self, ui: &mut Ui, rect: Rect) -> Option<TermAction> {
         let font = theme::mono(theme::CODE_SIZE - 1.0);
         let cell = (
             ui.fonts_mut(|f| f.glyph_width(&font, '0')),
@@ -473,24 +487,32 @@ impl Terminal {
             resp.request_focus();
         }
         let focused = resp.has_focus();
+        let mode = *self.term.lock().mode();
+        // A program that asked for the mouse gets it (ADR 0021 decision 5). Shift keeps the
+        // terminal's own selection and links, as in xterm.
+        let reports = mode.intersects(TermMode::MOUSE_MODE) && !ui.input(|i| i.modifiers.shift);
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            ui.ctx().set_cursor_icon(if reports {
+                egui::CursorIcon::Default
+            } else {
+                egui::CursorIcon::Text
+            });
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
-            if dy != 0.0 {
-                let lines = (dy / cell.1).round() as i32;
-                if lines != 0 {
-                    self.term.lock().scroll_display(Scroll::Delta(lines));
-                }
+            let lines = (dy / cell.1).round() as i32;
+            if lines != 0 {
+                self.wheel(ui, lines, origin, mode, reports);
             }
         }
         let ctrl = ui.input(|i| i.modifiers.command);
-        let link = (resp.clicked() && ctrl)
+        let link = (!reports && resp.clicked() && ctrl)
             .then(|| {
                 resp.interact_pointer_pos()
                     .and_then(|p| self.link(p, origin))
             })
             .flatten();
-        if link.is_none() {
+        if reports {
+            self.report_mouse(ui, &resp, origin, mode);
+        } else if link.is_none() {
             self.mouse(ui, &resp, origin);
         }
         if focused {
@@ -505,6 +527,103 @@ impl Terminal {
         }
         self.paint(ui, rect, origin, &font, focused);
         link
+    }
+
+    /// The wheel moved `lines` (up is positive): to the program when it asked for the mouse;
+    /// as arrow keys on the alternate screen, where there is no scrollback (a pager, an
+    /// editor); else through the scrollback.
+    fn wheel(&mut self, ui: &Ui, lines: i32, origin: Pos2, mode: TermMode, reports: bool) {
+        // One frame's worth: a flick must not flood the program.
+        let n = lines.unsigned_abs().min(20) as usize;
+        if reports {
+            let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
+                return;
+            };
+            let (col, row) = self.cell_at(p, origin);
+            let code = if lines > 0 { 64 } else { 65 };
+            let sgr = mode.contains(TermMode::SGR_MOUSE);
+            if let Some(one) = mouse_report(code, col, row, true, sgr) {
+                self.write(one.repeat(n));
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+            let key = if lines > 0 {
+                Key::ArrowUp
+            } else {
+                Key::ArrowDown
+            };
+            let app = mode.contains(TermMode::APP_CURSOR);
+            if let Some(one) = key_bytes(key, Modifiers::NONE, app) {
+                self.write(one.repeat(n));
+            }
+        } else {
+            self.term.lock().scroll_display(Scroll::Delta(lines));
+        }
+    }
+
+    /// The grid cell under `p`, inside the grid.
+    fn cell_at(&self, p: Pos2, origin: Pos2) -> (usize, usize) {
+        let col = ((p.x - origin.x) / self.cell.0).floor().max(0.0) as usize;
+        let row = ((p.y - origin.y) / self.cell.1).floor().max(0.0) as usize;
+        (col.min(self.size.cols - 1), row.min(self.size.rows - 1))
+    }
+
+    /// Sends the pointer's presses, releases, drags and moves to the program, as far as it
+    /// asked for them (xterm's mouse protocol).
+    fn report_mouse(&mut self, ui: &Ui, resp: &egui::Response, origin: Pos2, mode: TermMode) {
+        let sgr = mode.contains(TermMode::SGR_MOUSE);
+        let mods =
+            |m: Modifiers| 4 * u8::from(m.shift) + 8 * u8::from(m.alt) + 16 * u8::from(m.ctrl);
+        let mut out: Vec<u8> = Vec::new();
+        for ev in ui.input(|i| i.events.clone()) {
+            match ev {
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => {
+                    let code = match button {
+                        egui::PointerButton::Primary => 0,
+                        egui::PointerButton::Middle => 1,
+                        egui::PointerButton::Secondary => 2,
+                        _ => continue,
+                    };
+                    // A press counts on the terminal; a release, when its press did.
+                    if pressed && !resp.contains_pointer() {
+                        continue;
+                    }
+                    if !pressed && self.mouse_down != Some(code) {
+                        continue;
+                    }
+                    self.mouse_down = pressed.then_some(code);
+                    let (col, row) = self.cell_at(pos, origin);
+                    self.mouse_cell = Some((col, row));
+                    let code = code + mods(modifiers);
+                    out.extend(mouse_report(code, col, row, pressed, sgr).unwrap_or_default());
+                }
+                Event::PointerMoved(pos) => {
+                    let drags = mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION);
+                    let code = match self.mouse_down {
+                        Some(b) if drags => b + 32,
+                        // No button: 3, with the move bit.
+                        None if mode.contains(TermMode::MOUSE_MOTION)
+                            && resp.contains_pointer() =>
+                        {
+                            35
+                        }
+                        _ => continue,
+                    };
+                    let at = self.cell_at(pos, origin);
+                    if self.mouse_cell.replace(at) != Some(at) {
+                        out.extend(mouse_report(code, at.0, at.1, true, sgr).unwrap_or_default());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !out.is_empty() {
+            self.write(out);
+        }
     }
 
     fn mouse(&mut self, ui: &Ui, resp: &egui::Response, origin: Pos2) {
@@ -693,6 +812,9 @@ pub enum TermAction {
     Status(String, bool),
     /// Ctrl+Click on a `path:line`: open it at that 1-based line and column.
     Open(PathBuf, usize, usize),
+    /// Ctrl+Click on a relative `path:line` that isn't a file from where the terminal
+    /// started: the app looks in the folder for a file the path ends (ADR 0021 decision 5).
+    Find(String, usize, usize),
 }
 
 /// The Terminal tab's terminals (§4.30).
@@ -861,8 +983,8 @@ impl Terminals {
         let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
         match self.list.get_mut(self.active) {
             Some(t) => {
-                if let Some((path, line, col)) = t.ui(ui, body) {
-                    action = Some(TermAction::Open(path, line, col));
+                if let Some(a) = t.ui(ui, body) {
+                    action = Some(a);
                 }
                 if let Some(e) = &t.exited {
                     painter.text(
@@ -986,8 +1108,22 @@ pub fn link_at(row: &str, col: usize) -> Option<(String, Option<usize>, Option<u
     (!path.is_empty()).then(|| (path, nums.first().copied(), nums.get(1).copied()))
 }
 
-/// Pasted text: line breaks as the shell expects (CR), inside bracketed-paste markers when
-/// the shell asked for them.
+/// One mouse report for the program in the terminal (xterm's protocol). `code` is the button
+/// (0 left, 1 middle, 2 right, 64 and 65 the wheel up and down), plus 32 for a move, plus the
+/// modifier bits (4 Shift, 8 Alt, 16 Ctrl). `col` and `row` are 0-based. The old encoding
+/// has one byte per coordinate: `None` past column or row 222.
+pub fn mouse_report(code: u8, col: usize, row: usize, pressed: bool, sgr: bool) -> Option<Vec<u8>> {
+    if sgr {
+        let end = if pressed { 'M' } else { 'm' };
+        return Some(format!("\x1b[<{code};{};{}{end}", col + 1, row + 1).into_bytes());
+    }
+    // A release in the old encoding doesn't say which button.
+    let code = if pressed { code } else { code | 3 };
+    let at = |n: usize| u8::try_from(n + 33).ok();
+    Some(vec![0x1b, b'[', b'M', 32 + code, at(col)?, at(row)?])
+}
+
+/// Pasted text: line breaks as the shell expects (CR), inside bracketed-paste markers when/// the shell asked for them.
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let t = text.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
@@ -1139,6 +1275,33 @@ mod tests {
         assert!(t.grid().history_size() >= 25);
     }
 
+    /// xterm's mouse reports, in both encodings (ADR 0021 decision 5).
+    #[test]
+    fn mouse_reports_in_both_encodings() {
+        let s = |v: Option<Vec<u8>>| String::from_utf8(v.unwrap()).unwrap();
+        // SGR: 1-based column and row; `M` a press, `m` a release.
+        assert_eq!(s(mouse_report(0, 0, 0, true, true)), "\x1b[<0;1;1M");
+        assert_eq!(s(mouse_report(2, 9, 4, false, true)), "\x1b[<2;10;5m");
+        // A drag with the left button and Ctrl; the wheel; far to the right.
+        assert_eq!(s(mouse_report(32 + 16, 3, 3, true, true)), "\x1b[<48;4;4M");
+        assert_eq!(s(mouse_report(65, 0, 0, true, true)), "\x1b[<65;1;1M");
+        assert_eq!(s(mouse_report(0, 300, 0, true, true)), "\x1b[<0;301;1M");
+        // The old encoding: each number plus 32 in one byte; a release is button 3.
+        assert_eq!(
+            mouse_report(0, 0, 0, true, false).unwrap(),
+            [0x1b, b'[', b'M', 32, 33, 33]
+        );
+        assert_eq!(
+            mouse_report(1, 9, 4, false, false).unwrap(),
+            [0x1b, b'[', b'M', 35, 42, 37]
+        );
+        assert_eq!(
+            mouse_report(0, 222, 222, true, false).unwrap()[4..],
+            [255, 255]
+        );
+        assert!(mouse_report(0, 223, 0, true, false).is_none());
+    }
+
     #[test]
     fn keys_paste_and_settings() {
         let none = Modifiers::NONE;
@@ -1228,5 +1391,49 @@ mod tests {
         t.write(format!("echo {long}\r").into_bytes());
         wait(&mut t, &|s| s.lines().any(|l| l.trim() == long));
         drop(t);
+    }
+
+    /// A program's request for the mouse reaches the terminal through the real shell:
+    /// without it no report would be sent (ADR 0021 decision 5).
+    ///
+    /// Measured on Windows 10 19044: the ConPTY that ships with Windows keeps the request to
+    /// itself, and the alternate-screen one too, so this fails there (KNOWN_ISSUES).
+    /// `alacritty_terminal` loads a newer `conpty.dll` when one is beside the program.
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows 10's own ConPTY keeps the request; run it beside a newer conpty.dll"
+    )]
+    fn a_program_can_ask_for_the_mouse() {
+        let shell = default_shell().expect("a shell");
+        if shell.program.to_lowercase().contains("cmd") {
+            return;
+        }
+        let dir = std::env::temp_dir();
+        let mut t =
+            Terminal::start(&shell, Some(&dir), None, Id::unique("mouse")).expect("started");
+        assert!(!t.term.lock().mode().intersects(TermMode::MOUSE_MODE));
+        // The typed line holds no ESC, so only running it sets the mode: click reports
+        // (1000) in the SGR encoding (1006).
+        let ask = if cfg!(windows) {
+            "[Console]::Write(\"$([char]27)[?1000h$([char]27)[?1006h\")\r"
+        } else {
+            "printf '\\033[?1000h\\033[?1006h'\r"
+        };
+        t.write(ask.as_bytes().to_vec());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            t.poll();
+            let mode = *t.term.lock().mode();
+            if mode.contains(TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the mouse mode never arrived: {mode:?}\n{}",
+                t.screen_text()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }

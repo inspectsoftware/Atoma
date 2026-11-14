@@ -588,6 +588,14 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M15d, terminal links after `cd` and the mouse, 2026-11-14** (ADR 0021 decision 5; gap 7):
+    - **Links:** a Ctrl+Click on a relative `path:line` that isn't a file from the terminal's start folder is looked for in the open folder by its end (`index::ending_with`). One match opens; several are named in the status bar.
+    - **Mouse:** a program that asks for the mouse gets presses, releases, drags, moves and the wheel in xterm's protocol (`terminal::mouse_report`; SGR and the old encoding). Shift keeps the terminal's own selection and links.
+    - **Wheel in a pager:** on the alternate screen the wheel sends arrow keys.
+    - **Tests:** 278 pass (2 new: both mouse encodings, and the path search), 23 ignored (1 new, see below), plus 2 integration tests. Clippy and fmt are clean.
+    - **Measured on this machine (Windows 10 19044):** a program's request for the mouse does **not** reach the terminal. Windows' own ConPTY keeps it, and the alternate-screen switch too. So here the mouse and the pager wheel behave as before. The test `a_program_can_ask_for_the_mouse` shows it and is ignored on Windows for that reason.
+    - **Not measured:** macOS and Linux, where no ConPTY is in between; any real mouse program.
+    - **Open for the owner:** bundling Microsoft's `conpty.dll` and `OpenConsole.exe`, which `alacritty_terminal` loads when they are beside the program.
   - **M15c, tasks that keep running, 2026-11-14** (ADR 0021 decision 4; gaps 5 and 7):
     - **`tasks::Runner`** now holds the running chains, moved out of `app.rs`. Several chains run side by side; the same chain can't start twice.
     - **Problems while a task runs:** a started step with a matcher is watched. Its output is matched again at most once a second while it changes, and once more when it ends. `background` steps are watched too.

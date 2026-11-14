@@ -1510,6 +1510,32 @@ impl App {
         }
     }
 
+    /// Opens the one file in the folder whose path ends with `tail`, a relative path a tool
+    /// printed after the shell changed folder (ADR 0021 decision 5). No such file is quiet,
+    /// as a click on any other word is; several say so.
+    fn open_path_ending(&mut self, tail: &str, line: usize, col: usize) {
+        let found: Vec<PathBuf> = self.folder.as_ref().map_or_else(Vec::new, |f| {
+            crate::index::ending_with(f.index.entries(), tail)
+                .into_iter()
+                .map(|e| e.path.clone())
+                .collect()
+        });
+        match found.as_slice() {
+            [] => {}
+            [one] => {
+                self.open_file(one);
+                self.jump(one, line, col);
+            }
+            many => {
+                let text = format!(
+                    "{} files in this folder end with {tail}. Open the one you mean with Go to file.",
+                    many.len()
+                );
+                self.set_status(text, false);
+            }
+        }
+    }
+
     /// The folder's tasks (M12), read fresh. `None`, with a status message, when the folder
     /// isn't trusted or the file has an error; no file is no tasks.
     fn load_tasks(&mut self) -> Option<Vec<crate::tasks::Task>> {
@@ -3742,6 +3768,9 @@ impl eframe::App for App {
                             Some(crate::terminal::TermAction::Open(path, line, col)) => {
                                 self.open_file(&path);
                                 self.jump(&path, line, col);
+                            }
+                            Some(crate::terminal::TermAction::Find(tail, line, col)) => {
+                                self.open_path_ending(&tail, line, col);
                             }
                             None => {}
                         }

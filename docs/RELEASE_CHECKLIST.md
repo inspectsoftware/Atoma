@@ -37,6 +37,12 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
 
 - [ ] LSP: diagnostics, go to definition, completion after `game:`, hover, rename, code actions, format.
 - [ ] Terminal: a shell, a command and a link.
+- [ ] Terminal mouse and links (ADR 0021 decision 5). None of this was clicked during development:
+  - `cd` into a sub-folder, run a build that prints a relative `path:line`, and Ctrl+Click it: the file opens at the line;
+  - in a program that uses the mouse (vim with `:set mouse=a`, htop, `less --mouse`): a click moves the cursor, a drag selects in the program, the wheel scrolls it;
+  - Shift+drag there selects terminal text, and Ctrl+C copies it;
+  - `git log` or `less` on a long file: the wheel scrolls the pager;
+  - at a plain prompt the wheel still scrolls the scrollback and a drag still selects.
 - [ ] Git: stage, commit, push, blame, branch switch.
 - [ ] Tasks: **Run build task** with a problem matcher.
 - [ ] Run and build with no task file (ADR 0021). None of this was clicked during development:

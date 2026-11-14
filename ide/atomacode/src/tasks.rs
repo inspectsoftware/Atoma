@@ -261,8 +261,33 @@ pub fn order(tasks: &[Task], name: &str) -> Result<Vec<Task>, String> {
     Ok(out)
 }
 
+/// The Python on `PATH`: `python`, else `python3` (`python` when neither is found, so the
+/// failure names it).
+pub fn python() -> &'static str {
+    first_found(&["python", "python3"])
+}
+
+/// The first of `names` found on `PATH`; the first name when none is.
+fn first_found(names: &[&'static str]) -> &'static str {
+    let found = names.iter().find(|n| crate::proc::find(n).is_some());
+    found.copied().unwrap_or(names[0])
+}
+
+/// The package manager whose lock file is in `root`; npm otherwise.
+pub fn package_manager(root: &Path) -> &'static str {
+    [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+    ]
+    .iter()
+    .find(|(lock, _)| root.join(lock).is_file())
+    .map_or("npm", |(_, m)| m)
+}
+
 /// A task that runs `program` with `args`.
-fn made(name: &str, program: &str, args: &[&str], matcher: Option<&str>) -> Task {
+pub(crate) fn made(name: &str, program: &str, args: &[&str], matcher: Option<&str>) -> Task {
     Task {
         name: name.to_owned(),
         command: None,
@@ -326,16 +351,7 @@ pub fn detect(root: &Path) -> Vec<Task> {
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
         && let Some(scripts) = v["scripts"].as_object()
     {
-        // The package manager whose lock file is here; npm otherwise.
-        let manager = [
-            ("pnpm-lock.yaml", "pnpm"),
-            ("yarn.lock", "yarn"),
-            ("bun.lock", "bun"),
-            ("bun.lockb", "bun"),
-        ]
-        .iter()
-        .find(|(lock, _)| has(lock))
-        .map_or("npm", |(_, m)| m);
+        let manager = package_manager(root);
         let run = ["start", "dev"]
             .into_iter()
             .find(|s| scripts.contains_key(*s));
@@ -460,12 +476,9 @@ pub fn detect(root: &Path) -> Vec<Task> {
 pub fn file_runner(file: &Path) -> Option<Task> {
     let ext = file.extension()?.to_string_lossy().to_ascii_lowercase();
     let path = file.to_string_lossy();
-    let first = |names: &[&'static str]| -> &'static str {
-        let found = names.iter().find(|n| crate::proc::find(n).is_some());
-        found.copied().unwrap_or(names[0])
-    };
+    let first = first_found;
     let (program, args): (&str, Vec<&str>) = match ext.as_str() {
-        "py" => (first(&["python", "python3"]), vec![&path]),
+        "py" => (python(), vec![&path]),
         "js" | "mjs" | "cjs" => ("node", vec![&path]),
         "go" => ("go", vec!["run", &path]),
         "sh" => (first(&["bash", "sh"]), vec![&path]),

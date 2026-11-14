@@ -62,6 +62,16 @@
      - matching, every line a problem: 17.6 ms median, 34.5 ms max without a limit.
    - **A running task's reading stops at 1,000 problems** (`tasks::LIVE_MAX`), which holds the worst case at 2.2 ms median, 3.4 ms max for the matching. The reading when the task ends has no limit, as before this ADR.
    - **So the cost is about 11 ms once a second** per running task with a matcher whose output changed and whose scrollback is full; a short output costs in proportion. It is on the UI thread [choice: a worker thread would have to hold the terminal's lock for the same time, which stalls the same frame].
+5. **The terminal: links after `cd`, and the mouse** (M15d).
+   - **A link the start folder doesn't have is looked for in the folder.** Ctrl+Click on a relative `path:line` first resolves from the folder the terminal started in, as before. When that is not a file, AtomaCode looks in the open folder's file index for the files whose path ends with the printed path (whole path parts; `./` and `../` in front are dropped; `\` and `/` are the same, and so is letter case on Windows).
+     - One file: it opens at the line.
+     - Several: the status bar says how many, and nothing opens.
+     - None, or a word with no `.`, `/` or `\` in it: nothing happens, as before.
+   - [choice] **The shell's current folder is not tracked.** The ways to learn it are a shell integration script (OSC 7, which Windows PowerShell and cmd don't send unasked) or reading another process's memory. The search needs neither and works for every shell, at the price of the "several" case.
+   - **A program that asks for the mouse gets it** (vim, htop, a pager): presses, releases, drags, moves and the wheel are sent in xterm's protocol, in the SGR encoding when the program asked for it and the old one-byte encoding otherwise. **Shift held keeps the terminal's own behaviour:** Shift+drag selects, and Ctrl+Shift+Click opens a link. This is xterm's rule.
+   - **The wheel on the alternate screen** (a pager or an editor that did not ask for the mouse) sends Up and Down arrow keys, when the program left that mode on (DECSET 1007, on by default). There is no scrollback there to scroll.
+   - **At most 20 wheel steps per frame** are sent, so a flick can't flood the program.
+   - **Windows 10 as installed does not pass the request on** [V: measured on Windows 10 19044 with a real shell]. Its own ConPTY handles `DECSET 1000` and the alternate screen itself and tells the terminal nothing. So on that system the mouse and the pager wheel behave as before this decision. `alacritty_terminal` loads a newer `conpty.dll` when one is beside the program [V: read in its source]; bundling Microsoft's `conpty.dll` and `OpenConsole.exe` is left to the owner, as a new dependency.
 
 ## Consequences
 

@@ -141,9 +141,18 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 ## AtomaCode terminal (ADR 0013)
 
 - **AtomaCode's shortcuts win over the shell's,** for example Ctrl+P and Ctrl+B. There is no list of keys to pass through yet.
-- **No mouse reporting:** programs that use the mouse (vim, htop) don't receive clicks or the wheel. The wheel scrolls the scrollback.
+- **Mouse reporting (ADR 0021 decision 5) does not work on Windows 10 as installed** [measured, Windows 10 19044]. The ConPTY that ships with Windows keeps a program's request for the mouse to itself, so AtomaCode never learns the program wants it. The same holds for the alternate screen, so the wheel in a pager scrolls AtomaCode's scrollback there.
+  - `alacritty_terminal` loads a newer `conpty.dll` (with its `OpenConsole.exe`, from Microsoft's Windows Terminal project) when one is beside `atomacode.exe`. Shipping those two files is the fix; it needs the owner's approval, as a new bundled dependency. It was not tried.
+  - On macOS and Linux there is no ConPTY in between [not measured: CI is blocked].
+  - Nobody clicked in vim or htop during development. The encodings have tests.
+  - While a program has the mouse, selecting text needs Shift+drag, and a link needs Ctrl+Shift+Click.
+  - The old encoding can't report past column or row 223; such a click is not sent. Programs that ask for the SGR encoding (most do) have no limit.
+  - The `urxvt` and UTF-8 encodings (1015, 1005) are not sent.
 - **Not built:** OSC 52 clipboard; search in the scrollback.
-- **Links** open on Ctrl+Click only; nothing underlines on hover. They resolve from the folder the terminal started in, so a `cd` in the shell isn't followed.
+- **Links** open on Ctrl+Click only; nothing underlines on hover.
+  - The shell's current folder is not tracked. A relative path that isn't a file from the terminal's start folder is looked for in the open folder by its end; when several files end that way, none opens and the status bar says so.
+  - A path that exists from the start folder wins, even when the shell has moved to a folder with a file of the same relative path.
+  - A path outside the open folder, printed after a `cd`, is not found.
 - **Agents' commands:**
   - A command with no arguments and a space in it is a command line, run with `sh -c` on macOS and Linux, and with PowerShell (or `cmd /C`) on Windows. An agent writing bash syntax on Windows gets a PowerShell error.
   - Output is decoded per read, so a character split between two reads shows as `�`.

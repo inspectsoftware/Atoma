@@ -66,6 +66,33 @@ impl Entry {
     }
 }
 
+/// The files whose path ends with `tail`, a path as a tool printed it (ADR 0021 decision 5):
+/// `src/main.rs` finds `crates/app/src/main.rs`. Whole path parts only. Leading `.` and `..`
+/// parts are dropped. `\` and `/` are the same, and so is letter case on Windows.
+pub fn ending_with<'a>(entries: &'a [Entry], tail: &str) -> Vec<&'a Entry> {
+    let norm = |s: &str| {
+        let s = s.replace('\\', "/");
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
+    let tail = norm(tail);
+    let parts: Vec<&str> = tail
+        .split('/')
+        .filter(|p| !matches!(*p, "" | "." | ".."))
+        .collect();
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    let tail = parts.join("/");
+    let inner = format!("/{tail}");
+    entries
+        .iter()
+        .filter(|e| {
+            let rel = norm(&e.rel);
+            rel == tail || rel.ends_with(&inner)
+        })
+        .collect()
+}
+
 fn build(root: &Path, seen: &AtomicUsize) -> Vec<Entry> {
     let Ok(w) = walker(root, "", "") else {
         return Vec::new();
@@ -303,6 +330,37 @@ mod tests {
         assert_eq!(pos, &[9, 10, 11, 12], "positions index into rel");
         assert!(rank(&e, "zzz", 10).is_empty());
         assert_eq!(rank(&e, "lua", 2).len(), 2, "limited");
+    }
+
+    /// A path a tool printed from a sub-folder finds its file (ADR 0021 decision 5).
+    #[test]
+    fn a_printed_path_finds_the_file_it_ends() {
+        let root = Path::new("/p");
+        let entries: Vec<Entry> = [
+            "src/main.rs",
+            "crates/app/src/main.rs",
+            "crates/app/src/lib.rs",
+            "crates/app/src/domain.rs",
+        ]
+        .iter()
+        .map(|r| Entry::new(root, root.join(r)).unwrap())
+        .collect();
+        let found = |tail: &str| -> Vec<String> {
+            ending_with(&entries, tail)
+                .iter()
+                .map(|e| e.rel.replace('\\', "/"))
+                .collect()
+        };
+        assert_eq!(found("src/lib.rs"), ["crates/app/src/lib.rs"]);
+        assert_eq!(found("src\\lib.rs"), ["crates/app/src/lib.rs"]);
+        assert_eq!(found("./src/lib.rs"), ["crates/app/src/lib.rs"]);
+        assert_eq!(found("../app/src/lib.rs"), ["crates/app/src/lib.rs"]);
+        // Two files end this way: both come back, and the caller says so.
+        assert_eq!(found("src/main.rs").len(), 2);
+        // Whole parts only: `main.rs` is not the end of `domain.rs`.
+        assert_eq!(found("main.rs").len(), 2);
+        assert!(found("ain.rs").is_empty());
+        assert!(found("nope.rs").is_empty() && found("./").is_empty());
     }
 
     #[test]
