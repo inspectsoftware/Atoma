@@ -40,7 +40,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Typing in the search field sends the query to open-vsx.org after half a second. Nothing is sent before the field is used.
   - A result has no page of its own: no readme, licence, rating or icon.
   - Results are not filtered to extensions AtomaCode can use. Most extensions on Open VSX are code, which AtomaCode doesn't run; such an extension installs and gives only its data.
-- **An extension's code never runs** (by design, ADR 0020). Its commands, views and its own language client do nothing. Only its languages and grammars are used so far.
+- **An extension's code never runs** (by design, ADR 0020). Its commands, views and its own language client do nothing. Its languages, grammars, snippets, colour themes and problem matchers are used, and AtomaCode's own entries for language servers, formatters and tasks.
 - **Language servers and formatters from extensions (ADR 0020 decisions 3 and 4):**
   - No known server was run for real: none of the 13 is installed on the development machine. The path up to starting one is tested with a fake server.
   - A known server gets no settings of its own. A server that needs configuration is set up under `[lsp.<name>]`, which replaces the built-in entry of that name.
@@ -48,6 +48,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - An entry's `languages` reach only simple file endings: a language known only by a whole file name or a compound ending (`.d.ts`) gets no server from them.
   - The programs of an extension are allowed all together, in the Extensions view. Nothing asks at the moment a file opens.
   - A missing known server is looked for again only after the settings or the extensions change, a folder opens, or **Restart language server**.
+- **Snippets, problem matchers and tasks (ADR 0020 decisions 9 and 10):**
+  - A snippet inserts its placeholders' text and puts the caret at `$0`; Tab does not move between tab stops, and a choice takes its first option (as for LSP snippets, ADR 0012).
+  - Snippet variables such as `$TM_FILENAME` and `$CLIPBOARD` are not filled in. A tab in a snippet stays a tab, whatever the file's indentation.
+  - A snippet reaches only simple file endings of its language, not `.d.ts` or a file known by its whole name.
+  - A problem matcher with several patterns (a message over several lines) is left out, and so is one whose JavaScript regular expression the `regex` crate refuses (lookbehind, backreferences). Its default `severity` and its `fileLocation` are not used: a problem without a severity group is an error, and a relative path is taken from the folder's root.
+  - An extension's task is offered by one test only: a file in the folder's root. Extensions can't detect tasks from a project's content, as VS Code's code can.
 - **Colour themes (ADR 0020 decision 8):**
   - A theme recolours the code view only. Its other UI colours are not used, so the panels around the code keep AtomaCode's look.
   - With a theme of the other kind (a dark theme in the light look), the rest of the window changes only at the next start.

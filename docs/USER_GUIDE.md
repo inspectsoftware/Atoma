@@ -40,7 +40,7 @@ comment = "//"          # the line comment Ctrl+/ uses for these files
 
 ## Extensions
 
-AtomaCode reads extensions in VS Code's format and uses their data: today, their languages and their grammars, which colour the code. **It never runs an extension's code**, so an extension's commands, views and its own language server do nothing.
+AtomaCode reads extensions in VS Code's format and uses their data: languages and the grammars that colour them, snippets, colour themes and problem matchers. **It never runs an extension's code**, so an extension's commands, views and its own language server do nothing.
 
 1. Open the **Extensions** view: Ctrl+Shift+X, or the last icon of the side panel.
 2. Type in **Search Open VSX**. The results come from [open-vsx.org](https://open-vsx.org), the open registry of VS Code extensions. VS Code's own language grammars are there under the `vscode` publisher: search `rust language basics` for `vscode.rust`.
@@ -50,6 +50,10 @@ AtomaCode reads extensions in VS Code's format and uses their data: today, their
 **Install from VSIX…** installs a `.vsix` file you already have. Searching needs `curl`, which Windows 10, macOS and most Linux systems include.
 
 Luau, JSON, Markdown, YAML and TOML are built in. A file of any other language is shown without colours until its extension is installed.
+
+### Snippets
+
+An extension's snippets appear in the completion list of their language, also in a file with no language server: type the first letters of a snippet's name, or press Ctrl+Space, then Enter or Tab.
 
 ### Colour themes
 
@@ -108,6 +112,7 @@ background = true                              # started, not waited for
 - When a step ends, its problems join the Problems tab.
 - A failing step stops the rest.
 - Tasks run only in a trusted folder.
+- An extension can give a problem matcher: name it as `problem_matcher = "$name"`. An extension can also offer tasks, which follow the folder's own in the list once you allowed them in the Extensions view.
 
 ## Agents
 

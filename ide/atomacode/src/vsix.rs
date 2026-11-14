@@ -436,6 +436,18 @@ pub mod tests {
             }
         }
         println!("  {count} extensions, {lexers} languages with a working grammar");
+        // Their snippet files read, whatever comments they hold.
+        let (snippets, problems) = crate::ext::snippets(&found);
+        let mut endings: Vec<String> = snippets
+            .iter()
+            .map(|(ending, list)| format!("{ending}={}", list.len()))
+            .collect();
+        endings.sort();
+        println!("  snippets by ending: {}", endings.join(" "));
+        assert!(problems.is_empty(), "{problems:#?}");
+        let matchers: usize = found.iter().map(|e| e.matchers.len()).sum();
+        let themes: usize = found.iter().map(|e| e.themes.len()).sum();
+        println!("  {matchers} problem matchers, {themes} themes");
         assert!(grammars.take_problems().is_empty());
         assert!(lexers > 0);
     }

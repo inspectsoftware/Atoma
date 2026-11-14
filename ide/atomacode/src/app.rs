@@ -479,6 +479,11 @@ impl App {
             self.log_text(Level::Warn, p);
         }
         self.editors.set_grammars(Some(Arc::new(grammars)));
+        let (snippets, more) = crate::ext::snippets(&found);
+        self.intel.set_snippets(snippets);
+        for p in more {
+            self.log_text(Level::Warn, p);
+        }
         self.extensions = found;
         // The language servers and formatters depend on the extensions too.
         self.reload_settings();
@@ -570,7 +575,7 @@ impl App {
             .iter()
             .find(|e| !e.builtin && e.id.eq_ignore_ascii_case(id));
         match found {
-            Some(e) if !e.programs.is_empty() => {
+            Some(e) if !crate::ext::allow_keys(e).is_empty() => {
                 " It names programs to start: allow them in the Extensions view."
             }
             Some(e) if e.has_code => " AtomaCode uses its data; its code doesn't run.",
@@ -1503,22 +1508,64 @@ impl App {
             );
             return None;
         }
+        // The problem matchers extensions give, for `problem_matcher = "$name"`.
+        let named: Vec<(String, crate::tasks::Matcher)> = self
+            .extensions
+            .iter()
+            .flat_map(|e| e.matchers.iter().cloned())
+            .collect();
         let file = crate::tasks::tasks_file(&root);
         let text = match std::fs::read_to_string(&file) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+            // No file: the folder has only the tasks extensions offer.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Some(self.offered_tasks(&root, &[], &named));
+            }
             Err(e) => {
                 self.set_status(format!("Couldn't read {}: {e}", file.display()), true);
                 return None;
             }
         };
-        match crate::tasks::parse(&text) {
-            Ok(t) => Some(t),
+        match crate::tasks::parse(&text, &named) {
+            Ok(mut tasks) => {
+                tasks.extend(self.offered_tasks(&root, &tasks, &named));
+                Some(tasks)
+            }
             Err(e) => {
                 self.set_status(format!("{}: {e}", file.display()), true);
                 None
             }
         }
+    }
+
+    /// The tasks extensions offer for this folder (ADR 0020 decision 3), after its own:
+    /// those of a built-in extension or one the user allowed, whose `when` file is in the
+    /// folder, and whose name the folder doesn't use. One whose matcher or dependency is
+    /// missing is left out.
+    fn offered_tasks(
+        &self,
+        root: &Path,
+        own: &[crate::tasks::Task],
+        named: &[(String, crate::tasks::Matcher)],
+    ) -> Vec<crate::tasks::Task> {
+        let mut out: Vec<crate::tasks::Task> = Vec::new();
+        for e in &self.extensions {
+            for offered in &e.tasks {
+                let key = format!("{}|{}", e.id, offered.line());
+                let here = offered.when.as_ref().is_none_or(|w| root.join(w).exists());
+                let mut task = offered.task.clone();
+                let known = |n: &String| own.iter().chain(&out).any(|t| &t.name == n);
+                if (e.builtin || self.allowed_programs.contains(&key))
+                    && here
+                    && !known(&task.name)
+                    && task.depends_on.iter().all(known)
+                    && crate::tasks::resolve(&mut task, named).is_ok()
+                {
+                    out.push(task);
+                }
+            }
+        }
+        out
     }
 
     /// Runs task `name` after its dependencies, each in its own terminal tab (M12).

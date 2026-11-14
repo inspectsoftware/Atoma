@@ -353,6 +353,9 @@ fn jump_to(editors: &Editors, loc: &Location) -> Option<IntelEvent> {
     Some(IntelEvent::Jump(path, line + 1, col + 1))
 }
 
+/// What marks a completion item as an extension's snippet (in its `data`).
+const OWN_SNIPPET: &str = "atomacode-extension-snippet";
+
 /// An open completion list.
 struct Completion {
     path: PathBuf,
@@ -415,6 +418,8 @@ struct HoverCard {
 #[derive(Default)]
 pub struct Intel {
     completion: Option<Completion>,
+    /// Extension snippets (ADR 0020 decision 9) as completion items, by file ending.
+    snippets: HashMap<String, Vec<CompletionItem>>,
     asked: Option<(ReqId, PathBuf, usize)>,
     sig: Option<Signature>,
     sig_asked: Option<ReqId>,
@@ -841,6 +846,56 @@ impl Intel {
         }
     }
 
+    /// The snippets of the installed extensions, by file ending (`ext::snippets`). They
+    /// join the language server's completions, and are the whole list for a file without one.
+    pub fn set_snippets(&mut self, by_ending: HashMap<String, Vec<crate::ext::Snippet>>) {
+        let item = |s: crate::ext::Snippet| CompletionItem {
+            // After the server's items of the same score.
+            sort_text: Some(format!("~{}", s.prefix)),
+            label: s.prefix,
+            kind: Some(CompletionItemKind::SNIPPET),
+            detail: Some(s.name),
+            documentation: Some(s.description)
+                .filter(|d| !d.is_empty())
+                .map(lsp_types::Documentation::String),
+            insert_text: Some(s.body),
+            insert_text_format: Some(InsertTextFormat::SNIPPET),
+            data: Some(json!(OWN_SNIPPET)),
+            ..Default::default()
+        };
+        self.snippets = by_ending
+            .into_iter()
+            .map(|(ending, list)| (ending, list.into_iter().map(item).collect()))
+            .collect();
+    }
+
+    fn snippets_for(&self, path: &Path) -> &[CompletionItem] {
+        let ending = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase());
+        ending
+            .and_then(|e| self.snippets.get(&e))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Opens the list with the extension snippets alone, for a file whose language has no
+    /// server (or one that doesn't complete). The word being completed starts at `start`.
+    fn open_snippets(&mut self, b: &Buffer, start: usize) {
+        let caret = b.text.selections().primary().head;
+        let typed = b.text.rope().slice(start.min(caret)..caret).to_string();
+        let mut c = Completion {
+            path: b.path.clone(),
+            start,
+            items: self.snippets_for(&b.path).to_vec(),
+            shown: Vec::new(),
+            selected: 0,
+            incomplete: false,
+            docs: None,
+        };
+        c.filter(&typed);
+        self.completion = (!c.shown.is_empty()).then_some(c);
+    }
+
     /// Ctrl+Space.
     pub fn complete(&mut self, lsp: &mut Lsp, editors: &Editors) {
         let Some(b) = Self::active(editors) else {
@@ -851,6 +906,8 @@ impl Intel {
             .and_then(|c| c.completion_provider.as_ref())
             .is_none()
         {
+            let caret = b.text.selections().primary().head;
+            self.open_snippets(b, word_start(&b.text, caret));
             return;
         }
         let caret = b.text.selections().primary().head;
@@ -1062,6 +1119,7 @@ impl Intel {
         }
         let doc = &mut b.text;
         let caret = doc.selections().primary().head;
+        let len_before = doc.rope().len_chars();
         let at = |p: lsp_types::Position| doc.char_at_utf16(p.line as usize, p.character as usize);
         // The main edit: the server's range, stretched over what was typed since it answered.
         let (start, end, new_text) = match &item.text_edit {
@@ -1084,7 +1142,21 @@ impl Intel {
             ),
         };
         let (text, caret_in) = if item.insert_text_format == Some(InsertTextFormat::SNIPPET) {
-            plain_snippet(&new_text)
+            // An extension's snippet is written from column 0: its later lines take the
+            // indentation of the line it lands on. A server's snippet is inserted as it is.
+            let own = item.data.as_ref().and_then(|d| d.as_str()) == Some(OWN_SNIPPET);
+            let line = doc
+                .rope()
+                .line(doc.rope().char_to_line(start.min(len_before)));
+            let indent: String = line
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .collect();
+            if own && !indent.is_empty() {
+                plain_snippet(&new_text.replace('\n', &format!("\n{indent}")))
+            } else {
+                plain_snippet(&new_text)
+            }
         } else {
             let n = new_text.chars().count();
             (new_text, n)
@@ -1332,6 +1404,8 @@ impl Intel {
             Refilter,
             AskAgain(usize),
             Open(usize, Option<char>),
+            /// The extension snippets alone: there is no server to ask.
+            OpenSnippets(usize),
             Nothing,
         }
         let next = match (&self.completion, last) {
@@ -1348,13 +1422,15 @@ impl Intel {
             (None, Some(ch)) if has_completion && is_trigger(ch, &triggers) && ch != '\n' => {
                 Next::Open(caret, Some(ch))
             }
-            (None, Some(ch)) if has_completion && is_word(ch) => {
+            (None, Some(ch))
+                if is_word(ch) && (has_completion || !self.snippets_for(&b.path).is_empty()) =>
+            {
                 let start = word_start(doc, caret);
                 // The first char of a word, not one after a digit run.
-                if caret - start == 1 && !ch.is_ascii_digit() {
-                    Next::Open(start, None)
-                } else {
-                    Next::Nothing
+                match (caret - start == 1 && !ch.is_ascii_digit(), has_completion) {
+                    (true, true) => Next::Open(start, None),
+                    (true, false) => Next::OpenSnippets(start),
+                    (false, _) => Next::Nothing,
                 }
             }
             _ => Next::Nothing,
@@ -1376,6 +1452,7 @@ impl Intel {
             }
             Next::AskAgain(start) => self.ask_completion(lsp, b, start, None),
             Next::Open(start, trigger) => self.ask_completion(lsp, b, start, trigger),
+            Next::OpenSnippets(start) => self.open_snippets(b, start),
             Next::Nothing => {}
         }
         // Signature help.
@@ -1399,11 +1476,12 @@ impl Intel {
                 .ok()
                 .and_then(|v| serde_json::from_value::<Option<CompletionResponse>>(v).ok())
                 .flatten();
-            let (items, incomplete) = match parsed {
+            let (mut items, incomplete) = match parsed {
                 Some(CompletionResponse::Array(a)) => (a, false),
                 Some(CompletionResponse::List(l)) => (l.items, l.is_incomplete),
                 None => (Vec::new(), false),
             };
+            items.extend(self.snippets_for(&path).iter().cloned());
             let b = Self::active(editors).filter(|b| b.path == path);
             if let Some(b) = b
                 && !items.is_empty()
@@ -2231,6 +2309,85 @@ mod tests {
         // One undo takes the whole insertion away, back to what was typed.
         let _ = e.bufs[0].text.undo();
         assert_eq!(e.bufs[0].text.text(), "local Util = {}\nUtil.ad");
+    }
+
+    /// Extension snippets (ADR 0020 decision 9): the whole list for a file with no server,
+    /// and joined to a server's answer.
+    #[test]
+    fn extension_snippets_complete_with_and_without_a_server() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-snippets");
+        let snippet = |prefix: &str, body: &str| crate::ext::Snippet {
+            prefix: prefix.into(),
+            name: "From an extension".into(),
+            body: body.into(),
+            description: "What it is for".into(),
+        };
+        let mut intel = Intel::default();
+        intel.set_snippets(HashMap::from([
+            (
+                "toy".to_owned(),
+                vec![snippet("each", "for ${1:x} in ${2:list} {\n\t$0\n}")],
+            ),
+            ("luau".to_owned(), vec![snippet("addall", "-- $0")]),
+        ]));
+        // The fake server serves `.luau` only: a `.toy` file has no server.
+        let (mut e, _) = open(&root, "a.toy", "fn main {\n    \n}\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(14)));
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        // A letter no snippet starts with opens nothing.
+        e.bufs[0].text.insert("z", 0.0);
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        assert!(intel.completion.is_none());
+        let _ = e.bufs[0].text.undo();
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        // The first letter of a word opens the list; more letters filter it.
+        e.bufs[0].text.insert("e", 1.0);
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        let c = intel.completion.as_ref().expect("the snippet list");
+        assert_eq!(c.items[c.shown[0]].label, "each");
+        e.bufs[0].text.insert("a", 2.0);
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        intel.accept(&mut e, &mut lsp);
+        // Its placeholders become their text, its later lines take the line's indentation,
+        // and the caret is at `$0`.
+        assert_eq!(
+            e.bufs[0].text.text(),
+            "fn main {\n    for x in list {\n    \t\n    }\n}\n"
+        );
+        assert_eq!(e.bufs[0].text.selections().primary().head, 35);
+
+        // A Luau file: the server's two items and the snippet, in one list.
+        let luau = root.join("M.luau");
+        std::fs::write(&luau, "local Util = {}\n").unwrap();
+        e.open(&luau).unwrap();
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            !seen.lock().unwrap().texts.is_empty()
+        });
+        let i = e.active.unwrap();
+        let end = e.bufs[i].text.rope().len_chars();
+        e.bufs[i]
+            .text
+            .set_selections(Selections::single(Selection::caret(end)));
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        e.bufs[i].text.insert("Util", 3.0);
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        e.bufs[i].text.insert(".", 4.0);
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            intel
+                .completion
+                .as_ref()
+                .is_some_and(|c| c.items.len() == 3)
+        });
+        let c = intel.completion.as_ref().unwrap();
+        let labels: Vec<&str> = c.shown.iter().map(|&i| c.items[i].label.as_str()).collect();
+        assert_eq!(labels.len(), 3);
+        assert_eq!(labels[2], "addall", "after the server's items: {labels:?}");
     }
 
     #[test]

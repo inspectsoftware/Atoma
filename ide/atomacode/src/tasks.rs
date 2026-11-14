@@ -66,13 +66,48 @@ pub enum Matcher {
         column: Option<usize>,
         severity: Option<usize>,
         message: usize,
+        /// A group that holds the place as `line` or `line,column`, as VS Code's patterns
+        /// give it (ADR 0020 decision 10). It is read in place of `line` and `column`.
+        #[serde(default)]
+        location: Option<usize>,
     },
 }
 
+/// Checks a task's problem matcher, and puts an extension's matcher (ADR 0020 decision 10)
+/// in place of its `$name`. `named` are the matchers the installed extensions give.
+pub fn resolve(t: &mut Task, named: &[(String, Matcher)]) -> Result<(), String> {
+    match &t.problem_matcher {
+        Some(Matcher::Builtin(b)) if b.starts_with('$') => {
+            let found = named.iter().find(|(n, _)| *n == b[1..]).ok_or_else(|| {
+                format!(
+                    "Task {}: no installed extension gives the problem matcher {b}",
+                    t.name
+                )
+            })?;
+            t.problem_matcher = Some(found.1.clone());
+        }
+        Some(Matcher::Builtin(b)) if !["luau", "selene", "generic"].contains(&b.as_str()) => {
+            return Err(format!(
+                "Task {}: no problem matcher {b} (luau, selene or generic)",
+                t.name
+            ));
+        }
+        Some(Matcher::Custom { regex, .. }) => {
+            Regex::new(regex).map_err(|e| format!("Task {}: {e}", t.name))?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Parses and checks a tasks file: unique names, one of `command` and `program`, known
-/// dependencies, no cycles, known matchers and valid regexes.
-pub fn parse(text: &str) -> Result<Vec<Task>, String> {
-    let file: File = toml::from_str(text).map_err(|e| e.message().trim().to_owned())?;
+/// dependencies, no cycles, known matchers and valid regexes. `named` are the matchers the
+/// installed extensions give, for `problem_matcher = "$name"`.
+pub fn parse(text: &str, named: &[(String, Matcher)]) -> Result<Vec<Task>, String> {
+    let mut file: File = toml::from_str(text).map_err(|e| e.message().trim().to_owned())?;
+    for t in &mut file.tasks {
+        resolve(t, named)?;
+    }
     let mut seen = HashMap::new();
     for t in &file.tasks {
         if seen.insert(t.name.as_str(), ()).is_some() {
@@ -83,18 +118,6 @@ pub fn parse(text: &str) -> Result<Vec<Task>, String> {
                 "Task {} needs exactly one of command and program",
                 t.name
             ));
-        }
-        match &t.problem_matcher {
-            Some(Matcher::Builtin(b)) if !["luau", "selene", "generic"].contains(&b.as_str()) => {
-                return Err(format!(
-                    "Task {}: no problem matcher {b} (luau, selene or generic)",
-                    t.name
-                ));
-            }
-            Some(Matcher::Custom { regex, .. }) => {
-                Regex::new(regex).map_err(|e| format!("Task {}: {e}", t.name))?;
-            }
-            _ => {}
         }
     }
     for t in &file.tasks {
@@ -277,6 +300,7 @@ pub fn problems(
             column,
             severity: sev,
             message,
+            location,
         } => {
             let Ok(re) = Regex::new(regex) else {
                 return out;
@@ -289,11 +313,18 @@ pub fn problems(
                 let s = sev
                     .and_then(|i| c.get(i))
                     .map_or(DiagnosticSeverity::ERROR, |m| severity(m.as_str()));
+                let (at_line, at_col) = match location.and_then(|i| c.get(i)) {
+                    Some(place) => {
+                        let mut parts = place.as_str().split(',').map(|p| p.trim().parse().ok());
+                        (parts.next().flatten(), parts.next().flatten())
+                    }
+                    None => (n(c.get(*line)), column.and_then(|i| n(c.get(i)))),
+                };
                 add(
                     f.as_str(),
                     diag(
-                        n(c.get(*line)).unwrap_or(1),
-                        column.and_then(|i| n(c.get(i))).unwrap_or(1),
+                        at_line.unwrap_or(1),
+                        at_col.unwrap_or(1),
                         s,
                         m.as_str(),
                         task,
@@ -308,6 +339,41 @@ pub fn problems(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A task names an extension's problem matcher as `$name` (ADR 0020 decision 10).
+    #[test]
+    fn a_task_takes_an_extensions_matcher_by_name() {
+        let named = vec![(
+            "tsc".to_owned(),
+            Matcher::Custom {
+                regex: r"^(.+)\((\d+),(\d+)\): (error|warning) (.*)$".into(),
+                file: 1,
+                line: 2,
+                column: Some(3),
+                severity: Some(4),
+                message: 5,
+                location: None,
+            },
+        )];
+        let text = "[[task]]\nname = 'check'\ncommand = 'tsc'\nproblem_matcher = '$tsc'\n";
+        let tasks = parse(text, &named).unwrap();
+        assert_eq!(tasks[0].problem_matcher.as_ref(), Some(&named[0].1));
+        let found = problems(
+            tasks[0].problem_matcher.as_ref().unwrap(),
+            "src/a.ts(3,7): error TS2304: Cannot find name 'x'.\n",
+            Path::new("/p"),
+            "check",
+        );
+        let d = &found[&Path::new("/p").join("src/a.ts")][0];
+        assert_eq!((d.range.start.line, d.range.start.character), (2, 6));
+        assert_eq!(d.message, "TS2304: Cannot find name 'x'.");
+        // Without that extension the task says which matcher is missing.
+        let e = parse(text, &[]).unwrap_err();
+        assert_eq!(
+            e,
+            "Task check: no installed extension gives the problem matcher $tsc"
+        );
+    }
 
     const FILE: &str = r#"
 [[task]]
@@ -331,7 +397,7 @@ depends_on = ["build"]
 
     #[test]
     fn parses_orders_and_checks() {
-        let tasks = parse(FILE).unwrap();
+        let tasks = parse(FILE, &[]).unwrap();
         assert_eq!(tasks.len(), 3);
         let names: Vec<String> = order(&tasks, "serve")
             .unwrap()
@@ -365,7 +431,7 @@ depends_on = ["build"]
             ("[[task]]\nname='a'\ncommand='x'\nnope=1\n", "unknown field"),
         ];
         for (text, want) in bad {
-            let e = parse(text).unwrap_err();
+            let e = parse(text, &[]).unwrap_err();
             assert!(e.contains(want), "{text}: {e}");
         }
     }
@@ -494,6 +560,7 @@ depends_on = ["build"]
             column: None,
             severity: None,
             message: 3,
+            location: None,
         };
         let p = problems(&custom, "ERR src/b.luau line 4: boom", root, "c");
         assert_eq!(p[&root.join("src/b.luau")][0].range.start.line, 3);

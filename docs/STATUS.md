@@ -588,6 +588,15 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M14d, snippets, problem matchers and tasks from extensions, 2026-11-14** (ADR 0020 decisions 9 and 10). **M14 is complete.**
+    - **Snippets:** `ext::snippets` reads each extension's snippet files (comments allowed; one or several prefixes; a body as text or lines) and maps them to file endings through the language they are for. Lua and Luau share theirs.
+      - `Intel::set_snippets` turns them into completion items. They join a language server's answer; in a file with no server they are the whole list, opened by the first letter of a word or by Ctrl+Space.
+      - An extension's snippet takes the indentation of the line it lands on. A server's snippet is inserted as before.
+    - **Problem matchers:** a task names an extension's matcher as `problem_matcher = "$name"`. `tasks::resolve` puts the matcher in its place. A matcher may give its pattern by name (`problemPatterns`) and its place as one `location` group; `tasks.toml`'s own matcher table gained the optional `location` key.
+    - **Tasks:** an extension's `atomacode.tasks` follow the folder's own in **Run task**, when their `when` file is in the folder. They run only once allowed in the Extensions view, in a trusted folder.
+    - **Tests:** 268 pass (3 new), 21 ignored, plus 2 integration tests. Clippy and fmt are clean. They cover snippet files, matchers and tasks with seven shapes that are refused, a task taking `$tsc`, and the completion list with and without a server.
+    - **Checked against real extensions** (the ignored `installs_real_vsix_files`, 15 VS Code archives): their snippet files give 33 snippets for TypeScript, 28 for JavaScript, 19 for Markdown and 2 each for the C family, C# and Java; the C++ extension's `nvcc` matcher loads. The first run refused that matcher: it names its pattern and uses `location`. Both were added.
+    - **Not checked in the running app:** the snippet list on screen, and running an extension's task.
   - **M14e, colour themes from extensions, 2026-11-14** (ADR 0020 decision 8):
     - **`theme::Code`:** thirteen code-view colours (the sheet's background, foreground, current line, selection and line numbers, and the eight syntax classes) are read through `theme::code`. A colour theme replaces any of them with `theme::set_code_colours`; every other surface keeps its own tokens.
       - The code view now paints its own sheet. Luau's colours and the language server's semantic colours go through the same hook, so a theme recolours them too.

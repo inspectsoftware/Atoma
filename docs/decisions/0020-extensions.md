@@ -63,7 +63,7 @@
      - After an install the status bar says: `It names programs to start: allow them in the Extensions view.`
      - The choice is kept in `extension-programs.toml` in the config folder, by extension id and command line. An update that changes a command line asks again.
    - **Settings win.** A server from `[lsp.<name>]` keeps its name and every file type it serves. `[lsp.<name>] enabled = false` turns off an extension's server of that name; it needs no other key.
-   - **Tasks** are M14d.
+   - **Tasks** an extension offers are in decision 10.
 
 4. **A built-in extension lists well-known language servers.**
    - It is one manifest compiled into AtomaCode, in the same format (`builtin/servers/package.json`): 13 servers. Each command line was checked against Helix's `languages.toml` [V, 2026-11-14]:
@@ -136,9 +136,19 @@
    - **It applies at once to the code.** AtomaCode's own light or dark look is chosen at start (ADR 0015), so with a theme of the other kind the rest of the window follows at the next start, and the status bar says so. At start, a theme in use decides that look, before the `theme` setting.
    - **Not supported:** colours in a `.tmTheme` file; bold and underline; `semanticTokenColors`; every other UI colour of a theme.
 
-9. **Snippets** from extensions appear in the completion popup for their language. They insert as LSP snippets do (ADR 0012 decision 7): the first placeholder's text, with the caret at `$0`.
+9. **Snippets** from extensions (`contributes.snippets`) appear in the completion list for their language.
+   - A snippet file is for a language id. Its snippets reach the simple file endings that the installed extensions give that language. `lua` and `luau` share theirs.
+   - With a language server they join its answer, after its items of the same score. Without one they are the whole list: typing the first letter of a word, or Ctrl+Space, opens it.
+   - They insert as LSP snippets do (ADR 0012 decision 7): each placeholder becomes its text, and the caret goes to `$0`. The lines after the first take the indentation of the line the snippet lands on.
 
-10. **Problem matchers** from extensions can be named in `tasks.toml` (`matcher = "$name"`). Their patterns are JavaScript regular expressions; one that the `regex` crate can't compile is reported and skipped.
+10. **Problem matchers and tasks.**
+    - **Matchers** (`contributes.problemMatchers`): a task names one as `problem_matcher = "$name"` in `tasks.toml`.
+      - Supported: one pattern, given in place or by the name of one of the extension's `problemPatterns`, with `file`, `message` and either `line` (and `column`) or one `location` group holding `line` or `line,column`.
+      - Its regular expression is JavaScript's and must also be one the `regex` crate takes. A matcher that can't be used is reported and left out.
+      - `tasks.toml`'s own matcher table gained the optional `location` key for this.
+    - **Tasks** (`atomacode.tasks`): an entry is a task as in `tasks.toml` (ADR 0018), with an optional `when`: a file or folder that must be in the open folder's root, such as `Cargo.toml`.
+      - They follow the folder's own tasks in **Run task**. A task whose name the folder already uses is left out.
+      - A task runs a command, so it counts as a program (decision 3): it is listed in the Extensions view and runs only once allowed. The folder must also be trusted, as for its own tasks (ADR 0007).
 
 11. **Four extensions are built in: JSON, Markdown, YAML and TOML** (owner, 2026-11-14).
     - Every project has these files, and AtomaCode's own settings are TOML. Since decision 6 they would be plain without an install.

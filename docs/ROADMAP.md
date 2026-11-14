@@ -297,8 +297,9 @@ Sizes are estimates: S is small, M medium, L large.
 - **M14b, install and manage:** the zip reader, `Install from VSIX…`, the Extensions view, Open VSX search and install, uninstall.
 - **Built-in grammars** for JSON, Markdown, YAML and TOML, compiled in after a licence check (owner, 2026-11-14; ADR 0020 decision 11).
 - **M14c, language servers and formatters:** the `atomacode` manifest entries, the built-in server list, the confirmation before a program's first run. The owner confirmed the format on 2026-11-14: programs on `PATH` only, and known servers start when found (ADR 0020 decisions 3 and 4).
-- **M14d, snippets and problem matchers.**
+- **M14d, snippets, problem matchers and tasks.**
 - **M14e, colour themes.**
+- **Status:** all built on 2026-11-14 (STATUS). The checks that need a person are in `docs/RELEASE_CHECKLIST.md`.
 - **Verified by:** a test grammar (multi-line rules, state caching, edits); zip tests for every rejected shape; recorded Open VSX answers; the 100k-line keystroke benchmark with a real grammar under the 8 ms gate; the Luau tests and benchmarks unchanged.
 - **Spike S4, the TextMate engine:** done (research 0010 §8).
 

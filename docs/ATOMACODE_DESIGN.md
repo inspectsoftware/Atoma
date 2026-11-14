@@ -1463,7 +1463,7 @@ While a theme is in use, the header has, 8px under the install pill: `Colour the
 
 **Status messages:** `Using {label}.`; `Using {label}. The rest of AtomaCode turns {dark|light} when it next starts.`; `Using AtomaCode's own colours.`; `{label} couldn't be loaded. See Output › AtomaCode.`
 
-**Programs (ADR 0020 decision 3).** An installed extension that names language servers or formatters has, above its `UNINSTALL` pill, one small line for each program with its whole command line, and one pill for all of them:
+**Programs (ADR 0020 decision 3).** An installed extension that names language servers, formatters or tasks has, above its `UNINSTALL` pill, one small line for each with its whole command line (a task as `task {name}: {command}`), and one pill for all of them:
 
 | State | Lines | Pill |
 |---|---|---|

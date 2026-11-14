@@ -343,18 +343,17 @@ impl View {
                         }
                         // The programs it names run only once the user allows them (ADR
                         // 0020 decision 3): the whole command line is shown first.
-                        if !e.programs.is_empty() {
-                            let may = e
-                                .programs
-                                .iter()
-                                .all(|p| allowed.contains(&crate::ext::allow_key(e, p)));
+                        let keys = crate::ext::allow_keys(e);
+                        if !keys.is_empty() {
+                            let may = keys.iter().all(|k| allowed.contains(k));
                             let (lead, colour, pill) = if may {
                                 ("May start", theme::TEXT_SECONDARY(), "Stop allowing")
                             } else {
                                 ("Wants to start", theme::WARN(), "Allow")
                             };
-                            for p in &e.programs {
-                                ui.label(small(format!("{lead}: {}", p.line()), colour));
+                            let lines = e.programs.iter().map(|p| p.line());
+                            for line in lines.chain(e.tasks.iter().map(|t| t.line())) {
+                                ui.label(small(format!("{lead}: {line}"), colour));
                             }
                             ui.add_space(4.0);
                             if paint::pill(ui, pill, PillKind::Outlined, PillSize::Inline).clicked()

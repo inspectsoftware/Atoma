@@ -55,6 +55,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - install an extension that has code (for example a language-server extension): the view says its code doesn't run;
   - choose a file that is not a `.vsix`: the status bar says why, and nothing is installed;
   - **Uninstall** removes it, and the `.rs` file loses its Rust colours.
+- [ ] Snippets (ADR 0020 decision 9): with `vscode.markdown` installed, type `link` in a `.md` file and accept the snippet; in a `.ts` file with `vscode.typescript` installed, type `for` inside an indented block: the snippet's lines follow the indentation.
 - [ ] Colour themes (ADR 0020 decision 8):
   - install `vscode.theme-monokai` and choose **Use**: the open code takes Monokai's colours at once, and the status bar says what follows at the next start;
   - restart: the whole window is dark;

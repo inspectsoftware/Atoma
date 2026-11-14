@@ -30,6 +30,49 @@ pub struct Extension {
     pub programs: Vec<Program>,
     /// Its colour themes (`contributes.themes`).
     pub themes: Vec<ThemeRef>,
+    /// Its problem matchers (`contributes.problemMatchers`), by name: a task names one as
+    /// `problem_matcher = "$name"`.
+    pub matchers: Vec<(String, crate::tasks::Matcher)>,
+    /// The tasks it offers (`atomacode.tasks`).
+    pub tasks: Vec<OfferedTask>,
+    /// Its snippet files (`contributes.snippets`): the language id and the file.
+    pub snippets: Vec<(String, PathBuf)>,
+}
+
+/// One snippet from an extension's snippet file (ADR 0020 decision 9).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snippet {
+    /// What is typed to find it.
+    pub prefix: String,
+    pub name: String,
+    /// Its text, in the snippet syntax: `$1`, `${1:placeholder}`, `$0`.
+    pub body: String,
+    pub description: String,
+}
+
+/// A task an extension offers for folders that hold a certain file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OfferedTask {
+    /// A file or folder that must be in the open folder's root, such as `Cargo.toml`;
+    /// `None` offers the task everywhere.
+    pub when: Option<String>,
+    pub task: crate::tasks::Task,
+}
+
+impl OfferedTask {
+    /// What it runs, as a person reads it and as the allow list keeps it.
+    pub fn line(&self) -> String {
+        let t = &self.task;
+        let run = match (&t.command, &t.program) {
+            (Some(c), _) => c.clone(),
+            (None, Some(p)) => std::iter::once(p.as_str())
+                .chain(t.args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" "),
+            (None, None) => String::new(),
+        };
+        format!("task {}: {run}", t.name)
+    }
 }
 
 /// A colour theme an extension offers (ADR 0020 decision 8).
@@ -228,6 +271,7 @@ struct Manifest {
 struct RawAtoma {
     language_servers: Vec<RawProgram>,
     formatters: Vec<RawProgram>,
+    tasks: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -250,6 +294,19 @@ struct Contributes {
     languages: Vec<RawLanguage>,
     grammars: Vec<RawGrammar>,
     themes: Vec<RawTheme>,
+    #[serde(rename = "problemMatchers")]
+    problem_matchers: Vec<serde_json::Value>,
+    /// Patterns a matcher names as `$name`.
+    #[serde(rename = "problemPatterns")]
+    problem_patterns: Vec<serde_json::Value>,
+    snippets: Vec<RawSnippets>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSnippets {
+    language: String,
+    path: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -444,6 +501,27 @@ fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<
             }
         }
     }
+    let snippets = m
+        .contributes
+        .snippets
+        .iter()
+        .filter(|s| !s.language.is_empty())
+        .filter_map(|s| Some((s.language.clone(), inside(dir, &s.path)?)))
+        .collect();
+    let mut matchers = Vec::new();
+    for v in &m.contributes.problem_matchers {
+        match matcher(v, &m.contributes.problem_patterns) {
+            Ok(found) => matchers.push(found),
+            Err(e) => problems.push(format!("Extension {id}: {e}")),
+        }
+    }
+    let mut tasks = Vec::new();
+    for v in m.atomacode.tasks {
+        match offered_task(v) {
+            Ok(t) => tasks.push(t),
+            Err(e) => problems.push(format!("Extension {id}: {e}")),
+        }
+    }
     Ok(Extension {
         id,
         title: if title.is_empty() { m.name } else { title },
@@ -456,7 +534,79 @@ fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<
         grammars,
         programs,
         themes,
+        matchers,
+        tasks,
+        snippets,
     })
+}
+
+/// One `contributes.problemMatchers` entry as a matcher AtomaCode can run: a single pattern
+/// that names its file, line and message groups. Its regular expression is JavaScript's, and
+/// must also be one the `regex` crate takes.
+fn matcher(
+    v: &serde_json::Value,
+    patterns: &[serde_json::Value],
+) -> Result<(String, crate::tasks::Matcher), String> {
+    let name = v["name"].as_str().filter(|n| !n.is_empty());
+    let name = name.ok_or("a problem matcher needs a name")?;
+    // The pattern itself, or the name of one of the extension's `problemPatterns`.
+    let p = match v["pattern"].as_str().map(|r| r.trim_start_matches('$')) {
+        Some(wanted) => patterns
+            .iter()
+            .find(|p| p["name"].as_str() == Some(wanted))
+            .ok_or_else(|| format!("problem matcher {name}: it has no pattern named {wanted}"))?,
+        None => &v["pattern"],
+    };
+    let regexp = p["regexp"].as_str().ok_or_else(|| {
+        format!("problem matcher {name}: only one pattern with a regexp is supported")
+    })?;
+    regex::Regex::new(regexp).map_err(|e| {
+        let why = e.to_string();
+        let why = why.lines().last().unwrap_or_default().trim();
+        format!("problem matcher {name}: its regexp can't be used ({why})")
+    })?;
+    let group = |key: &str| p[key].as_u64().map(|n| n as usize);
+    // The place is a `line` group, or one `location` group holding `line` or `line,column`.
+    let location = group("location");
+    let (Some(file), Some(line), Some(message)) =
+        (group("file"), group("line").or(location), group("message"))
+    else {
+        return Err(format!(
+            "problem matcher {name}: its pattern needs file, line and message"
+        ));
+    };
+    let found = crate::tasks::Matcher::Custom {
+        regex: regexp.to_owned(),
+        file,
+        line,
+        column: group("column"),
+        severity: group("severity"),
+        message,
+        location,
+    };
+    Ok((name.to_owned(), found))
+}
+
+/// One `atomacode.tasks` entry: a task as in `tasks.toml`, with an optional `when`.
+fn offered_task(mut v: serde_json::Value) -> Result<OfferedTask, String> {
+    let when = v.as_object_mut().and_then(|o| o.remove("when"));
+    let when = when.and_then(|w| w.as_str().map(str::to_owned));
+    // The folder's own file names only: a task is not offered by looking outside it.
+    if when
+        .as_deref()
+        .is_some_and(|w| inside(Path::new(""), w).is_none())
+    {
+        return Err("a task's when must be a path inside the folder".to_owned());
+    }
+    let task: crate::tasks::Task =
+        serde_json::from_value(v).map_err(|e| format!("a task can't be read: {e}"))?;
+    if task.command.is_some() == task.program.is_some() {
+        return Err(format!(
+            "task {} needs exactly one of command and program",
+            task.name
+        ));
+    }
+    Ok(OfferedTask { when, task })
 }
 
 /// One `atomacode.languageServers` or `atomacode.formatters` entry, checked.
@@ -521,10 +671,17 @@ pub fn allowed(config: &Path) -> Vec<String> {
         .allowed
 }
 
-/// Allows every program of `e`, or takes them all back.
+/// The allow-list key of every program and task of `e`.
+pub fn allow_keys(e: &Extension) -> Vec<String> {
+    let programs = e.programs.iter().map(|p| allow_key(e, p));
+    let tasks = e.tasks.iter().map(|t| format!("{}|{}", e.id, t.line()));
+    programs.chain(tasks).collect()
+}
+
+/// Allows every program and task of `e`, or takes them all back.
 pub fn set_allowed(config: &Path, e: &Extension, on: bool) -> std::io::Result<()> {
     let mut list = allowed(config);
-    let keys: Vec<String> = e.programs.iter().map(|p| allow_key(e, p)).collect();
+    let keys = allow_keys(e);
     list.retain(|k| !keys.contains(k));
     if on {
         list.extend(keys);
@@ -532,6 +689,99 @@ pub fn set_allowed(config: &Path, e: &Extension, on: bool) -> std::io::Result<()
     std::fs::create_dir_all(config)?;
     let text = toml::to_string(&AllowFile { allowed: list }).map_err(std::io::Error::other)?;
     crate::files::write_atomic(&config.join(ALLOW_FILE), text.as_bytes())
+}
+
+/// The most a snippet file may hold: a larger one is not read.
+const MAX_SNIPPETS: u64 = 2 << 20;
+
+/// Text that a snippet file gives as one string or as a list of lines.
+fn lines(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Array(a) => Some(
+            a.iter()
+                .filter_map(|l| l.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        _ => None,
+    }
+}
+
+/// The snippets in one snippet file: an object of named entries, each with a `prefix` (one
+/// or several), a `body` and maybe a `description`. The file may hold comments.
+fn read_snippets(path: &Path) -> Result<Vec<Snippet>, String> {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_SNIPPETS) {
+        return Err("it is too large".to_owned());
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("can't read it: {e}"))?;
+    let v: serde_json::Value =
+        serde_json::from_str(&strip_jsonc(&text)).map_err(|e| e.to_string())?;
+    let entries = v.as_object().ok_or("it isn't a list of snippets")?;
+    let mut out = Vec::new();
+    for (name, s) in entries {
+        let Some(body) = lines(&s["body"]) else {
+            continue;
+        };
+        let prefixes: Vec<&str> = match &s["prefix"] {
+            serde_json::Value::String(p) => vec![p.as_str()],
+            serde_json::Value::Array(a) => a.iter().filter_map(|p| p.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        for prefix in prefixes.into_iter().filter(|p| !p.is_empty()) {
+            out.push(Snippet {
+                prefix: prefix.to_owned(),
+                name: name.clone(),
+                body: body.clone(),
+                description: lines(&s["description"]).unwrap_or_default(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Every extension's snippets by simple file ending (`rs`, not `d.ts`): a snippet file is
+/// for a language, and the language's endings come from all the extensions. Lua and Luau
+/// share theirs, as AtomaCode's own lexer treats both. A broken file is skipped and reported.
+pub fn snippets(
+    extensions: &[Extension],
+) -> (std::collections::HashMap<String, Vec<Snippet>>, Vec<String>) {
+    let mut by_ending: std::collections::HashMap<String, Vec<Snippet>> = Default::default();
+    let mut problems = Vec::new();
+    for e in extensions {
+        for (language, path) in &e.snippets {
+            let found = match read_snippets(path) {
+                // A file with nothing usable gives its file types no empty list.
+                Ok(found) if found.is_empty() => continue,
+                Ok(found) => found,
+                Err(err) => {
+                    problems.push(format!("Extension {}: {}: {err}", e.id, name_of(path)));
+                    continue;
+                }
+            };
+            let mut endings: Vec<String> = extensions
+                .iter()
+                .flat_map(|x| &x.languages)
+                .filter(|l| &l.id == language)
+                .flat_map(|l| &l.extensions)
+                .filter_map(|x| x.strip_prefix('.'))
+                .filter(|x| !x.is_empty() && !x.contains('.'))
+                .map(str::to_owned)
+                .collect();
+            if matches!(language.as_str(), "lua" | "luau") {
+                endings.extend(["lua".to_owned(), "luau".to_owned()]);
+            }
+            endings.sort();
+            endings.dedup();
+            for ending in endings {
+                by_ending
+                    .entry(ending)
+                    .or_default()
+                    .extend(found.iter().cloned());
+            }
+        }
+    }
+    (by_ending, problems)
 }
 
 /// The file in the config folder that names the colour theme in use.
@@ -954,6 +1204,117 @@ pub mod tests {
         set_chosen_theme(&config, None).unwrap();
         assert_eq!(chosen_theme(&config), None);
         assert_eq!(chosen_theme_is_dark(Some(&config), Some(&t.0)), None);
+    }
+
+    #[test]
+    fn snippets_matchers_and_tasks_are_read_and_bad_ones_reported() {
+        let t = Temp::new("more");
+        write_toy(&t.0);
+        let dir = t.0.join("acme.more-1.0.0");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            r#"{ "name": "more", "publisher": "acme", "contributes": {
+                "snippets": [ { "language": "toy", "path": "./toy.json" },
+                              { "language": "luau", "path": "./luau.code-snippets" },
+                              { "language": "toy", "path": "./broken.json" },
+                              { "language": "toy", "path": "../outside.json" } ],
+                "problemMatchers": [
+                    { "name": "toyc", "pattern": { "regexp": "^(.+):(\\d+): (.*)$", "file": 1, "line": 2, "message": 3 } },
+                    { "name": "multi", "pattern": [ { "regexp": "a" }, { "regexp": "b" } ] },
+                    { "name": "look", "pattern": { "regexp": "(?<=x)y", "file": 1, "line": 2, "message": 3 } },
+                    { "name": "bare", "pattern": { "regexp": "^(.+)$", "file": 1 } },
+                    { "pattern": { "regexp": "x", "file": 1, "line": 1, "message": 1 } },
+                    { "name": "byref", "pattern": "$place" },
+                    { "name": "lost", "pattern": "$nowhere" } ],
+                "problemPatterns": [
+                    { "name": "place", "regexp": "^(.*)\\((\\d+)\\): (.*)$", "file": 1, "location": 2, "message": 3 } ] },
+              "atomacode": { "tasks": [
+                    { "name": "toy build", "command": "toyc build", "when": "Toyfile", "problem_matcher": "$toyc" },
+                    { "name": "both", "command": "a", "program": "b" },
+                    { "name": "far", "command": "a", "when": "../Toyfile" } ] } }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("toy.json"),
+            r#"{
+                // A loop, found by either word.
+                "Loop": { "prefix": ["each", "loop"], "body": ["for ${1:x} in ${2:list} {", "\t$0", "}"],
+                          "description": "A loop over a list" },
+                "Plain": { "prefix": "fn", "body": "fn $1() {}" },
+                "No body": { "prefix": "x" },
+                "No prefix": { "body": "y" },
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("luau.code-snippets"),
+            r#"{ "Print": { "prefix": "pr", "body": "print($0)" } }"#,
+        )
+        .unwrap();
+        fs::write(dir.join("broken.json"), "[1, 2]").unwrap();
+        let (found, problems) = scan(&t.0);
+        let more = found.iter().find(|e| e.id == "acme.more").unwrap();
+        assert_eq!(problems.len(), 7, "{problems:#?}");
+        for part in [
+            "problem matcher multi: only one pattern with a regexp is supported",
+            "problem matcher look: its regexp can't be used",
+            "problem matcher bare: its pattern needs file, line and message",
+            "a problem matcher needs a name",
+            "problem matcher lost: it has no pattern named nowhere",
+            "task both needs exactly one of command and program",
+            "a task's when must be a path inside the folder",
+        ] {
+            assert!(
+                problems.iter().any(|p| p.contains(part)),
+                "{part}: {problems:#?}"
+            );
+        }
+        // One with its own pattern; one that names a pattern and gives the place as one group.
+        let names: Vec<&str> = more.matchers.iter().map(|m| m.0.as_str()).collect();
+        assert_eq!(names, ["toyc", "byref"]);
+        let hits = crate::tasks::problems(
+            &more.matchers[1].1,
+            "src/a.toy(12): no such word\n",
+            Path::new("/p"),
+            "t",
+        );
+        let d = &hits[&Path::new("/p").join("src/a.toy")][0];
+        assert_eq!(
+            (d.range.start.line, d.message.as_str()),
+            (11, "no such word")
+        );
+        assert_eq!(more.tasks.len(), 1);
+        assert_eq!(more.tasks[0].when.as_deref(), Some("Toyfile"));
+        assert_eq!(more.tasks[0].line(), "task toy build: toyc build");
+        // A task is something to allow, like a program.
+        assert_eq!(allow_keys(more), ["acme.more|task toy build: toyc build"]);
+
+        // The snippet files: three in the manifest stay (one path left the folder).
+        assert_eq!(more.snippets.len(), 3);
+        let (by_ending, problems) = snippets(&found);
+        assert_eq!(
+            problems,
+            ["Extension acme.more: broken.json: it isn't a list of snippets"]
+        );
+        // `toy` files, by acme.toy's language; Luau's snippets reach `.lua` too.
+        let mut endings: Vec<&str> = by_ending.keys().map(String::as_str).collect();
+        endings.sort();
+        assert_eq!(endings, ["lua", "luau", "toy"]);
+        let toy = &by_ending["toy"];
+        let prefixes: Vec<&str> = toy.iter().map(|s| s.prefix.as_str()).collect();
+        assert_eq!(
+            prefixes,
+            ["each", "loop", "fn"],
+            "two prefixes, and the entries that lack a part are left out"
+        );
+        assert_eq!(toy[0].body, "for ${1:x} in ${2:list} {\n\t$0\n}");
+        assert_eq!(
+            (toy[0].name.as_str(), toy[0].description.as_str()),
+            ("Loop", "A loop over a list")
+        );
+        assert_eq!(by_ending["lua"], by_ending["luau"]);
+        assert_eq!(by_ending["luau"][0].body, "print($0)");
     }
 
     #[test]
