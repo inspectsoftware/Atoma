@@ -128,7 +128,7 @@ Architecture: $arch
 Maintainer: inspectsoftware
 Installed-Size: $size
 Depends: libc6 (>= $glibc), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libegl1
-Recommends: libvulkan1, libgl1, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal
+Recommends: libvulkan1, libgl1, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal, git
 Description: AtomaCode, the Atoma IDE
  Edits the Luau files of a rustudio project and shows rustudio's Output live.
 EOF

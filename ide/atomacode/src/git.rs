@@ -155,8 +155,19 @@ fn parse_branch(head: &str, s: &mut Status) {
 
 /// Runs `git args` in `dir` with `stdin` given (ADR 0014 decision 2). The output, or the
 /// first lines git wrote to stderr.
+#[cfg(test)]
 pub fn run(dir: &Path, args: &[&str], stdin: Option<&str>) -> Result<Vec<u8>, String> {
-    let mut cmd = proc::command("git").map_err(|_| "git was not found on PATH".to_owned())?;
+    run_with("git", dir, args, stdin)
+}
+
+/// [`run`] with another program in git's place (tests: a git that isn't there).
+fn run_with(
+    program: &str,
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let mut cmd = proc::command(program).map_err(|_| format!("{program} was not found on PATH"))?;
     cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
         .args(args)
         .current_dir(dir)
@@ -218,6 +229,30 @@ enum Job {
     },
     /// The index's text of a path (`git show :path`).
     Show(String),
+    /// A patch for the index (`git apply --cached --unidiff-zero`), and what it does.
+    Apply(String, &'static str),
+    /// The local branches.
+    Branches,
+    Switch {
+        name: String,
+        create: bool,
+    },
+    Remote(Remote),
+    /// `blame --porcelain` of one 1-based line.
+    Blame {
+        path: String,
+        line: usize,
+    },
+    /// HEAD's text of a path, for `Diff against HEAD`.
+    Head(String),
+}
+
+/// A command that talks to a remote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remote {
+    Fetch,
+    Pull,
+    Push,
 }
 
 enum Done {
@@ -227,6 +262,12 @@ enum Done {
     /// An action's outcome: (what, result).
     Did(String, Result<String, String>),
     Index(String, Option<String>),
+    Branches(Vec<String>),
+    Blame(Result<String, String>),
+    Head(String, Option<String>),
+    /// A remote command failed for want of credentials: the command line to run in a
+    /// terminal instead.
+    Auth(String),
 }
 
 /// What a poll hands to the app.
@@ -235,6 +276,25 @@ pub enum GitEvent {
     Status(String, bool),
     /// Output for the `Git` channel (hooks, errors).
     Log(String),
+    /// `git ...` needs credentials: offer to run this command line in a terminal.
+    AuthFailed(String),
+    /// HEAD's text of a repository path (`None`: not in HEAD), for `Diff against HEAD`.
+    Head(String, Option<String>),
+}
+
+/// Whether git's error means it wanted credentials it couldn't prompt for.
+fn needs_auth(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "permission denied (publickey",
+        "host key verification failed",
+    ]
+    .iter()
+    .any(|s| e.contains(s))
 }
 
 /// One folder's git (ADR 0014).
@@ -259,11 +319,18 @@ pub struct Git {
     pub busy: usize,
     /// Counts status refreshes: the index (and so the gutter) may have changed with each.
     pub generation: u64,
+    /// The local branches, as last asked for.
+    pub branches: Vec<String>,
 }
 
 impl Git {
     /// Starts the folder's worker: it checks git's version and the repository first.
     pub fn open(folder: &Path, ctx: Option<egui::Context>) -> Git {
+        Git::open_with(folder, ctx, "git")
+    }
+
+    /// [`Git::open`] with another program in git's place (tests).
+    fn open_with(folder: &Path, ctx: Option<egui::Context>, program: &'static str) -> Git {
         let (tx, jobs) = channel::<Job>();
         let (done_tx, rx) = channel::<Done>();
         let folder_given = folder.to_path_buf();
@@ -274,6 +341,9 @@ impl Git {
                 if let Some(c) = &ctx {
                     c.request_repaint();
                 }
+            };
+            let run = |dir: &Path, args: &[&str], stdin: Option<&str>| {
+                run_with(program, dir, args, stdin)
             };
             let version = match run(&folder, &["--version"], None) {
                 Ok(v) => String::from_utf8_lossy(&v).into_owned(),
@@ -360,6 +430,77 @@ impl Git {
                         }
                         ("Committed", run(&root, &args, Some(&message)))
                     }
+                    Job::Apply(patch, what) => (
+                        what,
+                        run(
+                            &root,
+                            &["apply", "--cached", "--unidiff-zero", "-"],
+                            Some(&patch),
+                        ),
+                    ),
+                    Job::Branches => {
+                        let out = run(&root, &["branch", "--format=%(refname:short)"], None)
+                            .map(|o| String::from_utf8_lossy(&o).into_owned())
+                            .unwrap_or_default();
+                        send(Done::Branches(out.lines().map(str::to_owned).collect()));
+                        continue;
+                    }
+                    Job::Switch { name, create } => {
+                        let args: Vec<&str> = if create {
+                            vec!["switch", "-c", &name]
+                        } else {
+                            vec!["switch", &name]
+                        };
+                        ("Switched branch", run(&root, &args, None))
+                    }
+                    Job::Remote(kind) => {
+                        let args: Vec<String> = match kind {
+                            Remote::Fetch => vec!["fetch".into(), "--prune".into()],
+                            Remote::Pull => vec!["pull".into(), "--ff-only".into()],
+                            Remote::Push => {
+                                // A branch with no upstream gets one on its first push.
+                                let has_upstream =
+                                    run(&root, &["rev-parse", "--abbrev-ref", "@{upstream}"], None)
+                                        .is_ok();
+                                if has_upstream {
+                                    vec!["push".into()]
+                                } else {
+                                    vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()]
+                                }
+                            }
+                        };
+                        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                        let r = run(&root, &refs, None);
+                        if let Err(e) = &r
+                            && needs_auth(e)
+                        {
+                            send(Done::Auth(format!("git {}", args.join(" "))));
+                        }
+                        let what = match kind {
+                            Remote::Fetch => "Fetched",
+                            Remote::Pull => "Pulled",
+                            Remote::Push => "Pushed",
+                        };
+                        (what, r)
+                    }
+                    Job::Blame { path, line } => {
+                        let l = format!("{line},{line}");
+                        let r = run(
+                            &root,
+                            &["blame", "--porcelain", "-L", &l, "--", &path],
+                            None,
+                        )
+                        .map(|o| parse_blame(&String::from_utf8_lossy(&o)));
+                        send(Done::Blame(r));
+                        continue;
+                    }
+                    Job::Head(path) => {
+                        let text = run(&root, &["show", &format!("HEAD:{path}")], None)
+                            .ok()
+                            .map(|t| String::from_utf8_lossy(&t).into_owned());
+                        send(Done::Head(path, text));
+                        continue;
+                    }
                 };
                 let result = result.map(|o| String::from_utf8_lossy(&o).into_owned());
                 send(Done::Did(what.to_owned(), result));
@@ -380,6 +521,7 @@ impl Git {
             due: None,
             busy: 0,
             generation: 0,
+            branches: Vec::new(),
         }
     }
 
@@ -391,6 +533,42 @@ impl Git {
     pub fn touch(&mut self) {
         if self.ready() {
             self.due = Some(Instant::now() + SETTLE);
+        }
+    }
+
+    /// Applies a patch to the index (staging a hunk), as `what` (`Staged hunk`).
+    pub fn apply(&mut self, patch: String, what: &'static str) {
+        self.busy += 1;
+        let _ = self.tx.send(Job::Apply(patch, what));
+    }
+
+    /// Asks for the local branches again ([`Git::branches`]).
+    pub fn list_branches(&self) {
+        let _ = self.tx.send(Job::Branches);
+    }
+
+    pub fn switch(&mut self, name: String, create: bool) {
+        self.busy += 1;
+        let _ = self.tx.send(Job::Switch { name, create });
+    }
+
+    /// Fetch, pull or push, in the background with no prompt (ADR 0014 decision 8).
+    pub fn remote(&mut self, kind: Remote) {
+        self.busy += 1;
+        let _ = self.tx.send(Job::Remote(kind));
+    }
+
+    /// The commit that last changed 1-based line `line` of `abs` (shown in the status bar).
+    pub fn blame(&self, abs: &Path, line: usize) {
+        if let Some(path) = self.rel(abs) {
+            let _ = self.tx.send(Job::Blame { path, line });
+        }
+    }
+
+    /// HEAD's text of `abs`, for `Diff against HEAD` (comes back as [`GitEvent::Head`]).
+    pub fn head(&self, abs: &Path) {
+        if let Some(path) = self.rel(abs) {
+            let _ = self.tx.send(Job::Head(path));
         }
     }
 
@@ -477,6 +655,11 @@ impl Git {
                 Done::Index(path, text) => {
                     self.index.insert(path, text);
                 }
+                Done::Branches(b) => self.branches = b,
+                Done::Blame(Ok(line)) => out.push(GitEvent::Status(line, false)),
+                Done::Blame(Err(e)) => out.push(GitEvent::Status(format!("git blame: {e}"), true)),
+                Done::Head(path, text) => out.push(GitEvent::Head(path, text)),
+                Done::Auth(cmd) => out.push(GitEvent::AuthFailed(cmd)),
                 Done::Did(what, result) => {
                     self.busy = self.busy.saturating_sub(1);
                     match result {
@@ -533,6 +716,121 @@ pub fn letter_colour(letter: char) -> egui::Color32 {
         'D' | '!' => crate::theme::ERROR(),
         _ => crate::theme::LINK(),
     }
+}
+
+/// `blame --porcelain` of one line as `{hash} {author}, {date}: {summary}`; a line not
+/// committed yet as `Not committed yet`.
+pub fn parse_blame(out: &str) -> String {
+    let mut lines = out.lines();
+    let hash = lines
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .unwrap_or_default();
+    if hash.chars().all(|c| c == '0') {
+        return "Not committed yet".to_owned();
+    }
+    let (mut author, mut time, mut summary) = ("", 0i64, "");
+    for l in lines {
+        if let Some(a) = l.strip_prefix("author ") {
+            author = a;
+        } else if let Some(t) = l.strip_prefix("author-time ") {
+            time = t.trim().parse().unwrap_or(0);
+        } else if let Some(s) = l.strip_prefix("summary ") {
+            summary = s;
+        }
+    }
+    let (y, m, d) = ymd(time);
+    format!(
+        "{} {author}, {y:04}-{m:02}-{d:02}: {summary}",
+        &hash[..hash.len().min(8)]
+    )
+}
+
+/// A Unix time's UTC calendar date (Howard Hinnant's days-from-civil, inverted).
+fn ymd(secs: i64) -> (i64, u32, u32) {
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+/// The hunk of `text` against `index` that line `line` (0-based) is in, or sits just below
+/// (a deletion), line breaks compared as LF.
+pub fn hunk_at(index: &str, text: &str, line: usize) -> Option<crate::diff::Hunk> {
+    let lf = |s: &str| s.replace("\r\n", "\n");
+    crate::diff::hunks(&lf(index), &lf(text))
+        .into_iter()
+        .find(|h| h.after.contains(&line) || (h.after.is_empty() && h.after.start == line))
+}
+
+/// Lines split after each `\n`, kept.
+fn lines(s: &str) -> Vec<&str> {
+    s.split_inclusive('\n').collect()
+}
+
+/// A zero-context patch that turns hunk `h` of `index` into `text`'s lines, for
+/// `git apply --cached --unidiff-zero` (staging one hunk, ADR 0014 decision 5). New lines take
+/// the index's line endings (LF when it has no CR), as `git add` would store them.
+pub fn hunk_patch(path: &str, index: &str, text: &str, h: &crate::diff::Hunk) -> String {
+    let old = lines(index);
+    let new = lines(text);
+    let lf_index = !index.contains('\r');
+    let start = |r: &Range<usize>| if r.is_empty() { r.start } else { r.start + 1 };
+    let mut p = format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{},{} +{},{} @@\n",
+        start(&h.before),
+        h.before.len(),
+        start(&h.after),
+        h.after.len()
+    );
+    let mut push = |sign: char, l: &str| {
+        let l = if sign == '+' && lf_index {
+            l.strip_suffix("\r\n")
+                .map_or_else(|| l.to_owned(), |s| format!("{s}\n"))
+        } else {
+            l.to_owned()
+        };
+        p.push(sign);
+        p.push_str(&l);
+        if !l.ends_with('\n') {
+            p.push_str("\n\\ No newline at end of file\n");
+        }
+    };
+    for l in &old[h.before.clone()] {
+        push('-', l);
+    }
+    for l in &new[h.after.clone()] {
+        push('+', l);
+    }
+    p
+}
+
+/// Discarding hunk `h`: the char range of `text` to replace and the index's lines that go
+/// there, in `text`'s line endings (`newline`).
+pub fn discard(
+    index: &str,
+    text: &str,
+    h: &crate::diff::Hunk,
+    newline: &str,
+) -> (Range<usize>, String) {
+    let new = lines(text);
+    let chars = |ls: &[&str]| ls.iter().map(|l| l.chars().count()).sum::<usize>();
+    let start = chars(&new[..h.after.start]);
+    let end = start + chars(&new[h.after.clone()]);
+    let old: String = lines(index)[h.before.clone()].concat();
+    let old = old.replace("\r\n", "\n");
+    let old = if newline == "\r\n" {
+        old.replace('\n', "\r\n")
+    } else {
+        old
+    };
+    (start..end, old)
 }
 
 /// The gutter (ADR 0014 decision 4): `text`'s lines against the index's, line breaks
@@ -606,6 +904,140 @@ mod tests {
             vec![(1..2, Mark::Modified), (4..5, Mark::Added)]
         );
         assert_eq!(gutter(index, "a\nd\n"), vec![(1..2, Mark::Deleted)]);
+    }
+
+    #[test]
+    fn blame_dates_and_auth_errors() {
+        assert_eq!(ymd(0), (1970, 1, 1));
+        assert_eq!(ymd(1_700_000_000), (2023, 11, 14));
+        assert_eq!(ymd(951_782_400), (2000, 2, 29));
+        let out = "1234567890abcdef1234567890abcdef12345678 1 1 1\nauthor Ada\nauthor-time 1700000000\nsummary Fix the thing\n\tline\n";
+        assert_eq!(parse_blame(out), "12345678 Ada, 2023-11-14: Fix the thing");
+        assert_eq!(
+            parse_blame(
+                "0000000000000000000000000000000000000000 1 1 1\nauthor Not Committed Yet\n"
+            ),
+            "Not committed yet"
+        );
+        assert!(needs_auth(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        ));
+        assert!(needs_auth("git@github.com: Permission denied (publickey)."));
+        assert!(!needs_auth("fatal: not a git repository"));
+    }
+
+    /// Hunks, branches, blame and HEAD through the real git, and a git that isn't there.
+    #[test]
+    fn hunks_branches_blame_and_missing_git() {
+        let dir = std::env::temp_dir().join(format!("atomacode-git2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| run(&dir, args, None).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "AtomaCode Test"]);
+        g(&["config", "user.email", "test@example.invalid"]);
+        g(&["config", "core.autocrlf", "false"]);
+        let base = "a\nb\nc\nd\ne\nf\ng\n";
+        std::fs::write(dir.join("f.txt"), base).unwrap();
+        g(&["add", "f.txt"]);
+        g(&["commit", "-q", "-m", "base"]);
+        // Two separate hunks; stage only the first.
+        let text = "a\nB\nc\nd\ne\nF\ng\n";
+        std::fs::write(dir.join("f.txt"), text).unwrap();
+        let h = hunk_at(base, text, 1).unwrap();
+        let patch = hunk_patch("f.txt", base, text, &h);
+        run(
+            &dir,
+            &["apply", "--cached", "--unidiff-zero", "-"],
+            Some(&patch),
+        )
+        .unwrap();
+        let cached = String::from_utf8(g(&["diff", "--cached", "-U0"])).unwrap();
+        assert!(cached.contains("+B") && !cached.contains("+F"), "{cached}");
+        // Discarding the second gives back the index's line.
+        let h2 = hunk_at(base, text, 5).unwrap();
+        let (range, old) = discard(base, text, &h2, "\n");
+        let mut fixed: Vec<char> = text.chars().collect();
+        fixed.splice(range, old.chars());
+        assert_eq!(
+            fixed.into_iter().collect::<String>(),
+            "a\nB\nc\nd\ne\nf\ng\n"
+        );
+        // A pure insertion and a pure deletion as patches.
+        for after in ["a\nb\nNEW\nc\nd\ne\nf\ng\n", "a\nb\nc\ne\nf\ng\n"] {
+            g(&["reset", "-q"]);
+            let h = hunk_at(base, after, 2)
+                .or_else(|| hunk_at(base, after, 3))
+                .unwrap();
+            let patch = hunk_patch("f.txt", base, after, &h);
+            run(
+                &dir,
+                &["apply", "--cached", "--unidiff-zero", "-"],
+                Some(&patch),
+            )
+            .unwrap_or_else(|e| panic!("{e}\n{patch}"));
+            let staged = String::from_utf8(g(&["show", ":f.txt"])).unwrap();
+            assert_eq!(staged, after);
+        }
+        g(&["reset", "-q", "--hard"]);
+        // Branches, blame and HEAD through the worker.
+        let mut git = Git::open(&dir, None);
+        let until = Instant::now() + Duration::from_secs(30);
+        let pump = |git: &mut Git| {
+            let mut events = Vec::new();
+            for e in git.poll() {
+                if let GitEvent::Status(m, true) = &e {
+                    panic!("{m}");
+                }
+                events.push(e);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            events
+        };
+        while !(git.ready() && git.status.branch == "main") {
+            pump(&mut git);
+            assert!(Instant::now() < until);
+        }
+        git.switch("feature/x".into(), true);
+        while git.busy > 0 || git.status.branch != "feature/x" {
+            pump(&mut git);
+            assert!(Instant::now() < until, "{:?}", git.status);
+        }
+        git.list_branches();
+        while git.branches.len() < 2 {
+            pump(&mut git);
+            assert!(Instant::now() < until);
+        }
+        assert_eq!(git.branches, ["feature/x", "main"]);
+        let f = dir.join("f.txt");
+        git.blame(&f, 2);
+        git.head(&f);
+        let (mut blame, mut head) = (None, None);
+        while blame.is_none() || head.is_none() {
+            for e in pump(&mut git) {
+                match e {
+                    GitEvent::Status(s, false) => blame = Some(s),
+                    GitEvent::Head(p, t) => head = Some((p, t)),
+                    _ => {}
+                }
+            }
+            assert!(Instant::now() < until);
+        }
+        let blame = blame.unwrap();
+        assert!(
+            blame.contains("AtomaCode Test") && blame.ends_with(": base"),
+            "{blame}"
+        );
+        assert_eq!(head, Some(("f.txt".to_owned(), Some(base.to_owned()))));
+        drop(git);
+        // No git on PATH: the features stay off.
+        let mut none = Git::open_with(&dir, None, "atomacode-no-such-git");
+        while none.state == GitState::Checking {
+            pump(&mut none);
+            assert!(Instant::now() < until);
+        }
+        assert_eq!(none.state, GitState::Missing);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A temp repository through the real git (roadmap M9: temp-repo tests in CI on each

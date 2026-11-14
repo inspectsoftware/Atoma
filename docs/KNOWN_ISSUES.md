@@ -53,7 +53,9 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 ## AtomaCode git (ADR 0014)
 
-- **Not built yet (M9b):** staging hunks, discarding, branches, fetch/pull/push, blame, the diff against HEAD, the installers' git notice, and the 50,000-file benchmark.
+- **Hunks can be staged and discarded, but not unstaged.** Unstage the whole file from Source control instead.
+- **Blame reads the file as it is on disk,** so a line in an unsaved buffer can point at the wrong commit until you save.
+- **The Windows installer's git notice** only looks for `git.exe` on PATH; it doesn't check the version. AtomaCode checks for 2.25 when a folder opens.
 - **Folders in the Files tree aren't marked** when files under them changed. The tree also shows the `.git` folder.
 - **Every status refresh drops the index text cache,** so the active file's gutter asks git for it again (`git show :path`) after each change on disk.
 - **A folder inside a repository** shows the whole repository's changes in Source control, but marks in the tree only the files inside the folder.

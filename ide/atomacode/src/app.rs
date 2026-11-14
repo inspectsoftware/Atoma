@@ -125,6 +125,10 @@ pub struct App {
     terminals: crate::terminal::Terminals,
     /// Whether the window had focus last frame (git refreshes when it comes back).
     was_focused: bool,
+    /// A git remote command that wanted credentials: offered to run in a terminal.
+    git_auth: Option<String>,
+    /// `Diff against HEAD`: its title and unified rows (§4.31).
+    diff_view: Option<(String, Vec<(char, String)>)>,
     /// The gutter: what it was last computed for (path, revision, git generation), when
     /// that key was first seen, and a computation running.
     gutter_for: Option<(PathBuf, u64, u64)>,
@@ -212,6 +216,8 @@ impl App {
             confirm_edit: None,
             terminals: Default::default(),
             was_focused: true,
+            git_auth: None,
+            diff_view: None,
             gutter_for: None,
             gutter_seen: None,
             gutter_job: None,
@@ -541,6 +547,18 @@ impl App {
                         self.program_log("Git", Level::Info, line.to_owned());
                     }
                 }
+                crate::git::GitEvent::AuthFailed(cmd) => self.git_auth = Some(cmd),
+                crate::git::GitEvent::Head(path, text) => {
+                    let Some(b) = self.editors.active.and_then(|i| self.editors.bufs.get(i)) else {
+                        continue;
+                    };
+                    let rows = crate::diff::unified(
+                        &text.unwrap_or_default().replace("\r\n", "\n"),
+                        &b.text.text().replace("\r\n", "\n"),
+                        3,
+                    );
+                    self.diff_view = Some((format!("{path} against HEAD"), rows));
+                }
             }
         }
         // The gutter.
@@ -604,6 +622,106 @@ impl App {
                 self.gutter_for = Some(key);
             }
             None => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+        }
+    }
+
+    /// The hunk at the active buffer's caret against git's index: (repository path, index
+    /// text, buffer text, hunk). Errors are status messages.
+    fn hunk_at_caret(&mut self) -> Result<(String, String, String, crate::diff::Hunk), String> {
+        let f = self.folder.as_mut().ok_or("Open a folder first.")?;
+        let b = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get(i))
+            .ok_or("Open a file first.")?;
+        if !f.git.ready() {
+            return Err("Git isn't available for this folder.".into());
+        }
+        let rel = f
+            .git
+            .rel(&b.path)
+            .ok_or("This file is outside the folder.")?;
+        let index = match f.git.index_text(&b.path) {
+            Some(Some(t)) => t.to_owned(),
+            Some(None) => {
+                return Err("This file isn't in git's index yet: stage the whole file.".into());
+            }
+            None => return Err("Git is still reading this file; try again.".into()),
+        };
+        let text = b.text.text();
+        let line = b
+            .text
+            .rope()
+            .char_to_line(b.text.selections().primary().head);
+        let h = crate::git::hunk_at(&index, &text, line).ok_or("No change at the caret.")?;
+        Ok((rel, index, text, h))
+    }
+
+    /// A git remote command that wanted credentials (ADR 0014 decision 8): offer to run it
+    /// in a terminal, where it can ask.
+    fn git_auth_ui(&mut self, ctx: &egui::Context) {
+        let Some(cmd) = self.git_auth.clone() else {
+            return;
+        };
+        let title = format!("{cmd} needs your credentials");
+        let body = "AtomaCode runs git with no prompts. In a terminal, git can ask for them.";
+        if let Some(yes) = confirm_sheet(ctx, "git-auth", "Git", &title, body, "Run in terminal") {
+            self.git_auth = None;
+            if yes {
+                self.show_output = true;
+                self.tabs.selected = output::TAB_TERMINAL;
+                let cwd = self.folder.as_ref().map(|f| f.root.clone());
+                match self.terminals.run_line(cwd.as_deref(), &cmd) {
+                    Ok(()) => self.terminals.focus(),
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+        }
+    }
+
+    /// `Diff against HEAD` (§4.31): the active file's unified diff in a window.
+    fn diff_view_ui(&mut self, ctx: &egui::Context) {
+        let Some((title, rows)) = &self.diff_view else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new(title.as_str())
+            .id(Id::unique("diff-head"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([760.0, 480.0])
+            .show(ctx, |ui| {
+                if rows.is_empty() {
+                    ui.label(RichText::new("No changes against HEAD.").color(theme::TEXT_MUTED()));
+                    return;
+                }
+                egui::ScrollArea::both().auto_shrink([false; 2]).show_rows(
+                    ui,
+                    18.0,
+                    rows.len(),
+                    |ui, range| {
+                        for (kind, text) in &rows[range] {
+                            let colour = match kind {
+                                '+' => theme::ACCENT(),
+                                '-' => theme::ERROR(),
+                                '@' => theme::TEXT_MUTED(),
+                                _ => theme::TEXT_CODE(),
+                            };
+                            ui.label(
+                                RichText::new(format!(
+                                    "{kind}{}",
+                                    text.trim_end_matches(['\n', '\r'])
+                                ))
+                                .font(theme::mono(12.0))
+                                .color(colour),
+                            );
+                        }
+                    },
+                );
+            });
+        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.diff_view = None;
         }
     }
 
@@ -1271,6 +1389,71 @@ impl App {
                 self.show_side = true;
                 self.side_tab = SCM_VIEW;
             }
+            Command::StageHunk | Command::DiscardHunk => match self.hunk_at_caret() {
+                Ok((rel, index, text, h)) => {
+                    let Some(f) = self.folder.as_mut() else {
+                        return;
+                    };
+                    if command == Command::StageHunk {
+                        let patch = crate::git::hunk_patch(&rel, &index, &text, &h);
+                        f.git.apply(patch, "Staged hunk");
+                    } else if let Some(b) = self
+                        .editors
+                        .active
+                        .and_then(|i| self.editors.bufs.get_mut(i))
+                    {
+                        // One undo step in the buffer; saving puts it on disk.
+                        let (range, old) = crate::git::discard(&index, &text, &h, b.text.newline());
+                        let len = b.text.rope().len_chars();
+                        if let Some(cs) = crate::buffer::ChangeSet::replace(len, [(range, old)]) {
+                            b.text.edit(cs, crate::buffer::EditKind::Other, 0.0);
+                            b.dirty = true;
+                            self.set_status("Discarded hunk", false);
+                        }
+                    }
+                }
+                Err(e) => self.set_status(e, false),
+            },
+            Command::GitFetch | Command::GitPull | Command::GitPush => {
+                if let Some(f) = self.folder.as_mut()
+                    && f.git.ready()
+                {
+                    f.git.remote(match command {
+                        Command::GitFetch => crate::git::Remote::Fetch,
+                        Command::GitPull => crate::git::Remote::Pull,
+                        _ => crate::git::Remote::Push,
+                    });
+                    self.set_status("Talking to the remote…", false);
+                }
+            }
+            Command::SwitchBranch => {
+                if let Some(f) = self.folder.as_ref()
+                    && f.git.ready()
+                {
+                    f.git.list_branches();
+                    self.palette.show(Mode::Branches);
+                }
+            }
+            Command::BlameLine | Command::DiffHead => {
+                let (Some(f), Some(b)) = (
+                    self.folder.as_ref(),
+                    self.editors.active.and_then(|i| self.editors.bufs.get(i)),
+                ) else {
+                    return;
+                };
+                if !f.git.ready() {
+                    return;
+                }
+                if command == Command::BlameLine {
+                    let line = b
+                        .text
+                        .rope()
+                        .char_to_line(b.text.selections().primary().head);
+                    f.git.blame(&b.path, line + 1);
+                } else {
+                    f.git.head(&b.path);
+                }
+            }
             Command::RecentTab => self.editors.mru_switch(false),
             Command::RecentTabBack => self.editors.mru_switch(true),
             Command::Find => self.editors.open_find(false),
@@ -1559,21 +1742,17 @@ impl App {
                 };
                 let tip = match &s.upstream {
                     Some(u) => format!(
-                        "Branch {} · tracking {u}\nClick to show Source control.",
+                        "Branch {} · tracking {u}\nClick to switch branch.",
                         s.branch
                     ),
-                    None => format!(
-                        "Branch {} · no upstream\nClick to show Source control.",
-                        s.branch
-                    ),
+                    None => format!("Branch {} · no upstream\nClick to switch branch.", s.branch),
                 };
                 let glyph = ChipGlyph::Dot(theme::TEXT_GUTTER());
                 if paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
                     .on_hover_text(tip)
                     .clicked()
                 {
-                    self.show_side = true;
-                    self.side_tab = SCM_VIEW;
+                    self.run(Command::SwitchBranch, ctx);
                 }
             }
             // Language server chips (§4.28): a click shows the server's Output channel, or
@@ -2453,6 +2632,8 @@ impl eframe::App for App {
         self.confirm_replace_ui(&ctx);
         self.confirm_reject_ui(&ctx);
         self.confirm_edit_ui(&ctx);
+        self.git_auth_ui(&ctx);
+        self.diff_view_ui(&ctx);
         let folder_query = (self.palette.open && self.palette.mode() == Mode::WorkspaceSymbols)
             .then(|| self.palette.query().to_owned());
         self.intel
@@ -2466,6 +2647,14 @@ impl eframe::App for App {
             lines,
             symbols: &self.intel.symbols,
             symbols_gen: self.intel.symbols_gen,
+            branches: self
+                .folder
+                .as_ref()
+                .map_or(&[][..], |f| f.git.branches.as_slice()),
+            branch: self
+                .folder
+                .as_ref()
+                .map_or("", |f| f.git.status.branch.as_str()),
         };
         match self.palette.ui(&ctx, &src) {
             Some(Pick::Command(command)) => self.run(command, &ctx),
@@ -2483,6 +2672,11 @@ impl eframe::App for App {
             Some(Pick::Symbol(path, l, c)) => {
                 self.open_file(&path);
                 self.jump(&path, l, c);
+            }
+            Some(Pick::Branch(name, create)) => {
+                if let Some(f) = self.folder.as_mut() {
+                    f.git.switch(name, create);
+                }
             }
             None => {}
         }

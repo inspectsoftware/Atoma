@@ -524,7 +524,15 @@ Record each decision as an ADR in `docs/decisions/`.
       - the `main` chip;
       - the tree's amber `M`.
     - **Not checked yet:** committing by hand in the running app; macOS and Linux (CI runs the temp-repo test).
-  - **M9b is parked** on the local branch `wip/m9b` (hunks, branches, remotes, blame; unfinished), while the redesign goes first (owner, 2026-11-14).
+  - **M9b, 2026-11-14** (parked during the redesign, then finished on main):
+    - **Commands:** `Stage hunk` and `Discard hunk` at the caret (`git apply --cached --unidiff-zero` patches). `Switch branch`, with a picker of local branches that can also create one. `Git: Fetch`, `Git: Pull` and `Git: Push`, run in the background; an authentication failure offers to run the command in a terminal. `Blame line`, and `Diff against HEAD`.
+    - **The branch chip** opens the branch picker.
+    - **Source control's list** is one virtualised list (`ScrollArea::show_rows`); the "all" button copies its paths only when clicked.
+    - **Installers:** the Windows setup shows a notice after installing when no `git.exe` is on PATH. It doesn't block, and `/SUPPRESSMSGBOXES` skips it. The `.deb` adds `Recommends: git`.
+    - **Gate, measured** (`bench_git_status_50k`, release, this machine): a real repository with 50,000 untracked files, every frame while the status arrives on git's thread and the view scrolls. Before: median 94.67 ms, max 122.06 ms. After: median 0.78 ms, p95 0.93 ms, max 8.17 ms. The gate is under 16 ms: **met**.
+    - **Tests:** 202 pass, 16 ignored, including the blame and auth-error parsing and the hunk, branch and missing-git tests. Clippy and fmt are clean. The `.iss` compiles with its new `[Code]` section.
+    - **Not checked on screen:** the branch picker, the diff view, the auth prompt and the installer notice.
+  - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.
     - **Setting:** `[editor] theme = "system" | "light" | "dark"` (`settings.rs`). The print is chosen on the first frame, and the app is built on the second (`main.rs`, `Boot`).
@@ -539,7 +547,7 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Tabs and empty states:** square tabs that open into the code sheet; empty states with the mark, and no warm arcs (the arc painter is removed).
     - **Tests:** 200 pass (the button colour test now checks the new table); 16 ignored. Clippy and fmt are clean.
     - **Visual check:** `--screenshot` in both prints. It showed the header, the folder-open empty state and the square Output pieces.
-    - **Not checked:** the agent panel and the modal sheets on screen, and an open file's tab strip. The screenshot harness opens no file.
+    - **Not checked:** the modal sheets on screen.
 2. Owner decisions from research 0005, section 4: all settled.
    - egui 0.37: M2a.
    - The async runtime: ADR 0009, none in the UI process.

@@ -512,6 +512,83 @@ mod tests {
         assert!(idle, "an idle terminal asked for a repaint");
     }
 
+    /// Roadmap M9 gate: status on 50,000 files never blocks the UI. A real repository with
+    /// 50,000 untracked files; every frame while git's status arrives on its thread and the
+    /// Source control view shows it and scrolls through it. Max under 16 ms.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_git_status_50k() {
+        use crate::git::Git;
+        use crate::scm::ScmView;
+        use egui::{Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, pos2};
+        let dir = std::env::temp_dir().join(format!("atomacode-git50k-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git_ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(git_ok, "this benchmark needs git on PATH");
+        for d in 0..500 {
+            let sub = dir.join(format!("d{d:03}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for f in 0..100 {
+                std::fs::write(sub.join(format!("f{f:03}.luau")), "return 1\n").unwrap();
+            }
+        }
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let mut git = Git::open(&dir, Some(ctx.clone()));
+        let mut view = ScmView::default();
+        let mut time = 0.0;
+        let mut ms = Vec::new();
+        let start = Instant::now();
+        let wheel = || {
+            vec![
+                Event::PointerMoved(pos2(300.0, 400.0)),
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    delta: vec2(0.0, -900.0),
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                },
+            ]
+        };
+        let mut shown = 0;
+        while start.elapsed() < std::time::Duration::from_secs(120) {
+            let events = if git.status.changes.len() == 50_000 {
+                wheel()
+            } else {
+                vec![]
+            };
+            ms.push(frame(&ctx, &mut time, events, &mut |ui| {
+                git.poll();
+                let _ = view.ui(ui, &git, &dir);
+            }));
+            if git.status.changes.len() == 50_000 {
+                shown += 1;
+                if shown == 120 {
+                    break;
+                }
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(git.status.changes.len(), 50_000, "the status didn't arrive");
+        let s = Stats::of(ms.clone());
+        println!(
+            "\nGit status, 50,000 untracked files: arrived after {:.1} s; {} frames, CPU ms median {:.2} p95 {:.2} max {:.2}",
+            start.elapsed().as_secs_f64(),
+            ms.len(),
+            s.median,
+            s.p95,
+            s.max
+        );
+        assert!(s.max < 16.0, "{s}");
+    }
+
     /// Roadmap M7 gate: the first jump deep into a fresh 100k-line file, every frame until
     /// the viewport is lexed, max under 16 ms.
     #[test]

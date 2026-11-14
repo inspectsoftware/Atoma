@@ -59,3 +59,15 @@ Name: "{autodesktop}\AtomaCode"; Filename: "{app}\atomacode.exe"; IconFilename: 
 
 [Run]
 Filename: "{app}\atomacode.exe"; Description: "{cm:LaunchProgram,AtomaCode}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// ADR 0014: Source control uses the user's own git. Without it on PATH, say so once after
+// installing; never block (a silent install with /SUPPRESSMSGBOXES just continues).
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and (FileSearch('git.exe', GetEnv('PATH')) = '') then
+    SuppressibleMsgBox('AtomaCode is installed. Its Source control view needs Git 2.25 or later, ' +
+      'which wasn''t found on PATH. Everything else works without it.' + #13#10#13#10 +
+      'To use Source control, install Git from git-scm.com, then restart AtomaCode.',
+      mbInformation, MB_OK, IDOK);
+end;

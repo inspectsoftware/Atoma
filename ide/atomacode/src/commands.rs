@@ -65,6 +65,14 @@ pub enum Command {
     NewTerminal,
     KillTerminal,
     ShowSourceControl,
+    StageHunk,
+    DiscardHunk,
+    GitFetch,
+    GitPull,
+    GitPush,
+    SwitchBranch,
+    BlameLine,
+    DiffHead,
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -338,6 +346,54 @@ pub const COMMANDS: &[Entry] = &[
         id: "show_source_control",
         title: "Show source control",
         keys: &[key(CMD_SHIFT, Key::G)],
+    },
+    Entry {
+        command: Command::StageHunk,
+        id: "stage_hunk",
+        title: "Stage hunk",
+        keys: &[],
+    },
+    Entry {
+        command: Command::DiscardHunk,
+        id: "discard_hunk",
+        title: "Discard hunk",
+        keys: &[],
+    },
+    Entry {
+        command: Command::SwitchBranch,
+        id: "switch_branch",
+        title: "Switch branch",
+        keys: &[],
+    },
+    Entry {
+        command: Command::GitFetch,
+        id: "git_fetch",
+        title: "Git: Fetch",
+        keys: &[],
+    },
+    Entry {
+        command: Command::GitPull,
+        id: "git_pull",
+        title: "Git: Pull",
+        keys: &[],
+    },
+    Entry {
+        command: Command::GitPush,
+        id: "git_push",
+        title: "Git: Push",
+        keys: &[],
+    },
+    Entry {
+        command: Command::BlameLine,
+        id: "blame_line",
+        title: "Blame line",
+        keys: &[],
+    },
+    Entry {
+        command: Command::DiffHead,
+        id: "diff_head",
+        title: "Diff against HEAD",
+        keys: &[],
     },
     Entry {
         command: Command::ShowTerminal,
@@ -712,6 +768,8 @@ pub enum Mode {
     Line,
     Symbols,
     WorkspaceSymbols,
+    /// `Switch branch` (ADR 0014 decision 7).
+    Branches,
 }
 
 /// What the user picked.
@@ -724,6 +782,8 @@ pub enum Pick {
     Line(usize, usize),
     /// A symbol: its file and 1-based line and char column.
     Symbol(PathBuf, usize, usize),
+    /// A branch to switch to, and whether to create it.
+    Branch(String, bool),
 }
 
 /// A symbol from the language server, for the symbol modes.
@@ -752,6 +812,9 @@ pub struct Sources<'a> {
     /// The symbols for the symbol modes, and a number that changes when they do.
     pub symbols: &'a [Symbol],
     pub symbols_gen: u64,
+    /// The local branches and the current one, for `Switch branch`.
+    pub branches: &'a [String],
+    pub branch: &'a str,
 }
 
 /// One palette row. Rows without a pick are notes (`Indexing…`).
@@ -833,6 +896,7 @@ impl Palette {
     fn rows(&mut self, ctx: &egui::Context, src: &Sources<'_>) -> Vec<Row> {
         let generation = match self.mode {
             Mode::Symbols | Mode::WorkspaceSymbols => Some(src.symbols_gen),
+            Mode::Branches => Some(src.branches.len() as u64),
             _ => src.index.map(|i| i.generation),
         };
         let key = (self.mode, self.query.clone(), generation);
@@ -915,6 +979,45 @@ impl Palette {
                 }],
                 _ => Vec::new(),
             },
+            Mode::Branches => {
+                let q = self.query.trim();
+                let mut rows: Vec<Row> = Vec::new();
+                if !q.is_empty() && !src.branches.iter().any(|b| b == q) {
+                    rows.push(Row {
+                        glyph: None,
+                        mark: None,
+                        title: format!("Create branch {q}"),
+                        bold: Vec::new(),
+                        after: String::new(),
+                        right: String::new(),
+                        pick: Some(Pick::Branch(q.to_owned(), true)),
+                    });
+                }
+                let mut found: Vec<(i32, usize, Vec<usize>)> = src
+                    .branches
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| fuzzy(q, b).map(|(s, p)| (s, i, p)))
+                    .collect();
+                found.sort_by_key(|(s, i, _)| (std::cmp::Reverse(*s), *i));
+                rows.extend(found.into_iter().take(MAX_ROWS).map(|(_, i, bold)| {
+                    let b = &src.branches[i];
+                    Row {
+                        glyph: None,
+                        mark: None,
+                        title: b.clone(),
+                        bold,
+                        after: String::new(),
+                        right: if b == src.branch {
+                            "current".to_owned()
+                        } else {
+                            String::new()
+                        },
+                        pick: Some(Pick::Branch(b.clone(), false)),
+                    }
+                }));
+                rows
+            }
             Mode::Symbols | Mode::WorkspaceSymbols => {
                 let mut found: Vec<(i32, usize, Vec<usize>)> = src
                     .symbols
@@ -986,6 +1089,7 @@ impl Palette {
             (Mode::Line, None) => "Line number".to_owned(),
             (Mode::Symbols, _) => "Go to symbol in file".to_owned(),
             (Mode::WorkspaceSymbols, _) => "Go to symbol in folder".to_owned(),
+            (Mode::Branches, _) => "Switch to a branch, or type a new one".to_owned(),
         };
         let empty = match self.mode {
             Mode::Commands => "No matching commands",
@@ -1350,6 +1454,7 @@ when = \"editor\"
             col: 10,
         };
         let symbols = [sym("add", 2), sym("greeting", 5), sym("addAll", 9)];
+        let branches = ["main".to_owned(), "feature/x".to_owned()];
         let src = Sources {
             keymap: &keymap,
             index: None,
@@ -1358,6 +1463,8 @@ when = \"editor\"
             lines: Some(40),
             symbols: &symbols,
             symbols_gen: 1,
+            branches: &branches,
+            branch: "main",
         };
         let frame = |p: &mut Palette, events: Vec<egui::Event>| {
             let input = egui::RawInput {

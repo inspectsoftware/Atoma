@@ -150,71 +150,95 @@ impl ScmView {
             empty_state(ui, None, &["No changes."], None);
             return action;
         }
+        // One flat list of equal rows, so only the visible ones are laid out (50,000 changes
+        // stay under a frame, roadmap M9).
+        let sections = [
+            Section::new("Conflicts", conflicts, None, None),
+            Section::new("Staged", staged, Some('−'), Some(false)),
+            Section::new("Changes", unstaged, Some('+'), Some(true)),
+        ];
+        let rows: Vec<(usize, Option<usize>)> = sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.items.is_empty())
+            .flat_map(|(k, s)| {
+                std::iter::once((k, None)).chain((0..s.items.len()).map(move |i| (k, Some(i))))
+            })
+            .collect();
         egui::ScrollArea::vertical()
             .id_salt("scm-list")
             .auto_shrink([false; 2])
-            .show(ui, |ui| {
-                if !conflicts.is_empty() {
-                    section(ui, "Conflicts", &conflicts, None, root, &mut action, None);
-                }
-                if !staged.is_empty() {
-                    section(
-                        ui,
-                        "Staged",
-                        &staged,
-                        Some('−'),
-                        root,
-                        &mut action,
-                        Some(false),
-                    );
-                }
-                if !unstaged.is_empty() {
-                    section(
-                        ui,
-                        "Changes",
-                        &unstaged,
-                        Some('+'),
-                        root,
-                        &mut action,
-                        Some(true),
-                    );
+            .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for &(k, i) in &rows[range] {
+                    let s = &sections[k];
+                    match i {
+                        None => s.head(ui, &mut action),
+                        Some(i) => s.row(ui, i, root, &mut action),
+                    }
                 }
             });
         action
     }
 }
 
-/// A section: its micro label and count, an all-at-once button, then a row per change.
-/// `stage`: `Some(true)` rows stage, `Some(false)` unstage, `None` (conflicts) neither.
-fn section(
-    ui: &mut Ui,
-    title: &str,
-    items: &[&Change],
+/// A section of the list. `stage`: `Some(true)` rows stage, `Some(false)` unstage, `None`
+/// (conflicts) neither.
+struct Section<'a> {
+    title: &'static str,
+    items: Vec<&'a Change>,
     button: Option<char>,
-    root: &Path,
-    action: &mut Option<ScmAction>,
     stage: Option<bool>,
-) {
-    let all: Vec<String> = items.iter().map(|c| c.path.clone()).collect();
-    let (head, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-    let p = ui.painter();
-    p.text(
-        pos2(head.left() + 8.0, head.center().y),
-        Align2::LEFT_CENTER,
-        format!("{}  {}", title.to_uppercase(), items.len()),
-        theme::ui_font(theme::MICRO),
-        theme::TEXT_MUTED(),
-    );
-    if let (Some(b), Some(s)) = (button, stage)
-        && action_button(ui, head, b, resp.hovered(), (title, usize::MAX))
-    {
-        *action = Some(if s {
-            ScmAction::Stage(all.clone())
-        } else {
-            ScmAction::Unstage(all.clone())
-        });
+}
+
+impl<'a> Section<'a> {
+    fn new(
+        title: &'static str,
+        items: Vec<&'a Change>,
+        button: Option<char>,
+        stage: Option<bool>,
+    ) -> Self {
+        Section {
+            title,
+            items,
+            button,
+            stage,
+        }
     }
-    for (i, c) in items.iter().enumerate() {
+
+    fn act(&self, paths: Vec<String>) -> ScmAction {
+        if self.stage == Some(true) {
+            ScmAction::Stage(paths)
+        } else {
+            ScmAction::Unstage(paths)
+        }
+    }
+
+    /// The section's micro label and count, and its all-at-once button.
+    fn head(&self, ui: &mut Ui, action: &mut Option<ScmAction>) {
+        let (head, resp) =
+            ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+        let job = paint::micro_job(
+            &format!("{}  {}", self.title, self.items.len()),
+            theme::TEXT_MUTED(),
+            theme::MICRO_TRACKING,
+        );
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        ui.painter().galley(
+            pos2(head.left() + 8.0, head.center().y - g.size().y / 2.0),
+            g,
+            theme::TEXT_MUTED(),
+        );
+        if let (Some(b), Some(_)) = (self.button, self.stage)
+            && action_button(ui, head, b, resp.hovered(), (self.title, usize::MAX))
+        {
+            *action = Some(self.act(self.items.iter().map(|c| c.path.clone()).collect()));
+        }
+    }
+
+    /// Change `i`: its name, folder and letter, the stage button, and a click to open it.
+    fn row(&self, ui: &mut Ui, i: usize, root: &Path, action: &mut Option<ScmAction>) {
+        let (c, title, button, stage) = (self.items[i], self.title, self.button, self.stage);
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
         let p = ui.painter();
         if resp.hovered() {
@@ -253,12 +277,8 @@ fn section(
             colour,
         );
         let clicked_button = match (button, stage) {
-            (Some(b), Some(s)) if action_button(ui, r, b, resp.hovered(), (title, i)) => {
-                *action = Some(if s {
-                    ScmAction::Stage(vec![c.path.clone()])
-                } else {
-                    ScmAction::Unstage(vec![c.path.clone()])
-                });
+            (Some(b), Some(_)) if action_button(ui, r, b, resp.hovered(), (title, i)) => {
+                *action = Some(self.act(vec![c.path.clone()]));
                 true
             }
             _ => false,
@@ -268,7 +288,6 @@ fn section(
         }
         resp.on_hover_text(&c.path);
     }
-    ui.add_space(6.0);
 }
 
 /// The stage or unstage button at a row's right, shown while the row is hovered. Returns
