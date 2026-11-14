@@ -84,6 +84,14 @@ Problems with an extension are listed in **Output › AtomaCode**. An extension 
 
 Extensions live in the `extensions` folder of AtomaCode's state folder (see "Where things are kept"). `.luau` and `.lua` files always use AtomaCode's own Luau colouring. For completion and diagnostics in another language, add its language server under `[lsp.<name>]` in the settings, as above.
 
+## Run and build
+
+- **Run** (F5, or `RUN` in the header) runs the project. With no run task in the folder, it saves the open file and runs it with its interpreter: Python, Node, Go, shell, PowerShell, Ruby, PHP, Perl, Lua or Luau.
+- **Build** (Ctrl+Shift+B, or `BUILD` in the header) runs the default task.
+- **No setup is needed** in a folder with a `Cargo.toml`, a `package.json` with scripts, a `go.mod`, a `CMakeLists.txt`, a .NET project or solution, or a Makefile: AtomaCode makes tasks from it, and **Run task** lists them. For example a Cargo project gets `cargo build` (Build), `cargo run` (Run), `cargo test`, `cargo check` and `cargo clippy`.
+- A task of your own with the same name replaces a detected one. Your own `default = true` or `run = true` task takes Build or Run.
+- The compiler's errors and warnings join the Problems tab when the task ends.
+
 ## Tasks
 
 Put build, lint and serve commands in `.atomacode/tasks.toml`:
@@ -92,7 +100,7 @@ Put build, lint and serve commands in `.atomacode/tasks.toml`:
 [[task]]
 name = "lint"
 command = "selene src --display-style=quiet"   # a line for your shell
-problem_matcher = "selene"                     # luau, selene, generic, or a regex table
+problem_matcher = "selene"                     # luau, selene, generic, rustc, tsc, go, or a regex table
 
 [[task]]
 name = "build"
@@ -105,6 +113,7 @@ default = true                                 # Ctrl+Shift+B runs it
 name = "serve"
 command = "rojo serve"
 background = true                              # started, not waited for
+run = true                                     # F5 runs it
 ```
 
 **Run task** (command palette) lists them; **Run build task** (Ctrl+Shift+B) runs the default one.

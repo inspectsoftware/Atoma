@@ -103,6 +103,9 @@ struct PendingEdit {
 /// terminal is being waited on.
 struct TaskRun {
     name: String,
+    /// Where its steps run and its problems' paths start: the open folder, or the folder
+    /// of a lone file being run.
+    dir: PathBuf,
     steps: std::collections::VecDeque<crate::tasks::Task>,
     current: Option<(crate::tasks::Task, Id)>,
 }
@@ -1519,7 +1522,8 @@ impl App {
             Ok(t) => t,
             // No file: the folder has only the tasks extensions offer.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Some(self.offered_tasks(&root, &[], &named));
+                let offered = self.offered_tasks(&root, &[], &named);
+                return Some(with_detected(offered, &root));
             }
             Err(e) => {
                 self.set_status(format!("Couldn't read {}: {e}", file.display()), true);
@@ -1529,7 +1533,7 @@ impl App {
         match crate::tasks::parse(&text, &named) {
             Ok(mut tasks) => {
                 tasks.extend(self.offered_tasks(&root, &tasks, &named));
-                Some(tasks)
+                Some(with_detected(tasks, &root))
             }
             Err(e) => {
                 self.set_status(format!("{}: {e}", file.display()), true);
@@ -1577,19 +1581,71 @@ impl App {
         let Some(tasks) = self.load_tasks() else {
             return;
         };
+        let Some(root) = self.folder.as_ref().map(|f| f.root.clone()) else {
+            return;
+        };
         match crate::tasks::order(&tasks, name) {
-            Ok(steps) => {
-                self.show_output = true;
-                self.tabs.selected = output::TAB_TERMINAL;
-                self.task_run = Some(TaskRun {
-                    name: name.to_owned(),
-                    steps: steps.into(),
-                    current: None,
-                });
-                self.tick_tasks();
-            }
+            Ok(steps) => self.start_chain(name, steps, root),
             Err(e) => self.set_status(e, true),
         }
+    }
+
+    /// Starts a chain of task steps in `dir`, and shows the terminal.
+    fn start_chain(&mut self, name: &str, steps: Vec<crate::tasks::Task>, dir: PathBuf) {
+        self.show_output = true;
+        self.tabs.selected = output::TAB_TERMINAL;
+        self.task_run = Some(TaskRun {
+            name: name.to_owned(),
+            dir,
+            steps: steps.into(),
+            current: None,
+        });
+        self.tick_tasks();
+    }
+
+    /// `Run` (F5, ADR 0021 decision 2): the folder's run task; without one, the open file
+    /// with its interpreter, saved first.
+    fn run_default(&mut self) {
+        if self.task_run.is_some() {
+            self.set_status("A task is already running", true);
+            return;
+        }
+        if self.folder.is_some() {
+            // Not trusted, or a broken tasks file: `load_tasks` said so.
+            let Some(tasks) = self.load_tasks() else {
+                return;
+            };
+            if let Some(name) = tasks.iter().find(|t| t.run).map(|t| t.name.clone()) {
+                self.run_task(&name);
+                return;
+            }
+        }
+        let Some(path) = self.editors.active_path().map(Path::to_path_buf) else {
+            self.set_status(
+                "Nothing to run: open a file, or give a task run = true.",
+                true,
+            );
+            return;
+        };
+        let Some(task) = crate::tasks::file_runner(&path) else {
+            let text = format!(
+                "AtomaCode has no way to run {}. Give a task run = true in .atomacode/tasks.toml.",
+                file_name(&path)
+            );
+            self.set_status(text, true);
+            return;
+        };
+        if self.editors.is_dirty(&path)
+            && let Some(s) = self.editors.save_active()
+        {
+            self.post(s);
+        }
+        let dir = match &self.folder {
+            Some(f) => f.root.clone(),
+            None => path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        };
+        let name = task.name.clone();
+        self.start_chain(&name, vec![task], dir);
     }
 
     /// Moves the running task chain on: when a step's terminal ends, its problems go to
@@ -1599,9 +1655,7 @@ impl App {
         let Some(mut run) = self.task_run.take() else {
             return;
         };
-        let Some(root) = self.folder.as_ref().map(|f| f.root.clone()) else {
-            return;
-        };
+        let root = run.dir.clone();
         if let Some((task, id)) = &run.current {
             let Some(t) = self.terminals.by_id(*id) else {
                 self.set_status(format!("Task {} was closed", task.name), true);
@@ -2080,6 +2134,7 @@ impl App {
                     self.palette.show(Mode::Tasks);
                 }
             }
+            Command::Run => self.run_default(),
             Command::RunBuildTask => {
                 if let Some(tasks) = self.load_tasks() {
                     match tasks.iter().find(|t| t.default) {
@@ -3095,13 +3150,28 @@ impl App {
         if agent.clicked() {
             self.run(Command::ToggleAgentPanel, &ui.ctx().clone());
         }
+        // Run and Build (ADR 0021 decision 2), left of it: one click, no task file needed.
+        let mut left = agent.rect.left();
+        for (label, command, hint) in [
+            ("Run", Command::Run, "Run the project, or the open file"),
+            ("Build", Command::RunBuildTask, "Run the build task"),
+        ] {
+            let key = self
+                .keymap
+                .keys_for(command)
+                .map(|k| format!(" ({})", crate::commands::format_keys(ui.ctx(), k)))
+                .unwrap_or_default();
+            let pill = paint::pill(&mut right, label, PillKind::Outlined, PillSize::Inline)
+                .on_hover_text(format!("{hint}{key}"));
+            left = pill.rect.left();
+            if pill.clicked() {
+                self.run(command, &ui.ctx().clone());
+            }
+        }
         // The menu bar (§4.32), right of the notch.
         let mut bar = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(
-                    band.min,
-                    pos2(agent.rect.left() - 16.0, band.max.y),
-                ))
+                .max_rect(Rect::from_min_max(band.min, pos2(left - 16.0, band.max.y)))
                 .layout(Layout::left_to_right(Align::Center)),
         );
         let mut picked = None;
@@ -3132,7 +3202,7 @@ impl App {
         }
         // The command field, after the menus.
         let start = menus_right + 16.0;
-        let w = (agent.rect.left() - 16.0 - start).clamp(0.0, 460.0);
+        let w = (left - 16.0 - start).clamp(0.0, 460.0);
         let field = Rect::from_min_size(
             pos2(
                 start,
@@ -3926,6 +3996,21 @@ fn link_chip(
     }
 }
 
+/// `tasks` followed by the tasks the folder's own build files imply (ADR 0021 decision 1).
+/// A detected task whose name is taken is left out, and it is the default or the run task
+/// only when no task before it is.
+fn with_detected(mut tasks: Vec<crate::tasks::Task>, root: &Path) -> Vec<crate::tasks::Task> {
+    for mut t in crate::tasks::detect(root) {
+        if tasks.iter().any(|x| x.name == t.name) {
+            continue;
+        }
+        t.default &= !tasks.iter().any(|x| x.default);
+        t.run &= !tasks.iter().any(|x| x.run);
+        tasks.push(t);
+    }
+    tasks
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -3964,6 +4049,42 @@ fn same_folder(project: &str, root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folder's own tasks win over the detected ones: by name, and for the default and
+    /// run roles (ADR 0021 decision 1).
+    #[test]
+    fn detected_tasks_come_after_the_folders_own() {
+        let dir = std::env::temp_dir().join(format!("atomacode-detected-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = 'a'\n").unwrap();
+        let own = "[[task]]\nname = 'cargo run'\ncommand = 'cargo run --release'\n\
+                   [[task]]\nname = 'all'\ncommand = 'just all'\ndefault = true\n";
+        let own = crate::tasks::parse(own, &[]).unwrap();
+        let tasks = with_detected(own, &dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: Vec<&str> = tasks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "cargo run",
+                "all",
+                "cargo build",
+                "cargo test",
+                "cargo check",
+                "cargo clippy"
+            ]
+        );
+        // The folder's own `cargo run` stays as written; its default stays the only one.
+        assert_eq!(tasks[0].command.as_deref(), Some("cargo run --release"));
+        let defaults: Vec<&str> = tasks
+            .iter()
+            .filter(|t| t.default)
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(defaults, ["all"]);
+        // The detected run task was the one left out, so nothing is the run task.
+        assert!(tasks.iter().all(|t| !t.run));
+    }
 
     #[test]
     fn same_folder_normalises() {

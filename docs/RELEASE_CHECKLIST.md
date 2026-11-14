@@ -39,6 +39,14 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
 - [ ] Terminal: a shell, a command and a link.
 - [ ] Git: stage, commit, push, blame, branch switch.
 - [ ] Tasks: **Run build task** with a problem matcher.
+- [ ] Run and build with no task file (ADR 0021). None of this was clicked during development:
+  - open a Cargo project that has an error: `BUILD` (or Ctrl+Shift+B) runs `cargo build` in a terminal tab, and the error is in Problems when it ends;
+  - `RUN` (or F5) runs `cargo run`;
+  - **Run task** lists the detected tasks after the folder's own;
+  - a folder with a `package.json`: **Run task** lists one task per script, and one of them runs (this is the first real run through `npm`);
+  - a lone `.py` or `.js` file with no folder open: F5 saves it and runs it;
+  - a `.rs` file with no folder open: F5 says there is no way to run it;
+  - an untrusted folder: F5 and `BUILD` say how to trust it, and nothing runs.
 - [ ] Files (§4.32):
   - the menu bar and each right-click menu;
   - new file and new folder from the toolbar and Ctrl+N;

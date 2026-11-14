@@ -79,6 +79,8 @@ pub enum Command {
     RunTask,
     /// Ctrl+Shift+B: the default task, else the task list.
     RunBuildTask,
+    /// F5: the folder's run task, else the open file with its interpreter (ADR 0021).
+    Run,
     /// §4.32: files, tabs and the window.
     NewFile,
     NewFolder,
@@ -195,6 +197,7 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
         (
             "Run",
             &[
+                Some(Run),
                 Some(RunBuildTask),
                 Some(RunTask),
                 None,
@@ -572,6 +575,12 @@ pub const COMMANDS: &[Entry] = &[
         id: "run_build_task",
         title: "Run build task",
         keys: &[key(CMD_SHIFT, Key::B)],
+    },
+    Entry {
+        command: Command::Run,
+        id: "run",
+        title: "Run",
+        keys: &[key(NONE, Key::F5)],
     },
     Entry {
         command: Command::AgentSlash,

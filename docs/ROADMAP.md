@@ -303,6 +303,22 @@ Sizes are estimates: S is small, M medium, L large.
 - **Verified by:** a test grammar (multi-line rules, state caching, edits); zip tests for every rejected shape; recorded Open VSX answers; the 100k-line keystroke benchmark with a real grammar under the 8 ms gate; the Luau tests and benchmarks unchanged.
 - **Spike S4, the TextMate engine:** done (research 0010 §8).
 
+### M15: Run, build, test and debug (added by the owner on 2026-11-14)
+- **Trigger:** the owner asked whether AtomaCode has everything a developer needs to run and compile code. Seven gaps were listed, and the owner said to build them all. This puts debugging back in v1 for languages that have an adapter; it stays out for rustudio's Luau (ADR 0018, research 0009).
+- **M15a, detected tasks and Run** (gaps 1 and 3):
+  - tasks found in the folder with no `tasks.toml`: Cargo, `package.json` scripts, Makefile targets, Go, CMake, .NET;
+  - built-in matchers for their compilers;
+  - `Run` and `Build` buttons in the header; F5 runs the folder's run task, else the open file with its interpreter.
+- **M15b, format through the language server** (gap 6): `textDocument/formatting` when no formatter is named.
+- **M15c, tasks that keep running** (gaps 5 and 7):
+  - problems read while a task runs, so watch builds report;
+  - several task chains at once;
+  - `env` for a task, and input asked before it runs.
+- **M15d, terminal** (gap 7): links that resolve after a `cd`; mouse reporting for programs such as vim.
+- **M15e, test runner** (gap 4): run all tests, the tests of a file, or the test at the caret; pass and fail marks in the gutter; failures in Problems.
+- **M15f, debugger** (gap 2): a DAP client; known adapters found on `PATH`; breakpoints, stepping, the call stack, variables and a console. A research doc and an ADR come first.
+- **Each step** ends with tests, the docs, a commit and installers.
+
 ### Spikes (throwaway; each ends in a research doc)
 - **S1, ACP on Windows (gates M4/M5).** Drive the 5.2 crate from a std thread running a `futures` executor, against claude-agent-acp (the user's `claude.exe`), codex-acp, `gemini --acp` and a custom command. Record for each:
   - capabilities; what happens when not logged in; its modes;

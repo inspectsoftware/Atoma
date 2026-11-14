@@ -107,6 +107,10 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 - **A task's problems are read once, when it exits.** A background task's output is never matched.
 - **One task chain runs at a time.** A matcher sees what the terminal kept (10,000 lines).
+- **Detected tasks (ADR 0021) come from the folder's root only.** A build file one level down gives none. With several build systems in the root, the first found takes Build and Run: Cargo, then `package.json`, Go, CMake, .NET, Make.
+- **`cargo run` in a workspace with several binaries** fails with cargo's own message. Write a task with `run = true` that names the binary.
+- **Run (F5) on a file knows a fixed list of interpreters.** Python's and Node's error traces aren't in the shape the `generic` matcher reads, so they don't reach Problems; Ctrl+Click on the path in the terminal opens the place.
+- **The `tsc` matcher on `dotnet build` output and the `go` matcher were checked against lines from the tools' documentation,** not against a run: neither toolchain is on the development machine.
 - **Semantic tokens are asked for whole,** once the text has rested 300 ms, with no `range` or `delta` requests. A line edited since keeps only the lexer's colours until the next answer. Only the active buffer is asked.
 - **Semantic colours apply to identifiers the lexer left plain;** keywords, strings, numbers and comments keep the lexer's colours.
 

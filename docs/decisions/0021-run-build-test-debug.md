@@ -1,0 +1,52 @@
+# ADR 0021: Run, build, test and debug
+
+- Status: **accepted** 2026-11-14 for the scope. The owner asked whether AtomaCode had "everything developers may need" for running and compiling code, was given seven gaps, and said to build all seven. The choices inside each decision are the implementer's, for the owner to overturn; each is marked [choice].
+- Date: 2026-11-14
+- Decided by: project owner (scope); implementer (the choices marked so)
+- Context:
+  - Tasks (ADR 0018) need a hand-written `.atomacode/tasks.toml`. A freshly opened Cargo or npm project has no Build and no Run.
+  - Nothing runs the open file.
+  - Problems are read once, when a task ends, so a watch build never reports. One task chain runs at a time. A task takes no environment and asks nothing.
+  - **Format document** runs a named formatter only; a language server's own formatting is not used.
+  - There is no test runner and no debugger. ADR 0018 decision 1 put DAP out of v1, because no adapter exists for rustudio's Luau.
+- Markers: [V] verified (measured, or read from a tool's real output); [U] unverified; [H] hypothesis.
+- This ADR grows one decision per part of roadmap M15. A part not built yet has no decision here.
+
+## Decision
+
+1. **A folder's own build files give tasks, with no `tasks.toml`** (M15a). `tasks::detect` reads the folder's root only.
+
+   | File in the root | Tasks | Default (Ctrl+Shift+B) | Run (F5) | Matcher |
+   | --- | --- | --- | --- | --- |
+   | `Cargo.toml` | `cargo build`, `run`, `test`, `check`, `clippy`, each with `--message-format=short` | `cargo build` | `cargo run` | `rustc` |
+   | `package.json` | one per script: `<manager> run <script>` | `build` | `start`, else `dev` | `tsc` when the script's text names `tsc`, else `generic` |
+   | `go.mod` | `go build ./...`, `go run .`, `go test ./...`, `go vet ./...` | `go build` | `go run` | `go` |
+   | `CMakeLists.txt` | `cmake configure` (`-S . -B build`), `cmake build` (after configure) | `cmake build` | none | `generic` |
+   | `*.sln`, `*.csproj`, `*.fsproj`, `*.vbproj` | `dotnet build`, `run`, `test` | `dotnet build` | `dotnet run` | `tsc` |
+   | `Makefile`, `makefile`, `GNUmakefile` | `make`, and `make <target>` per target | `make` | `make run`, when there is a `run` target | `generic` |
+
+   - **The package manager** is the one whose lock file is in the folder (`pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`); npm otherwise. Package scripts run through the user's shell, because on Windows `npm`, `pnpm` and `yarn` are scripts that only a shell finds by their bare name [V: on the development machine `npm` resolves to `npm.ps1`].
+   - **Limits:** at most 30 scripts and 30 Makefile targets. A script whose name would need quoting is left out.
+   - **Order and roles:** the folder's own tasks come first, then tasks offered by extensions (ADR 0020 decision 10), then the detected ones. A detected task whose name is taken is left out. A detected task is the default or the run task only when no task before it is. With several build systems in one folder, the first row of the table above wins [choice].
+   - **Trust:** detected tasks run programs the folder names (a `package.json` script is any command line), so they are behind the same trust gate as written tasks (ADR 0018 decision 4).
+   - **New matcher names** for `problem_matcher`, also usable in `tasks.toml`:
+     - `rustc`: `path:line:col: severity[code]: message`, the short format [V: read from `cargo check --message-format=short`, cargo on the project's toolchain];
+     - `tsc`: `path(line,col): severity CODE: message`, which is also MSBuild's shape [U: the `dotnet build` line is from its documentation; no .NET SDK is on the development machine];
+     - `go`: `path.go:line:col: message`, the column optional; every finding is an error, since the tools name no severity [U: no Go toolchain on the development machine].
+     - `generic` now also takes a `[code]` after the severity.
+2. **Run (F5) and the header buttons** (M15a).
+   - **`run = true`** is a new optional key of a task in `tasks.toml`: the task F5 runs. It is the counterpart of `default`.
+   - **The Run command** (`run`, F5, in the Run menu):
+     1. runs the folder's run task, when there is one;
+     2. otherwise saves the open file and runs it with its interpreter, in the file's own folder: `.py` (python, else python3), `.js` `.mjs` `.cjs` (node), `.go` (`go run`), `.sh` (bash, else sh), `.ps1` (pwsh, else powershell), `.rb`, `.php`, `.pl`, `.lua`, `.luau`;
+     3. otherwise says in the status bar that there is nothing to run, and how to name a run task.
+   - **A lone file runs with no folder open.** The user opened that file and pressed Run, which is the same act as running it in a terminal; the trust gate guards what a folder brings with it (ADR 0007), and no folder is open [choice].
+   - **`BUILD` and `RUN` buttons** sit in the header, left of `AGENT`, with their keys in the tooltips.
+
+## Consequences
+
+- F5 is taken by Run. A terminal program that wants F5 does not get it while AtomaCode's shortcuts win (KNOWN_ISSUES, terminal).
+- Detection reads the root only: a workspace member opened as its own folder is detected; a build file one level down is not.
+- `cargo run` in a workspace with several binaries fails with cargo's own message; the fix is a written task with `run = true`.
+- The interpreter list is fixed in the code. A language not on it needs a task.
+- Python's and Node's error traces don't have the `path:line:col: severity` shape, so a run file's errors reach Problems only for tools that print it. The terminal's links still open the place.

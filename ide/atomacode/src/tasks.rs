@@ -48,15 +48,22 @@ pub struct Task {
     /// The task Ctrl+Shift+B runs.
     #[serde(default)]
     pub default: bool,
+    /// The task F5 runs (ADR 0021).
+    #[serde(default)]
+    pub run: bool,
     pub problem_matcher: Option<Matcher>,
 }
+
+/// The built-in problem matchers, by name.
+pub const BUILTIN: [&str; 6] = ["luau", "selene", "generic", "rustc", "tsc", "go"];
 
 /// How to read problems from a task's output.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(untagged)]
 pub enum Matcher {
-    /// `luau` (luau-lsp analyze), `selene` (`--display-style=quiet`) or `generic`
-    /// (`path:line:col: severity: message`).
+    /// One of [`BUILTIN`]: `luau` (luau-lsp analyze), `selene` (`--display-style=quiet`),
+    /// `generic` (`path:line:col: severity: message`), `rustc` (cargo with
+    /// `--message-format short`), `tsc` (also MSBuild) and `go`.
     Builtin(String),
     /// A regex with capture group numbers.
     Custom {
@@ -86,10 +93,11 @@ pub fn resolve(t: &mut Task, named: &[(String, Matcher)]) -> Result<(), String> 
             })?;
             t.problem_matcher = Some(found.1.clone());
         }
-        Some(Matcher::Builtin(b)) if !["luau", "selene", "generic"].contains(&b.as_str()) => {
+        Some(Matcher::Builtin(b)) if !BUILTIN.contains(&b.as_str()) => {
             return Err(format!(
-                "Task {}: no problem matcher {b} (luau, selene or generic)",
-                t.name
+                "Task {}: no problem matcher {b} ({})",
+                t.name,
+                BUILTIN.join(", ")
             ));
         }
         Some(Matcher::Custom { regex, .. }) => {
@@ -164,6 +172,230 @@ pub fn order(tasks: &[Task], name: &str) -> Result<Vec<Task>, String> {
     let mut out = Vec::new();
     visit(tasks, name, &mut Vec::new(), &mut out)?;
     Ok(out)
+}
+
+/// A task that runs `program` with `args`.
+fn made(name: &str, program: &str, args: &[&str], matcher: Option<&str>) -> Task {
+    Task {
+        name: name.to_owned(),
+        command: None,
+        program: Some(program.to_owned()),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        cwd: None,
+        depends_on: Vec::new(),
+        background: false,
+        default: false,
+        run: false,
+        problem_matcher: matcher.map(|m| Matcher::Builtin(m.to_owned())),
+    }
+}
+
+/// The most `package.json` scripts and Makefile targets that become tasks.
+const MAX_DETECTED: usize = 30;
+
+/// The tasks a folder's own build files imply (ADR 0021 decision 1), so a project can be
+/// built and run with no `tasks.toml`. Each known build file in the root gives a few. The
+/// first build task found is the `default` one (Ctrl+Shift+B), and the first run task is
+/// the `run` one (F5).
+pub fn detect(root: &Path) -> Vec<Task> {
+    let has = |name: &str| root.join(name).is_file();
+    let mut out: Vec<Task> = Vec::new();
+    let mut add = |mut t: Task, default: bool, run: bool| {
+        (t.default, t.run) = (default, run);
+        out.push(t);
+    };
+    if has("Cargo.toml") {
+        // The short format puts each message on one line with its place first.
+        let short = "--message-format=short";
+        add(
+            made("cargo build", "cargo", &["build", short], Some("rustc")),
+            true,
+            false,
+        );
+        add(
+            made("cargo run", "cargo", &["run", short], Some("rustc")),
+            false,
+            true,
+        );
+        add(
+            made("cargo test", "cargo", &["test", short], Some("rustc")),
+            false,
+            false,
+        );
+        add(
+            made("cargo check", "cargo", &["check", short], Some("rustc")),
+            false,
+            false,
+        );
+        add(
+            made("cargo clippy", "cargo", &["clippy", short], Some("rustc")),
+            false,
+            false,
+        );
+    }
+    if let Ok(text) = std::fs::read_to_string(root.join("package.json"))
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(scripts) = v["scripts"].as_object()
+    {
+        // The package manager whose lock file is here; npm otherwise.
+        let manager = [
+            ("pnpm-lock.yaml", "pnpm"),
+            ("yarn.lock", "yarn"),
+            ("bun.lock", "bun"),
+            ("bun.lockb", "bun"),
+        ]
+        .iter()
+        .find(|(lock, _)| has(lock))
+        .map_or("npm", |(_, m)| m);
+        let run = ["start", "dev"]
+            .into_iter()
+            .find(|s| scripts.contains_key(*s));
+        // A name that needs no quoting in any shell; the rest are left out.
+        let plain = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || ":_.@/-".contains(c))
+        };
+        for (script, line) in scripts.iter().filter(|(s, _)| plain(s)).take(MAX_DETECTED) {
+            let matcher = if line.as_str().is_some_and(|l| l.contains("tsc")) {
+                "tsc"
+            } else {
+                "generic"
+            };
+            let name = format!("{manager} run {script}");
+            // Through the shell: on Windows npm, pnpm and yarn are scripts, which only a
+            // shell finds by their bare name.
+            let mut task = made(&name, manager, &[], Some(matcher));
+            (task.program, task.command) = (None, Some(name.clone()));
+            add(task, script == "build", run == Some(script.as_str()));
+        }
+    }
+    if has("go.mod") {
+        add(
+            made("go build", "go", &["build", "./..."], Some("go")),
+            true,
+            false,
+        );
+        add(made("go run", "go", &["run", "."], Some("go")), false, true);
+        add(
+            made("go test", "go", &["test", "./..."], Some("go")),
+            false,
+            false,
+        );
+        add(
+            made("go vet", "go", &["vet", "./..."], Some("go")),
+            false,
+            false,
+        );
+    }
+    if has("CMakeLists.txt") {
+        add(
+            made(
+                "cmake configure",
+                "cmake",
+                &["-S", ".", "-B", "build"],
+                None,
+            ),
+            false,
+            false,
+        );
+        let mut build = made(
+            "cmake build",
+            "cmake",
+            &["--build", "build"],
+            Some("generic"),
+        );
+        build.depends_on = vec!["cmake configure".to_owned()];
+        add(build, true, false);
+    }
+    let dotnet = std::fs::read_dir(root).is_ok_and(|d| {
+        d.flatten().any(|e| {
+            let p = e.path();
+            let ext = p
+                .extension()
+                .map(|x| x.to_string_lossy().to_ascii_lowercase());
+            matches!(ext.as_deref(), Some("sln" | "csproj" | "fsproj" | "vbproj"))
+        })
+    });
+    if dotnet {
+        add(
+            made("dotnet build", "dotnet", &["build"], Some("tsc")),
+            true,
+            false,
+        );
+        add(
+            made("dotnet run", "dotnet", &["run"], Some("tsc")),
+            false,
+            true,
+        );
+        add(
+            made("dotnet test", "dotnet", &["test"], Some("tsc")),
+            false,
+            false,
+        );
+    }
+    let makefile = ["GNUmakefile", "makefile", "Makefile"]
+        .into_iter()
+        .find(|m| has(m));
+    if let Some(text) = makefile.and_then(|m| std::fs::read_to_string(root.join(m)).ok()) {
+        add(made("make", "make", &[], Some("generic")), true, false);
+        // A line `name:` that isn't an assignment (`name := x`) or a pattern rule.
+        let target =
+            Regex::new(r"(?m)^([A-Za-z0-9][A-Za-z0-9_.-]*)[ \t]*:(?:[^=]|$)").expect("valid");
+        let mut seen = Vec::new();
+        for c in target.captures_iter(&text) {
+            let name = &c[1];
+            if !seen.iter().any(|s| s == name) && seen.len() < MAX_DETECTED {
+                seen.push(name.to_owned());
+                add(
+                    made(&format!("make {name}"), "make", &[name], Some("generic")),
+                    false,
+                    name == "run",
+                );
+            }
+        }
+    }
+    // One default and one run task: the first of each.
+    let (mut has_default, mut has_run) = (false, false);
+    for t in &mut out {
+        t.default &= !has_default;
+        has_default |= t.default;
+        t.run &= !has_run;
+        has_run |= t.run;
+    }
+    out
+}
+
+/// A task that runs one file with its interpreter (ADR 0021 decision 2), for F5 in a folder
+/// with no run task. `None` for a file type AtomaCode has no way to run.
+pub fn file_runner(file: &Path) -> Option<Task> {
+    let ext = file.extension()?.to_string_lossy().to_ascii_lowercase();
+    let path = file.to_string_lossy();
+    let first = |names: &[&'static str]| -> &'static str {
+        let found = names.iter().find(|n| crate::proc::find(n).is_some());
+        found.copied().unwrap_or(names[0])
+    };
+    let (program, args): (&str, Vec<&str>) = match ext.as_str() {
+        "py" => (first(&["python", "python3"]), vec![&path]),
+        "js" | "mjs" | "cjs" => ("node", vec![&path]),
+        "go" => ("go", vec!["run", &path]),
+        "sh" => (first(&["bash", "sh"]), vec![&path]),
+        "ps1" => (
+            first(&["pwsh", "powershell"]),
+            vec!["-NoProfile", "-File", &path],
+        ),
+        "rb" => ("ruby", vec![&path]),
+        "php" => ("php", vec![&path]),
+        "pl" => ("perl", vec![&path]),
+        "lua" => ("lua", vec![&path]),
+        "luau" => ("luau", vec![&path]),
+        _ => return None,
+    };
+    let name = file.file_name()?.to_string_lossy();
+    let mut task = made(&format!("Run {name}"), program, &args, Some("generic"));
+    // In the file's own folder, as when it is run by hand.
+    task.cwd = file.parent().map(|d| d.to_string_lossy().into_owned());
+    Some(task)
 }
 
 /// What the terminal runs for `task`: the program, or `shell` running the command line.
@@ -270,13 +502,22 @@ pub fn problems(
             }
         }
         Matcher::Builtin(b) => {
-            // selene quiet: `src/a.luau:3:7: warning[unused_variable]: message`;
-            // generic: `path:line:col: error: message`.
-            let re = if b == "selene" {
-                Regex::new(r"^(.+?):(\d+):(\d+): (\w+)(?:\[[^\]]*\])?: (.*)$")
-            } else {
-                Regex::new(r"^(.+?):(\d+):(?:(\d+):)? ?(error|warning|info|note|hint)\w*:? (.*)$")
-            }
+            // Each has the file, line, column, severity and message in groups 1 to 5.
+            let re = Regex::new(match b.as_str() {
+                // selene quiet: `src/a.luau:3:7: warning[unused_variable]: message`. cargo with
+                // `--message-format short`: `src/main.rs:4:5: error[E0308]: message`.
+                "selene" | "rustc" => r"^(.+?):(\d+):(\d+): (\w+)(?:\[[^\]]*\])?: (.*)$",
+                // tsc and MSBuild: `src/a.ts(3,7): error TS2304: message`.
+                "tsc" => r"^(.+?)\((\d+),(\d+)\): (error|warning|info)\w* (.*)$",
+                // go build, vet and test: `./main.go:5:2: message`. It names no severity: the
+                // empty group makes each one an error.
+                "go" => r"^(.+?\.go):(\d+):(?:(\d+):)? ()(.*)$",
+                // generic: `path:line:col: error: message`; the column and a `[code]` may be
+                // missing.
+                _ => {
+                    r"^(.+?):(\d+):(?:(\d+):)? ?(error|warning|info|note|hint)\w*(?:\[[^\]]*\])?:? (.*)$"
+                }
+            })
             .expect("valid");
             for l in output.lines() {
                 if let Some(c) = re.captures(l.trim()) {
@@ -447,6 +688,7 @@ depends_on = ["build"]
             depends_on: vec![],
             background: false,
             default: false,
+            run: false,
             problem_matcher: None,
         };
         let shell = |p: &str| ShellSpec {
@@ -496,6 +738,7 @@ depends_on = ["build"]
             depends_on: vec![],
             background: false,
             default: false,
+            run: false,
             problem_matcher: Some(Matcher::Builtin("luau".into())),
         };
         let dir = std::env::temp_dir();
@@ -564,5 +807,225 @@ depends_on = ["build"]
         };
         let p = problems(&custom, "ERR src/b.luau line 4: boom", root, "c");
         assert_eq!(p[&root.join("src/b.luau")][0].range.start.line, 3);
+    }
+
+    /// A folder for one test, removed when it ends.
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("atomacode-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn write(&self, name: &str, text: &str) {
+            std::fs::write(self.0.join(name), text).unwrap();
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Each task as `name|what runs|D for default, R for run`.
+    fn lines(tasks: &[Task]) -> Vec<String> {
+        tasks
+            .iter()
+            .map(|t| {
+                let runs = match (&t.command, &t.program) {
+                    (Some(c), _) => format!("sh: {c}"),
+                    (_, Some(p)) => format!("{p} {}", t.args.join(" ")),
+                    _ => String::new(),
+                };
+                let flags = format!(
+                    "{}{}",
+                    if t.default { "D" } else { "" },
+                    if t.run { "R" } else { "" }
+                );
+                format!("{}|{}|{flags}", t.name, runs.trim())
+            })
+            .collect()
+    }
+
+    /// A folder's build files become tasks with no `tasks.toml` (ADR 0021 decision 1).
+    #[test]
+    fn a_folders_build_files_give_tasks() {
+        let dir = Temp::new("detect-none");
+        assert!(detect(&dir.0).is_empty());
+
+        let dir = Temp::new("detect-cargo");
+        dir.write("Cargo.toml", "[package]\nname = 'a'\n");
+        assert_eq!(
+            lines(&detect(&dir.0)),
+            [
+                "cargo build|cargo build --message-format=short|D",
+                "cargo run|cargo run --message-format=short|R",
+                "cargo test|cargo test --message-format=short|",
+                "cargo check|cargo check --message-format=short|",
+                "cargo clippy|cargo clippy --message-format=short|",
+            ]
+        );
+
+        // Scripts run through the shell with the package manager whose lock file is there.
+        // `start` is the run task before `dev`; a name that needs quoting is left out.
+        let dir = Temp::new("detect-node");
+        dir.write(
+            "package.json",
+            r#"{"scripts": {"build": "tsc -p .", "dev": "vite", "start": "node .", "test:unit": "vitest", "odd name": "x"}}"#,
+        );
+        dir.write("pnpm-lock.yaml", "");
+        let tasks = detect(&dir.0);
+        assert_eq!(
+            lines(&tasks),
+            [
+                "pnpm run build|sh: pnpm run build|D",
+                "pnpm run dev|sh: pnpm run dev|",
+                "pnpm run start|sh: pnpm run start|R",
+                "pnpm run test:unit|sh: pnpm run test:unit|",
+            ]
+        );
+        assert_eq!(
+            tasks[0].problem_matcher,
+            Some(Matcher::Builtin("tsc".into()))
+        );
+        assert_eq!(
+            tasks[1].problem_matcher,
+            Some(Matcher::Builtin("generic".into()))
+        );
+        // A package file that isn't JSON gives nothing, and no error.
+        dir.write("package.json", "{ not json");
+        assert!(detect(&dir.0).is_empty());
+
+        let dir = Temp::new("detect-go");
+        dir.write("go.mod", "module a\n");
+        assert_eq!(
+            lines(&detect(&dir.0)),
+            [
+                "go build|go build ./...|D",
+                "go run|go run .|R",
+                "go test|go test ./...|",
+                "go vet|go vet ./...|",
+            ]
+        );
+
+        // The build configures first. With two build systems the first found is the default.
+        let dir = Temp::new("detect-mixed");
+        dir.write("CMakeLists.txt", "project(a)\n");
+        dir.write(
+            "Makefile",
+            "CC := gcc\nOUT = a\n.PHONY: all run\nall: main.o\n\t$(CC) -o $(OUT) main.o\nrun: all\n\t./a\n%.o: %.c\n\t$(CC) -c $<\nall: extra\n",
+        );
+        dir.write("app.csproj", "<Project/>");
+        let tasks = detect(&dir.0);
+        assert_eq!(
+            lines(&tasks),
+            [
+                "cmake configure|cmake -S . -B build|",
+                "cmake build|cmake --build build|D",
+                "dotnet build|dotnet build|",
+                "dotnet run|dotnet run|R",
+                "dotnet test|dotnet test|",
+                "make|make|",
+                "make all|make all|",
+                "make run|make run|",
+            ]
+        );
+        let names: Vec<String> = order(&tasks, "cmake build")
+            .unwrap()
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(names, ["cmake configure", "cmake build"]);
+        // Every detected task passes the checks a written one does.
+        for mut t in tasks {
+            resolve(&mut t, &[]).unwrap();
+        }
+    }
+
+    /// F5 with no run task runs the open file with its interpreter, in the file's folder.
+    #[test]
+    fn a_file_runs_with_its_interpreter() {
+        let file = Path::new("/work/tools/gen.js");
+        let t = file_runner(file).unwrap();
+        assert_eq!(t.name, "Run gen.js");
+        assert_eq!(t.program.as_deref(), Some("node"));
+        assert_eq!(t.args, [file.to_string_lossy()]);
+        assert_eq!(
+            t.cwd.as_deref(),
+            Some(&*Path::new("/work/tools").to_string_lossy())
+        );
+        let t = file_runner(Path::new("/work/main.GO")).unwrap();
+        assert_eq!(t.args[0], "run");
+        let t = file_runner(Path::new("/work/x.ps1")).unwrap();
+        assert_eq!(t.args[..2], ["-NoProfile", "-File"]);
+        // A type with no interpreter, and a file with no ending.
+        assert!(file_runner(Path::new("/work/main.rs")).is_none());
+        assert!(file_runner(Path::new("/work/Makefile")).is_none());
+    }
+
+    /// The matchers of the detected tasks, on lines the real tools print. The cargo lines
+    /// are from cargo 1.x with `--message-format=short` on this project's toolchain.
+    #[test]
+    fn the_build_tools_matchers_read_real_output() {
+        let root = Path::new("C:/p");
+        let at = |d: &Diagnostic| (d.range.start.line, d.range.start.character);
+        let cargo = "    Checking broken v0.1.0 (C:\\p)\n\
+            src\\main.rs:3:18: error[E0308]: mismatched types: expected `u32`, found `&str`\n\
+            src\\main.rs:2:9: warning: unused variable: `unused`: help: if this is intentional, prefix it with an underscore: `_unused`\n\
+            warning: `broken` (bin \"broken\") generated 1 warning (run `cargo fix --bin \"broken\" -p broken` to apply 1 suggestion)\n\
+            error: could not compile `broken` (bin \"broken\") due to 1 previous error\n";
+        let p = problems(
+            &Matcher::Builtin("rustc".into()),
+            cargo,
+            root,
+            "cargo build",
+        );
+        assert_eq!(p.len(), 1);
+        let d = &p[&root.join("src\\main.rs")];
+        assert_eq!(d.len(), 2);
+        assert_eq!(at(&d[0]), (2, 17));
+        assert_eq!(d[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(
+            d[0].message,
+            "mismatched types: expected `u32`, found `&str`"
+        );
+        assert_eq!(d[1].severity, Some(DiagnosticSeverity::WARNING));
+
+        // tsc, and MSBuild (dotnet build), which ends the line with the project.
+        let tsc = "src/a.ts(3,7): error TS2304: Cannot find name 'x'.\n\
+            C:\\p\\Program.cs(7,13): warning CS0168: The variable 'e' is declared but never used [C:\\p\\app.csproj]\n\
+            Found 1 error in src/a.ts:3\n";
+        let p = problems(&Matcher::Builtin("tsc".into()), tsc, root, "build");
+        assert_eq!(p.len(), 2);
+        assert_eq!(at(&p[&root.join("src/a.ts")][0]), (2, 6));
+        let d = &p[Path::new("C:\\p\\Program.cs")][0];
+        assert_eq!(d.severity, Some(DiagnosticSeverity::WARNING));
+        assert!(
+            d.message.starts_with("CS0168: The variable"),
+            "{}",
+            d.message
+        );
+
+        // go build and go vet: with a column, and without one.
+        let go = "# example.com/a\n\
+            ./main.go:5:2: declared and not used: x\n\
+            pkg/b.go:12: undefined: y\n";
+        let p = problems(&Matcher::Builtin("go".into()), go, root, "go build");
+        assert_eq!(p.len(), 2);
+        let d = &p[&root.join("./main.go")][0];
+        assert_eq!(
+            (at(d), d.message.as_str()),
+            ((4, 1), "declared and not used: x")
+        );
+        assert_eq!(d.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(at(&p[&root.join("pkg/b.go")][0]), (11, 0));
+
+        // generic takes gcc's and clang's lines, and a `[code]` after the severity.
+        let generic = "main.c:4:5: error: expected ';' before 'return'\n\
+            lib.c:9:1: warning[W1]: odd\n";
+        let p = problems(&Matcher::Builtin("generic".into()), generic, root, "make");
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[&root.join("lib.c")][0].message, "odd");
     }
 }

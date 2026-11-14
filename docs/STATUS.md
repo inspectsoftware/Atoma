@@ -588,6 +588,16 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M15a, detected tasks and Run, 2026-11-14** (ADR 0021 decisions 1 and 2; roadmap M15, gaps 1 and 3 of the owner's seven):
+    - **`tasks::detect`:** a folder's `Cargo.toml`, `package.json` scripts, `go.mod`, `CMakeLists.txt`, .NET project or solution, or Makefile gives tasks with no `tasks.toml`. They follow the folder's own and the extensions' in **Run task**. Package scripts run through the shell (on Windows `npm` is a script).
+    - **Matchers:** `rustc`, `tsc` and `go` are new names for `problem_matcher`; `generic` also takes a `[code]`.
+    - **Run:** the new command `run` (F5) runs the task with the new `tasks.toml` key `run = true`, or the detected run task. Without one it saves the open file and runs it with its interpreter (`tasks::file_runner`), also with no folder open.
+    - **Header:** `BUILD` and `RUN` pills left of `AGENT`.
+    - **Tests:** 272 pass (4 new), 21 ignored, plus 2 integration tests. Clippy and fmt are clean. The new ones cover detection per build system in temp folders, the order and roles against a folder's own tasks, the file runner, and the three matchers.
+    - **Measured:** the `rustc` matcher's test lines are the real output of `cargo check --message-format=short` on a broken crate.
+    - **Not measured:** the `tsc` lines for `dotnet build` and the `go` lines are from the tools' documentation; neither toolchain is on this machine.
+    - **Checked in the running app:** the header with the two pills (`--screenshot`).
+    - **Not checked by hand:** pressing F5 and the pills, and a real run of a detected task from the app.
   - **The view switch in the header, 2026-11-14, at the owner's request** (§4.5):
     - The owner wanted the `AtomaCode` wordmark in the header's left slot replaced by something useful, and chose this of three proposals.
     - The five view icons (Files, Instances, Search, Source control, Extensions) moved from the side panel's own 36px row into that slot, after the mark. The side panel starts with its label row and its view gains 36px.

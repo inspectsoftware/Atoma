@@ -1377,6 +1377,8 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 
 **Agent button.** An `AGENT` pill at the header's right end. It toggles the agent panel (outlined when hidden, primary when shown). Tooltip: `Talk to an agent: Claude, Codex, Gemini (Ctrl+Alt+B)`.
 
+**Build and Run buttons (ADR 0021).** Two outlined pills left of `AGENT`, in the order `BUILD`, `RUN`, `AGENT`. Tooltips: `Run the build task (Ctrl+Shift+B)` and `Run the project, or the open file (F5)`. The menu bar and the command field end 16px left of `BUILD`.
+
 **Panel toggles.** At the status bar's right end, three 22px icon buttons: side panel, bottom panel and agent panel. Each is filled while its panel shows. Tooltips give the command title and key.
 
 **Files toolbar.** In the Files label row, right-aligned: New file, New folder, Refresh and Collapse all, as 22px icon buttons (`paint::Icon`).
