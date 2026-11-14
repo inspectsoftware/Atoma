@@ -230,7 +230,10 @@ impl View {
         Frame::NONE.inner_margin(pad).show(ui, |ui| {
             paint::micro_label(
                 ui,
-                &format!("Installed · {}", extensions.len()),
+                &format!(
+                    "Installed · {}",
+                    extensions.iter().filter(|e| !e.builtin).count()
+                ),
                 theme::TEXT_MUTED(),
             );
             ui.add_space(6.0);
@@ -243,14 +246,13 @@ impl View {
                 *action = Some(Action::InstallVsix);
             }
         });
-        if extensions.is_empty() {
+        if extensions.iter().all(|e| e.builtin) {
             Frame::NONE.inner_margin(pad).show(ui, |ui| {
                 let hint = "An extension adds a language: its file types and its colours. \
                             AtomaCode reads VS Code extensions and never runs their code. \
                             Search above, or install a .vsix file.";
                 ui.label(small(hint, theme::TEXT_SECONDARY()));
             });
-            return;
         }
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for e in extensions {
@@ -272,6 +274,10 @@ impl View {
                         ui.label(small(summary(e), theme::TEXT_SECONDARY()));
                         if e.has_code {
                             ui.label(small("Has code that AtomaCode doesn't run.", theme::WARN()));
+                        }
+                        if e.builtin {
+                            ui.label(small("Built into AtomaCode.", theme::TEXT_MUTED()));
+                            return;
                         }
                         ui.add_space(4.0);
                         if paint::pill(ui, "Uninstall", PillKind::Outlined, PillSize::Inline)
@@ -382,6 +388,12 @@ mod tests {
         };
         let mut v = View::default();
         assert_eq!(draw(&mut v, &[], false), None, "nothing installed");
+        let builtin = crate::ext::builtin();
+        assert_eq!(
+            draw(&mut v, &builtin, false),
+            None,
+            "only the built-in ones"
+        );
         assert_eq!(draw(&mut v, &found, false), None, "the installed list");
         assert_eq!(draw(&mut v, &found, true), None, "a file being installed");
         v.query = "rust".into();

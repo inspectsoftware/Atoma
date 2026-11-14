@@ -55,7 +55,9 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Tokens get one of nine colour classes (`grammar.rs`, `CLASS_THEME`); bold and underline from a grammar's scopes aren't drawn. Real colour themes come in M14e.
   - `filenamePatterns`, `firstLine` and `embeddedLanguages` in a manifest are not used. So a file is recognised by its name or ending only, and Ctrl+/ inside an embedded language uses the outer language's comment token.
   - With two extensions claiming one file type, the one whose folder name sorts first wins. There is no way to choose yet.
-- **A file with no grammar is drawn plain** (`editor.rs`, `apply_language`), where it used to get Luau's colours. JSON, TOML, Markdown and other files stay plain until their language's extension is installed: AtomaCode ships no grammar but Luau's.
+- **A file with no grammar is drawn plain** (`editor.rs`, `apply_language`), where it used to get Luau's colours. AtomaCode ships Luau, JSON, Markdown, YAML and TOML; any other language needs its extension.
+- **The built-in grammars are fixed copies** (`ide/atomacode/builtin`): VS Code's of version 1.95.3, and Even Better TOML's of 0.21.2. They change only with an AtomaCode release.
+  - Fenced code inside Markdown is coloured only for languages whose grammar is installed or built in.
 - **Enter's auto-indent and `end` handling use Luau's keywords in every language** (`editing.rs`).
 
 ## AtomaCode file operations and menus (§4.32)

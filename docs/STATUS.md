@@ -588,6 +588,17 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M14b part 3, built-in grammars for JSON, Markdown, YAML and TOML, 2026-11-14** (ADR 0020 decision 11, at the owner's request):
+    - **Owner decisions (2026-11-14):** bundle these grammars after a licence check; and, for M14c, AtomaCode's own manifest entries with programs on `PATH` only, plus a built-in list of known language servers that start when found. ADR 0020 is now accepted in full.
+    - **Licence check** [verified from primary sources, listed in `ide/atomacode/builtin/README.md`]: all four allow redistribution.
+      - JSON, Markdown and YAML are from VS Code's extensions 1.95.3 (MIT, Microsoft). The Markdown grammar builds on markdown.tmbundle; the YAML grammar is converted from yaml.tmbundle (MIT, FichteFoll).
+      - TOML is from Even Better TOML 0.21.2 (MIT, Ferenc Tamás).
+    - **`ext.rs`:** `BUILTIN` holds four extensions compiled in with `include_str!`. Each manifest is AtomaCode's own; the grammar and language-configuration files are unchanged copies. `load` now reads an extension from a folder or from that table.
+    - **They come after the installed extensions,** so an installed one for the same language wins. They load even with no state folder.
+    - **Extensions view:** a built-in row reads `Built into AtomaCode.` and has no Uninstall. `INSTALLED · {n}` counts installed ones only.
+    - **Notices:** `scripts/third-party-notices.ps1` now also writes `installer/third-party/grammars.txt` from the licence files next to the grammars. All three installers already ship every `.txt` in that folder.
+    - **Tests:** 256 pass (1 new), 21 ignored, plus 2 integration tests. Clippy and fmt are clean. The new test loads the four and checks a coloured token in a TOML, a JSON, a YAML and a Markdown line, and `Cargo.lock` and `tsconfig.jsonc` by name.
+    - **Checked in the running app:** a debug build with nothing installed colours a `.toml` file (comment, strings, numbers, booleans, a date), and the Extensions view lists the built-in ones under the empty text (a `--screenshot` capture; the string and number pixels are `SYN_STRING` and `SYN_NUMBER`).
   - **M14b part 2, Open VSX search and install, 2026-11-14** (ADR 0020 decisions 5 and 6):
     - **`openvsx.rs`:** one worker thread, started on the first search or install, asks open-vsx.org through the system's `curl`.
       - Requests are at least 400 ms apart. Of the searches waiting, only the newest is sent.

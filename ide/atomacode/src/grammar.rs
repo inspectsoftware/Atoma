@@ -111,7 +111,10 @@ fn engine_name(scope: &str) -> String {
 /// A grammar file's bytes for the engine, which reads `injectTo` from the grammar itself;
 /// VS Code keeps it in `package.json`.
 fn grammar_bytes(g: &crate::ext::Grammar) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(&g.path).map_err(|e| format!("can't read it: {e}"))?;
+    let bytes = match g.embedded {
+        Some(text) => text.as_bytes().to_vec(),
+        None => std::fs::read(&g.path).map_err(|e| format!("can't read it: {e}"))?,
+    };
     #[derive(serde::Deserialize)]
     struct Probe {
         #[serde(rename = "scopeName")]
@@ -434,6 +437,66 @@ mod tests {
             vec![(0..long.len(), Tok::Plain)],
             "over the limit: plain"
         );
+    }
+
+    /// The extensions compiled into AtomaCode: each loads, and each of its languages gets
+    /// a grammar that colours a line.
+    #[test]
+    fn the_built_in_extensions_colour_their_files() {
+        let builtin = crate::ext::builtin();
+        let ids: Vec<&str> = builtin.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "atomacode.json",
+                "atomacode.markdown",
+                "atomacode.toml",
+                "atomacode.yaml"
+            ]
+        );
+        assert!(
+            builtin
+                .iter()
+                .all(|e| e.builtin && !e.has_code && !e.title.is_empty())
+        );
+        let (g, problems) = Grammars::new(&builtin);
+        assert_eq!(problems, Vec::<String>::new());
+        let lex = |file: &str, line: &str| {
+            let language = g
+                .language(Path::new(file))
+                .unwrap_or_else(|| panic!("{file}"));
+            let mut lexer = g
+                .lexer(language)
+                .unwrap_or_else(|| panic!("{file}: no grammar"));
+            let mut out = Vec::new();
+            let state = lexer.initial();
+            lexer.line(line, &state, true, &mut out);
+            (language.id.clone(), language.comment.clone(), out)
+        };
+        let class_of = |out: &[(Range<usize>, Tok)], at: usize| {
+            out.iter().find(|(r, _)| r.contains(&at)).map(|(_, t)| *t)
+        };
+        // `name = "atoma" # the app`, as in AtomaCode's own settings.
+        let (id, comment, out) = lex("settings.toml", "name = \"atoma\" # the app");
+        assert_eq!((id.as_str(), comment.as_deref()), ("toml", Some("#")));
+        assert_eq!(class_of(&out, 8), Some(Tok::Str));
+        assert_eq!(class_of(&out, 17), Some(Tok::Comment));
+        let (id, _, out) = lex("Cargo.lock", "version = 3");
+        assert_eq!((id.as_str(), class_of(&out, 10)), ("toml", Some(Tok::Num)));
+        let (id, comment, out) = lex("a.json", "{ \"k\": [1, true, \"v\"] }");
+        assert_eq!((id.as_str(), comment.as_deref()), ("json", Some("//")));
+        assert_eq!(class_of(&out, 8), Some(Tok::Num));
+        assert_eq!(class_of(&out, 18), Some(Tok::Str));
+        assert_eq!(lex("tsconfig.jsonc", "// c").0, "jsonc");
+        let (id, comment, out) = lex("ci.yml", "key: value # note");
+        assert_eq!((id.as_str(), comment.as_deref()), ("yaml", Some("#")));
+        assert_eq!(class_of(&out, 13), Some(Tok::Comment));
+        let (id, _, out) = lex("README.md", "# Title");
+        assert_eq!(
+            (id.as_str(), class_of(&out, 3)),
+            ("markdown", Some(Tok::Keyword))
+        );
+        assert!(g.take_problems().is_empty());
     }
 
     #[test]

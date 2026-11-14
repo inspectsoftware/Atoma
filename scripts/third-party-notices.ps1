@@ -103,3 +103,39 @@ $text = [regex]::Replace($out.ToString(), '@@STD@@(.*?)@@', {
 $dest = Join-Path $root 'installer\third-party\rust-crates.txt'
 [System.IO.File]::WriteAllText($dest, $text.Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding $false))
 Write-Host "wrote $dest ($count crates, $($seen.Count) distinct licence texts)"
+
+# The grammars compiled into AtomaCode (ide\atomacode\builtin, ADR 0020): their notices, from
+# the licence files kept next to them. builtin\README.md says where each file comes from.
+$builtin = Join-Path $root 'ide\atomacode\builtin'
+$sections = @(
+    @('JSON, Markdown and YAML',
+      'The grammars and language configurations for JSON, Markdown and YAML are files of the VS Code extensions vscode.json, vscode.markdown and vscode.yaml, version 1.95.3 (https://github.com/microsoft/vscode).',
+      'LICENSE-vscode.txt'),
+    @('Markdown: markdown.tmbundle',
+      'The Markdown grammar (https://github.com/microsoft/vscode-markdown-tm-grammar) builds on https://github.com/textmate/markdown.tmbundle.',
+      'markdown\LICENSE-markdown.tmbundle.txt'),
+    @('YAML: yaml.tmbundle',
+      'The YAML grammar is converted from https://github.com/textmate/yaml.tmbundle.',
+      'yaml\LICENSE-yaml.tmbundle.txt'),
+    @('TOML',
+      'The grammar and language configuration for TOML are files of Even Better TOML, version 0.21.2 (https://github.com/tamasfe/taplo).',
+      'toml\LICENSE.md')
+)
+$g = New-Object System.Text.StringBuilder
+[void]$g.AppendLine('Third-party grammars in AtomaCode')
+[void]$g.AppendLine('==================================')
+[void]$g.AppendLine('')
+[void]$g.AppendLine('AtomaCode colours JSON, Markdown, YAML and TOML files with the grammars below,')
+[void]$g.AppendLine('which are compiled into the atomacode program unchanged.')
+[void]$g.AppendLine('')
+foreach ($s in $sections) {
+    [void]$g.AppendLine(('-' * 78))
+    [void]$g.AppendLine($s[0])
+    [void]$g.AppendLine($s[1])
+    [void]$g.AppendLine('')
+    [void]$g.AppendLine((Get-Content -LiteralPath (Join-Path $builtin $s[2]) -Raw -Encoding utf8).Trim())
+    [void]$g.AppendLine('')
+}
+$dest = Join-Path $root 'installer\third-party\grammars.txt'
+[System.IO.File]::WriteAllText($dest, $g.ToString().Replace("`r`n", "`n"), (New-Object System.Text.UTF8Encoding $false))
+Write-Host "wrote $dest ($($sections.Count) notices)"

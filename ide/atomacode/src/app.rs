@@ -421,10 +421,10 @@ impl App {
     /// Reads the installed extensions (ADR 0020) and gives their languages to the editors.
     /// A broken extension or grammar is skipped and reported in Output.
     fn load_extensions(&mut self) {
-        let Some(dir) = self.state.as_deref().map(crate::ext::dir) else {
-            return;
-        };
-        let (found, mut problems) = crate::ext::scan(&dir);
+        let dir = self.state.as_deref().map(crate::ext::dir);
+        let (mut found, mut problems) = dir.as_deref().map(crate::ext::scan).unwrap_or_default();
+        // The built-in ones last: an installed extension for the same language wins.
+        found.extend(crate::ext::builtin());
         let (grammars, more) = crate::grammar::Grammars::new(&found);
         problems.extend(more);
         for p in problems {

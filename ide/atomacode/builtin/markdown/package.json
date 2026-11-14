@@ -1,0 +1,19 @@
+{
+  "name": "markdown",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "Markdown",
+  "description": "Colours for Markdown files. The grammar is VS Code's.",
+  "contributes": {
+    "languages": [
+      {
+        "id": "markdown",
+        "extensions": [".md", ".mkd", ".mdwn", ".mdown", ".markdown", ".markdn", ".mdtxt", ".mdtext", ".workbook"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "markdown", "scopeName": "text.html.markdown", "path": "./markdown.tmLanguage.json" }
+    ]
+  }
+}

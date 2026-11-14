@@ -49,7 +49,7 @@ AtomaCode reads extensions in VS Code's format and uses their data: today, their
 
 **Install from VSIX…** installs a `.vsix` file you already have. Searching needs `curl`, which Windows 10, macOS and most Linux systems include.
 
-A file whose language has no extension installed is shown without colours.
+Luau, JSON, Markdown, YAML and TOML are built in. A file of any other language is shown without colours until its extension is installed.
 
 Problems with an extension are listed in **Output › AtomaCode**. An extension marked `Has code that AtomaCode doesn't run` still gives its languages and grammars.
 

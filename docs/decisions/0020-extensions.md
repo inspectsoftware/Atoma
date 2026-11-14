@@ -1,8 +1,9 @@
 # ADR 0020: Extensions
 
-- Status: **partly accepted** 2026-11-14.
-  - Accepted by the owner: the model (decision 1), the registry (decision 5), the first contribution points (decision 2) and the highlighting engine (decision 7).
-  - **Proposed, for the owner to confirm before M14c:** AtomaCode's own manifest entries and the built-in server list (decisions 3 and 4). They are a public format.
+- Status: **accepted** 2026-11-14. The owner chose, in three rounds:
+  - the model (decision 1), the registry (decision 5), the first contribution points (decision 2) and the highlighting engine (decision 7);
+  - AtomaCode's own manifest entries with programs on `PATH` only (decision 3), and the built-in server list that starts a server when its program is found (decision 4);
+  - grammars for JSON, Markdown, YAML and TOML built in, after a licence check (decision 11).
 - Date: 2026-11-14
 - Decided by: project owner
 - Context:
@@ -35,7 +36,7 @@
    - AtomaCode's own entries (decision 3).
    - Everything else is ignored without an error: commands, views, keybindings, menus, icon themes, debuggers, settings.
 
-3. **AtomaCode's own entries live in a top-level `atomacode` object** (proposed). They cover what VS Code does in JavaScript:
+3. **AtomaCode's own entries live in a top-level `atomacode` object.** They cover what VS Code does in JavaScript:
 
    ```json
    "atomacode": {
@@ -57,7 +58,7 @@
    - **AtomaCode asks before the first run** of each program an installed extension names, showing the extension and the whole command line: `Start` or `Don't start`. The answer is kept in `extension-programs.toml` in the config folder.
    - User settings win: `[lsp.<name>]` and `[format]` override an extension's entry of the same name.
 
-4. **A built-in extension lists well-known language servers** (proposed).
+4. **A built-in extension lists well-known language servers.**
    - It is one manifest compiled into AtomaCode, in the same format: about a dozen servers by language id (rust-analyzer, gopls, clangd, pyright, typescript-language-server, and so on).
    - A server starts only when its program is on `PATH` and a file of its language opens. Nothing is downloaded.
    - It needs no confirmation, because it ships with AtomaCode.
@@ -106,6 +107,15 @@
 9. **Snippets** from extensions appear in the completion popup for their language. They insert as LSP snippets do (ADR 0012 decision 7): the first placeholder's text, with the caret at `$0`.
 
 10. **Problem matchers** from extensions can be named in `tasks.toml` (`matcher = "$name"`). Their patterns are JavaScript regular expressions; one that the `regex` crate can't compile is reported and skipped.
+
+11. **Four extensions are built in: JSON, Markdown, YAML and TOML** (owner, 2026-11-14).
+    - Every project has these files, and AtomaCode's own settings are TOML. Since decision 6 they would be plain without an install.
+    - They are compiled into the program (`ext.rs`, `BUILTIN`), so the installers need no new files. They add about 100 KB.
+    - Each manifest is AtomaCode's own (`atomacode.json` and so on). The grammars and language configurations are third-party files, unchanged:
+      - JSON, Markdown and YAML from VS Code's extensions 1.95.3: MIT, Microsoft. The Markdown grammar builds on markdown.tmbundle (the TextMate bundle licence); the YAML grammar is converted from yaml.tmbundle (MIT, FichteFoll) [V, `cgmanifest.json` of each extension in microsoft/vscode at tag 1.95.3].
+      - TOML from Even Better TOML 0.21.2: MIT, Ferenc Tamás [V, the `LICENSE.md` in its `.vsix`].
+    - Their notices ship in `third-party/grammars.txt`. `ide/atomacode/builtin/README.md` records where each file comes from and how to update it.
+    - They are listed in the Extensions view as `Built into AtomaCode.` and can't be uninstalled. An installed extension for the same language wins over them.
 
 ## Build order
 

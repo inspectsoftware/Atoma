@@ -22,6 +22,8 @@ pub struct Extension {
     pub dir: PathBuf,
     /// It has `main` or `browser`: code that AtomaCode doesn't run.
     pub has_code: bool,
+    /// Compiled into AtomaCode (`BUILTIN`): it can't be uninstalled.
+    pub builtin: bool,
     pub languages: Vec<Language>,
     pub grammars: Vec<Grammar>,
 }
@@ -45,7 +47,105 @@ pub struct Grammar {
     pub language: Option<String>,
     pub scope: String,
     pub path: PathBuf,
+    /// The grammar's text, for a built-in extension: `path` is then only a name.
+    pub embedded: Option<&'static str>,
     pub inject_to: Vec<String>,
+}
+
+/// A built-in extension's files: (path inside it, content).
+type Files = &'static [(&'static str, &'static str)];
+
+/// The extensions compiled into AtomaCode (ADR 0020 decision 11): colours for file types
+/// every project has. Each manifest is AtomaCode's own; the grammars and language
+/// configurations are third-party files (`builtin/README.md`).
+const BUILTIN: &[(&str, Files)] = &[
+    (
+        "atomacode.json",
+        &[
+            ("package.json", include_str!("../builtin/json/package.json")),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/json/language-configuration.json"),
+            ),
+            (
+                "JSON.tmLanguage.json",
+                include_str!("../builtin/json/JSON.tmLanguage.json"),
+            ),
+            (
+                "JSONC.tmLanguage.json",
+                include_str!("../builtin/json/JSONC.tmLanguage.json"),
+            ),
+            (
+                "JSONL.tmLanguage.json",
+                include_str!("../builtin/json/JSONL.tmLanguage.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.markdown",
+        &[
+            (
+                "package.json",
+                include_str!("../builtin/markdown/package.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/markdown/language-configuration.json"),
+            ),
+            (
+                "markdown.tmLanguage.json",
+                include_str!("../builtin/markdown/markdown.tmLanguage.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.toml",
+        &[
+            ("package.json", include_str!("../builtin/toml/package.json")),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/toml/language-configuration.json"),
+            ),
+            (
+                "toml.tmLanguage.json",
+                include_str!("../builtin/toml/toml.tmLanguage.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.yaml",
+        &[
+            ("package.json", include_str!("../builtin/yaml/package.json")),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/yaml/language-configuration.json"),
+            ),
+            (
+                "yaml.tmLanguage.json",
+                include_str!("../builtin/yaml/yaml.tmLanguage.json"),
+            ),
+        ],
+    ),
+];
+
+/// The built-in extensions. They come after the installed ones, so an installed extension
+/// for the same language wins.
+pub fn builtin() -> Vec<Extension> {
+    BUILTIN
+        .iter()
+        .filter_map(|(id, files)| {
+            let dir = Path::new("(built in)").join(id);
+            // A test checks that each one loads with no problem.
+            let mut e = load(&dir, Some(files), &mut Vec::new()).ok()?;
+            e.builtin = true;
+            Some(e)
+        })
+        .collect()
+}
+
+fn embedded(files: Files, rel: &str) -> Option<&'static str> {
+    let rel = rel.trim_start_matches("./");
+    files.iter().find(|(name, _)| *name == rel).map(|f| f.1)
 }
 
 #[derive(Deserialize, Default)]
@@ -130,7 +230,7 @@ pub fn scan(dir: &Path) -> (Vec<Extension>, Vec<String>) {
         .collect();
     dirs.sort();
     for d in dirs {
-        match load(&d, &mut problems) {
+        match load(&d, None, &mut problems) {
             Ok(e) => found.push(e),
             Err(e) => problems.push(format!("Extension {}: {e}", name_of(&d))),
         }
@@ -152,9 +252,21 @@ fn inside(dir: &Path, rel: &str) -> Option<PathBuf> {
         .then(|| dir.join(rel))
 }
 
-fn load(dir: &Path, problems: &mut Vec<String>) -> Result<Extension, String> {
-    let text = std::fs::read_to_string(dir.join("package.json"))
-        .map_err(|e| format!("can't read package.json: {e}"))?;
+/// Reads the extension in `dir`, or the built-in one whose files are `files`.
+fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<Extension, String> {
+    // One of its files, by the path its manifest gives.
+    let read = |rel: &str| -> Result<String, String> {
+        match files {
+            Some(f) => embedded(f, rel)
+                .map(str::to_owned)
+                .ok_or_else(|| "it isn't in the extension".to_owned()),
+            None => {
+                let path = inside(dir, rel).ok_or("it points outside the extension")?;
+                std::fs::read_to_string(path).map_err(|e| format!("can't read it: {e}"))
+            }
+        }
+    };
+    let text = read("package.json").map_err(|e| format!("package.json: {e}"))?;
     let m: Manifest = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|e| format!("package.json: {e}"))?;
     if m.name.is_empty() || m.publisher.is_empty() {
@@ -168,10 +280,8 @@ fn load(dir: &Path, problems: &mut Vec<String>) -> Result<Extension, String> {
         .filter(|l| !l.id.is_empty())
         .map(|l| {
             let comment = l.configuration.as_deref().and_then(|c| {
-                let read = inside(dir, c)
-                    .ok_or_else(|| "it points outside the extension".to_owned())
-                    .and_then(|p| line_comment(&p));
-                read.unwrap_or_else(|e| {
+                let found = read(c).and_then(|text| line_comment(&text));
+                found.unwrap_or_else(|e| {
                     problems.push(format!("Extension {id}: {c}: {e}"));
                     None
                 })
@@ -199,12 +309,13 @@ fn load(dir: &Path, problems: &mut Vec<String>) -> Result<Extension, String> {
                 language: g.language,
                 scope: g.scope_name,
                 path,
+                embedded: files.and_then(|f| embedded(f, &g.path)),
                 inject_to: g.inject_to,
             })
         })
         .collect();
     // `%key%` texts are in package.nls.json, as a string or as `{ "message": … }`.
-    let nls: serde_json::Value = std::fs::read_to_string(dir.join("package.nls.json"))
+    let nls: serde_json::Value = read("package.nls.json")
         .ok()
         .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
         .unwrap_or_default();
@@ -223,16 +334,16 @@ fn load(dir: &Path, problems: &mut Vec<String>) -> Result<Extension, String> {
         version: m.version,
         dir: dir.to_path_buf(),
         has_code: m.main.is_some() || m.browser.is_some(),
+        builtin: false,
         languages,
         grammars,
     })
 }
 
-/// `comments.lineComment` of a language configuration file: a string, or `{ "comment": … }`.
-fn line_comment(path: &Path) -> Result<Option<String>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("can't read it: {e}"))?;
+/// `comments.lineComment` of a language configuration: a string, or `{ "comment": … }`.
+fn line_comment(text: &str) -> Result<Option<String>, String> {
     let v: serde_json::Value =
-        serde_json::from_str(&strip_jsonc(&text)).map_err(|e| e.to_string())?;
+        serde_json::from_str(&strip_jsonc(text)).map_err(|e| e.to_string())?;
     let c = &v["comments"]["lineComment"];
     Ok(c.as_str()
         .or_else(|| c["comment"].as_str())
@@ -435,7 +546,7 @@ pub mod tests {
         assert!(
             problems
                 .iter()
-                .any(|p| p.contains("can't read package.json"))
+                .any(|p| p.contains("package.json: can't read it"))
         );
         assert!(
             problems

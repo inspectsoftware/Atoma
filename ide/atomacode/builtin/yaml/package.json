@@ -1,0 +1,19 @@
+{
+  "name": "yaml",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "YAML",
+  "description": "Colours for YAML files. The grammar is VS Code's.",
+  "contributes": {
+    "languages": [
+      {
+        "id": "yaml",
+        "extensions": [".yaml", ".yml", ".eyaml", ".eyml", ".cff"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "yaml", "scopeName": "source.yaml", "path": "./yaml.tmLanguage.json" }
+    ]
+  }
+}

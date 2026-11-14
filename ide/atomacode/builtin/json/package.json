@@ -1,0 +1,29 @@
+{
+  "name": "json",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "JSON",
+  "description": "Colours for JSON, JSON with comments and JSON Lines files. The grammars are VS Code's.",
+  "contributes": {
+    "languages": [
+      {
+        "id": "json",
+        "extensions": [".json", ".bowerrc", ".jscsrc", ".webmanifest", ".js.map", ".css.map", ".ts.map", ".har", ".jslintrc", ".jsonld", ".geojson", ".ipynb", ".vuerc"],
+        "filenames": ["composer.lock", ".watchmanconfig"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "jsonc",
+        "extensions": [".jsonc", ".eslintrc", ".eslintrc.json", ".jsfmtrc", ".jshintrc", ".swcrc", ".hintrc", ".babelrc", ".code-workspace"],
+        "filenames": ["babel.config.json", ".babelrc.json", ".ember-cli", "typedoc.json"],
+        "configuration": "./language-configuration.json"
+      },
+      { "id": "jsonl", "extensions": [".jsonl"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "json", "scopeName": "source.json", "path": "./JSON.tmLanguage.json" },
+      { "language": "jsonc", "scopeName": "source.json.comments", "path": "./JSONC.tmLanguage.json" },
+      { "language": "jsonl", "scopeName": "source.json.lines", "path": "./JSONL.tmLanguage.json" }
+    ]
+  }
+}

@@ -1457,6 +1457,8 @@ A result row is laid out as an installed row:
 | Code note | `Has code that AtomaCode doesn't run.`, only for an extension with `main` or `browser` | small, warn |
 | Action | outlined inline pill `UNINSTALL`, 4px below | |
 
+A built-in extension (ADR 0020 decision 11) comes after the installed ones. In place of the pill it has `Built into AtomaCode.` in small text.muted. `INSTALLED · {n}` counts the installed ones only, and the empty text shows while only built-in ones are listed.
+
 The list scrolls. Nothing in a row is clickable except its pill.
 
 **Status messages:** `Installing {file or id}…`, `Installed {id} {version}.` (for a file, with ` AtomaCode uses its data; its code doesn't run.` when the extension has code), `Couldn't install {file or id}: {reason}` (also a row in Output › AtomaCode), `Uninstalled {folder}.`, `Couldn't uninstall {folder}: {reason}`.

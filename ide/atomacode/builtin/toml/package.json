@@ -1,0 +1,20 @@
+{
+  "name": "toml",
+  "publisher": "atomacode",
+  "version": "0.21.2",
+  "displayName": "TOML",
+  "description": "Colours for TOML files, such as AtomaCode's own settings. The grammar is from Even Better TOML.",
+  "contributes": {
+    "languages": [
+      {
+        "id": "toml",
+        "extensions": [".toml"],
+        "filenames": ["Cargo.lock", "uv.lock"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "toml", "scopeName": "source.toml", "path": "./toml.tmLanguage.json" }
+    ]
+  }
+}
