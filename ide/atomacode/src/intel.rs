@@ -487,10 +487,11 @@ fn semantic_legend(c: &lsp_types::SemanticTokensServerCapabilities) -> Option<Le
 /// types, and the default library (`game`, `math`, `print`).
 fn semantic_colour(kind: &str, default_library: bool) -> Option<Color32> {
     match kind {
-        _ if default_library => Some(theme::SYN_BUILTIN()),
-        "function" | "method" => Some(theme::SYN_FUNCTION()),
+        // Through `theme::code`: these are drawn in the code view, over its theme.
+        _ if default_library => Some(theme::code(theme::Code::Builtin)),
+        "function" | "method" => Some(theme::code(theme::Code::Function)),
         "type" | "class" | "interface" | "enum" | "struct" | "typeParameter" | "namespace" => {
-            Some(theme::SYN_TYPE())
+            Some(theme::code(theme::Code::Type))
         }
         _ => None,
     }

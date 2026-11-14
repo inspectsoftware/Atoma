@@ -28,6 +28,17 @@ pub struct Extension {
     pub grammars: Vec<Grammar>,
     /// AtomaCode's own entries (ADR 0020 decision 3): programs it may start.
     pub programs: Vec<Program>,
+    /// Its colour themes (`contributes.themes`).
+    pub themes: Vec<ThemeRef>,
+}
+
+/// A colour theme an extension offers (ADR 0020 decision 8).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThemeRef {
+    pub label: String,
+    /// It is a dark theme (`uiTheme` `vs-dark` or `hc-black`).
+    pub dark: bool,
+    pub path: PathBuf,
 }
 
 /// What a program an extension names is for.
@@ -238,6 +249,16 @@ struct RawProgram {
 struct Contributes {
     languages: Vec<RawLanguage>,
     grammars: Vec<RawGrammar>,
+    themes: Vec<RawTheme>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawTheme {
+    label: String,
+    id: String,
+    ui_theme: String,
+    path: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -316,7 +337,7 @@ fn name_of(p: &Path) -> String {
 }
 
 /// `rel` inside `dir`, if it stays inside: a manifest must not point outside its extension.
-fn inside(dir: &Path, rel: &str) -> Option<PathBuf> {
+pub fn inside(dir: &Path, rel: &str) -> Option<PathBuf> {
     let rel = Path::new(rel);
     rel.components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
@@ -398,6 +419,19 @@ fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<
         found.map(str::to_owned).unwrap_or(s)
     };
     let title = text(m.display_name);
+    let themes = m
+        .contributes
+        .themes
+        .into_iter()
+        .filter_map(|t| {
+            let path = inside(dir, &t.path)?;
+            let label = [text(t.label), t.id, name_of(&path)]
+                .into_iter()
+                .find(|l| !l.is_empty())?;
+            let dark = matches!(t.ui_theme.as_str(), "vs-dark" | "hc-black");
+            Some(ThemeRef { label, dark, path })
+        })
+        .collect();
     let mut programs = Vec::new();
     for (kind, list) in [
         (ProgramKind::Server, m.atomacode.language_servers),
@@ -421,6 +455,7 @@ fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<
         languages,
         grammars,
         programs,
+        themes,
     })
 }
 
@@ -497,6 +532,50 @@ pub fn set_allowed(config: &Path, e: &Extension, on: bool) -> std::io::Result<()
     std::fs::create_dir_all(config)?;
     let text = toml::to_string(&AllowFile { allowed: list }).map_err(std::io::Error::other)?;
     crate::files::write_atomic(&config.join(ALLOW_FILE), text.as_bytes())
+}
+
+/// The file in the config folder that names the colour theme in use.
+const THEME_FILE: &str = "colour-theme.toml";
+
+/// The colour theme the user chose: its extension's id and its label.
+#[derive(serde::Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ThemeChoice {
+    pub extension: String,
+    pub label: String,
+}
+
+/// The chosen colour theme, if one is set and readable.
+pub fn chosen_theme(config: &Path) -> Option<ThemeChoice> {
+    let text = std::fs::read_to_string(config.join(THEME_FILE)).ok()?;
+    toml::from_str(&text).ok()
+}
+
+/// Keeps the choice, or forgets it for `None`: AtomaCode's own colours.
+pub fn set_chosen_theme(config: &Path, choice: Option<&ThemeChoice>) -> std::io::Result<()> {
+    let file = config.join(THEME_FILE);
+    let Some(choice) = choice else {
+        return match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    std::fs::create_dir_all(config)?;
+    let text = toml::to_string(choice).map_err(std::io::Error::other)?;
+    crate::files::write_atomic(&file, text.as_bytes())
+}
+
+/// The theme `choice` names among `extensions`, while its extension is installed.
+pub fn find_theme<'a>(extensions: &'a [Extension], choice: &ThemeChoice) -> Option<&'a ThemeRef> {
+    let e = extensions.iter().find(|e| e.id == choice.extension)?;
+    e.themes.iter().find(|t| t.label == choice.label)
+}
+
+/// Whether the colour theme in use is a dark one, read before the app exists: AtomaCode's
+/// own light or dark look follows it (ADR 0020 decision 8).
+pub fn chosen_theme_is_dark(config: Option<&Path>, state: Option<&Path>) -> Option<bool> {
+    let choice = chosen_theme(config?)?;
+    let (found, _) = scan(&dir(state?));
+    find_theme(&found, &choice).map(|t| t.dark)
 }
 
 /// The files `p` is for: its own endings, and for each of its languages the simple endings
@@ -823,6 +902,58 @@ pub mod tests {
         assert_eq!(allow_key(tools, server), "acme.tools|toy-ls --stdio");
         set_allowed(&config, tools, false).unwrap();
         assert_eq!(allowed(&config), Vec::<String>::new());
+    }
+
+    #[test]
+    fn themes_are_listed_and_the_choice_is_kept() {
+        let t = Temp::new("themes");
+        let dir = t.0.join("extensions").join("acme.looks-1.0.0");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            r#"{ "name": "looks", "publisher": "acme", "contributes": { "themes": [
+                { "label": "Night", "uiTheme": "vs-dark", "path": "./themes/night.json" },
+                { "id": "day", "uiTheme": "vs", "path": "./themes/day.json" },
+                { "uiTheme": "hc-black", "path": "./themes/contrast.json" },
+                { "label": "Outside", "path": "../../other.json" } ] } }"#,
+        )
+        .unwrap();
+        let (found, problems) = scan(&t.0.join("extensions"));
+        assert_eq!(problems, Vec::<String>::new());
+        // The label, else the id, else the file's name; a path outside is dropped.
+        let got: Vec<(&str, bool)> = found[0]
+            .themes
+            .iter()
+            .map(|t| (t.label.as_str(), t.dark))
+            .collect();
+        assert_eq!(
+            got,
+            [("Night", true), ("day", false), ("contrast.json", true)]
+        );
+        assert_eq!(found[0].themes[0].path, dir.join("./themes/night.json"));
+
+        let config = t.0.join("config");
+        assert_eq!(chosen_theme(&config), None);
+        set_chosen_theme(&config, None).unwrap();
+        let night = ThemeChoice {
+            extension: "acme.looks".into(),
+            label: "Night".into(),
+        };
+        set_chosen_theme(&config, Some(&night)).unwrap();
+        assert_eq!(chosen_theme(&config), Some(night.clone()));
+        assert_eq!(find_theme(&found, &night).map(|t| t.dark), Some(true));
+        // Before the app exists, for its own light or dark look.
+        assert_eq!(chosen_theme_is_dark(Some(&config), Some(&t.0)), Some(true));
+        assert_eq!(chosen_theme_is_dark(Some(&config), None), None);
+        // A theme whose extension is gone is not found; forgetting the choice removes the file.
+        let gone = ThemeChoice {
+            extension: "acme.gone".into(),
+            label: "Night".into(),
+        };
+        assert!(find_theme(&found, &gone).is_none());
+        set_chosen_theme(&config, None).unwrap();
+        assert_eq!(chosen_theme(&config), None);
+        assert_eq!(chosen_theme_is_dark(Some(&config), Some(&t.0)), None);
     }
 
     #[test]

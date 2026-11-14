@@ -649,7 +649,7 @@ mod tests {
             return;
         };
         let (found, problems) = crate::ext::scan(&exts);
-        let (grammars, more) = crate::grammar::Grammars::new(&found);
+        let (grammars, more) = crate::grammar::Grammars::new(&found, None);
         for p in problems.iter().chain(&more) {
             println!("  {p}");
         }

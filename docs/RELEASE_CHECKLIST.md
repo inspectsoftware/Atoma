@@ -55,6 +55,12 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - install an extension that has code (for example a language-server extension): the view says its code doesn't run;
   - choose a file that is not a `.vsix`: the status bar says why, and nothing is installed;
   - **Uninstall** removes it, and the `.rs` file loses its Rust colours.
+- [ ] Colour themes (ADR 0020 decision 8):
+  - install `vscode.theme-monokai` and choose **Use**: the open code takes Monokai's colours at once, and the status bar says what follows at the next start;
+  - restart: the whole window is dark;
+  - a light theme (for example `Quiet Light` from `vscode.theme-quietlight`): the code is readable, and the selection and the current line are visible;
+  - a `.luau` file is recoloured too;
+  - **Use AtomaCode's colours** goes back; uninstalling the theme's extension while it is in use goes back too.
 - [ ] Known language servers (ADR 0020 decision 4). None was run during development, so this is their first real test:
   - with `rust-analyzer` installed (`rustup component add rust-analyzer`), open a `.rs` file in a Cargo project: a `rust-analyzer` chip appears, then diagnostics and completion;
   - without it (or with only rustup's stub), the same file shows no error and no chip;

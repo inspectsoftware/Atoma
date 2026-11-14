@@ -126,9 +126,15 @@
    - **Colours come from theme matching.** AtomaCode's Paper and Ink syntax colours (§3.6) are written as a built-in theme in VS Code's format, and the engine matches a token's scopes against it as VS Code would. An extension's colour theme replaces that theme (decision 8).
    - **Not supported:** grammars in plist format (3 of 66 grammar files in research 0010's sample).
 
-8. **Colour themes.** `[editor] color_theme = "<label>"` picks a theme from an installed extension.
-   - It sets the syntax colours, and the code view's background, foreground, selection and current-line colours.
-   - The rest of AtomaCode keeps its own design (ADR 0015).
+8. **Colour themes.** A theme from an installed extension (`contributes.themes`) recolours the code view. The rest of AtomaCode keeps its own design (ADR 0015).
+   - **Choosing one:** the Extensions view lists each theme under its extension with **Use**; the one in use reads `IN USE`. **Use AtomaCode's colours** at the top goes back. The choice is kept in `colour-theme.toml` in the config folder, by extension id and label. It is not a settings key: AtomaCode does not rewrite the user's settings file.
+   - **What it sets** (`theme::Code`, read only by the code view):
+     - the sheet's background, foreground, current line, selection and line numbers, from `editor.background`, `editor.foreground`, `editor.lineHighlightBackground`, `editor.selectionBackground` and `editorLineNumber.foreground`. A colour with alpha is laid on the background;
+     - a grammar's tokens: each takes the theme's own colour and italics, matched by the engine as VS Code matches them;
+     - AtomaCode's own classes (Luau, and the language server's semantic colours): each takes the theme's colour for a scope that stands for it, `keyword.control` for keywords and so on.
+   - **The file:** a theme may hold comments and trailing commas, and may `include` another file of its extension, up to 8 deep. An older theme's rule without a scope gives the default colours.
+   - **It applies at once to the code.** AtomaCode's own light or dark look is chosen at start (ADR 0015), so with a theme of the other kind the rest of the window follows at the next start, and the status bar says so. At start, a theme in use decides that look, before the `theme` setting.
+   - **Not supported:** colours in a `.tmTheme` file; bold and underline; `semanticTokenColors`; every other UI colour of a theme.
 
 9. **Snippets** from extensions appear in the completion popup for their language. They insert as LSP snippets do (ADR 0012 decision 7): the first placeholder's text, with the caret at `$0`.
 

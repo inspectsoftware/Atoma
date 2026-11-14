@@ -588,6 +588,18 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M14e, colour themes from extensions, 2026-11-14** (ADR 0020 decision 8):
+    - **`theme::Code`:** thirteen code-view colours (the sheet's background, foreground, current line, selection and line numbers, and the eight syntax classes) are read through `theme::code`. A colour theme replaces any of them with `theme::set_code_colours`; every other surface keeps its own tokens.
+      - The code view now paints its own sheet. Luau's colours and the language server's semantic colours go through the same hook, so a theme recolours them too.
+    - **`grammar::load_theme`:** reads a theme file with its `include` chain (comments and trailing commas allowed), and builds the engine's theme and the code-view colours. Alpha colours are laid on the background. A rule without a scope gives an older theme's default colours.
+    - **Tokens under a theme** are `Tok::Themed`: the theme's own colour and italics. A token in the theme's default colour stays plain, so semantic colours still land on it.
+    - **Choosing:** the Extensions view lists each theme with **Use**, shows the one in use, and offers **Use AtomaCode's colours**. The choice is in `colour-theme.toml` in the config folder. The code is recoloured at once.
+    - **AtomaCode's own look follows the theme's kind at start:** a dark theme gives the dark print, before the `theme` setting. Until the next start the status bar says `The rest of AtomaCode turns dark when it next starts.`
+    - **Tests:** 265 pass (4 new), 21 ignored, plus 2 integration tests. Clippy and fmt are clean. They cover the manifest's themes and the saved choice, a two-file theme with an include, an alpha colour and both hex forms, five themes that can't be used, themed tokens from a grammar, and the colour hook.
+    - **Benchmark** (release, this machine; the code view's paint changed): a Luau keystroke at 100,000 lines is median 0.19 ms, p95 4.88 ms, max 5.99 ms (0.21, 4.47 and 5.12 ms before; inside the run-to-run spread seen in M13). With the Rust grammar: a keystroke 0.23 ms median, and the jump to the middle 209 frames, max 6.38 ms. Both gates hold.
+    - **Checked in the running app:** VS Code's Monokai theme (`vscode.theme-monokai` 1.95.3 from Open VSX) on a Rust file: its background, pink keywords, italic storage words, yellow strings, purple numbers and orange `self`, with the view showing it in use (a `--screenshot` capture).
+    - **Not checked by hand:** clicking **Use** in the running app, and a light theme.
+    - **Not built:** bold and underline, `.tmTheme` colours, a theme's other UI colours.
   - **M14c, language servers and formatters from extensions, 2026-11-14** (ADR 0020 decisions 3 and 4):
     - **The `atomacode` entry** (`ext.rs`): an extension's `package.json` may name `languageServers` and `formatters`. Each has a command, arguments, and the files it is for, as `languages` (language ids) or `extensions` (file endings with their LSP language ids).
       - A command must be a program name or an absolute path. A relative path is refused and reported.

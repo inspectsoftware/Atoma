@@ -1505,7 +1505,7 @@ mod tests {
         .unwrap();
         let (found, problems) = crate::ext::scan(&t.0);
         assert_eq!(problems, Vec::<String>::new());
-        let (grammars, problems) = crate::grammar::Grammars::new(&found);
+        let (grammars, problems) = crate::grammar::Grammars::new(&found, None);
         assert_eq!(problems, Vec::<String>::new());
 
         let d = TempDir::new("grammars");

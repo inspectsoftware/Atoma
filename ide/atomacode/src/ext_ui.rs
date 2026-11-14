@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Frame, Id, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
-use crate::ext::{Extension, ProgramKind};
+use crate::ext::{Extension, ProgramKind, ThemeChoice};
 use crate::openvsx::{Found, Reply, Results};
 use crate::paint::{self, PillKind, PillSize};
 use crate::theme;
@@ -28,6 +28,8 @@ pub enum Action {
     Install(Found),
     /// Let the extension with this id start the programs it names, or take that back.
     Allow(String, bool),
+    /// Use this colour theme in the code view; `None` for AtomaCode's own colours.
+    UseTheme(Option<ThemeChoice>),
 }
 
 /// The view's own state: the search box, and what the registry answered.
@@ -55,6 +57,9 @@ pub fn summary(e: &Extension) -> String {
         .map(|p| p.name.as_str())
         .collect();
     match (ids.is_empty(), e.grammars.is_empty(), servers.is_empty()) {
+        (true, true, true) if e.programs.is_empty() && !e.themes.is_empty() => {
+            format!("Colour themes: {}", e.themes.len())
+        }
         (true, true, true) if e.programs.is_empty() => "Nothing AtomaCode uses yet.".to_owned(),
         (true, true, true) => format!("Formatters: {}", e.programs.len()),
         (true, true, false) => format!("Language servers: {}", servers.join(", ")),
@@ -127,6 +132,7 @@ impl View {
         ui: &mut Ui,
         extensions: &[Extension],
         allowed: &[String],
+        theme: Option<&ThemeChoice>,
         busy: bool,
     ) -> Option<Action> {
         let mut action = None;
@@ -159,7 +165,7 @@ impl View {
         if self.query.trim().chars().count() >= MIN_QUERY {
             self.results_ui(ui, extensions, &mut action);
         } else {
-            Self::installed_ui(ui, extensions, allowed, busy, &mut action);
+            Self::installed_ui(ui, extensions, allowed, theme, busy, &mut action);
         }
         action
     }
@@ -241,6 +247,7 @@ impl View {
         ui: &mut Ui,
         extensions: &[Extension],
         allowed: &[String],
+        theme: Option<&ThemeChoice>,
         busy: bool,
         action: &mut Option<Action>,
     ) {
@@ -262,6 +269,17 @@ impl View {
             };
             if paint::pill(ui, label, kind, PillSize::Inline).clicked() && !busy {
                 *action = Some(Action::InstallVsix);
+            }
+            if let Some(t) = theme {
+                ui.add_space(8.0);
+                ui.label(small(
+                    format!("Colour theme: {}", t.label),
+                    theme::TEXT_SECONDARY(),
+                ));
+                let back = "Use AtomaCode's colours";
+                if paint::pill(ui, back, PillKind::Outlined, PillSize::Inline).clicked() {
+                    *action = Some(Action::UseTheme(None));
+                }
             }
         });
         if extensions.iter().all(|e| e.builtin) {
@@ -296,6 +314,32 @@ impl View {
                         if e.builtin {
                             ui.label(small("Built into AtomaCode.", theme::TEXT_MUTED()));
                             return;
+                        }
+                        // Its colour themes, each with the pill that puts it to use.
+                        for t in &e.themes {
+                            let chosen =
+                                theme.is_some_and(|c| c.extension == e.id && c.label == t.label);
+                            ui.add_space(4.0);
+                            ui.label(small(
+                                format!("Colour theme: {}", t.label),
+                                theme::TEXT_SECONDARY(),
+                            ));
+                            let (pill, kind) = if chosen {
+                                ("In use", PillKind::Disabled)
+                            } else {
+                                ("Use", PillKind::Outlined)
+                            };
+                            let clicked = ui
+                                .push_id(&t.label, |ui| {
+                                    paint::pill(ui, pill, kind, PillSize::Inline).clicked()
+                                })
+                                .inner;
+                            if clicked && !chosen {
+                                *action = Some(Action::UseTheme(Some(ThemeChoice {
+                                    extension: e.id.clone(),
+                                    label: t.label.clone(),
+                                })));
+                            }
                         }
                         // The programs it names run only once the user allows them (ADR
                         // 0020 decision 3): the whole command line is shown first.
@@ -431,7 +475,7 @@ mod tests {
             };
             let mut asked = None;
             let mut out = ctx.run_ui(input, |ui| {
-                asked = View::default().ui(ui, &with_tools, allowed, false)
+                asked = View::default().ui(ui, &with_tools, allowed, None, false)
             });
             out.textures_delta.clear();
             assert_eq!(asked, None, "programs listed, {} allowed", allowed.len());
@@ -446,7 +490,7 @@ mod tests {
                 ..Default::default()
             };
             let mut asked = None;
-            let mut out = ctx.run_ui(input, |ui| asked = v.ui(ui, list, allowed, busy));
+            let mut out = ctx.run_ui(input, |ui| asked = v.ui(ui, list, allowed, None, busy));
             out.textures_delta.clear();
             asked
         };

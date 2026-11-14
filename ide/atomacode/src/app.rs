@@ -155,6 +155,8 @@ pub struct App {
     extensions: Vec<crate::ext::Extension>,
     /// The programs the user let installed extensions start (`extension-programs.toml`).
     allowed_programs: Vec<String>,
+    /// The colour theme in use in the code view (`colour-theme.toml`), while it loads.
+    colour_theme: Option<crate::ext::ThemeChoice>,
     /// The Extensions view's search state, and the Open VSX worker it asks.
     ext_view: crate::ext_ui::View,
     registry: crate::openvsx::Registry,
@@ -263,6 +265,7 @@ impl App {
             installing: None,
             extensions: Vec::new(),
             allowed_programs: Vec::new(),
+            colour_theme: None,
             ext_view: Default::default(),
             registry: crate::openvsx::Registry::new(&ctx),
             channel: 0,
@@ -455,7 +458,22 @@ impl App {
         let (mut found, mut problems) = dir.as_deref().map(crate::ext::scan).unwrap_or_default();
         // The built-in ones last: an installed extension for the same language wins.
         found.extend(crate::ext::builtin());
-        let (grammars, more) = crate::grammar::Grammars::new(&found);
+        // The colour theme the user chose (ADR 0020 decision 8), while its extension is
+        // installed and its file loads. Otherwise AtomaCode's own colours.
+        let choice = self.config.as_deref().and_then(crate::ext::chosen_theme);
+        let named = choice
+            .as_ref()
+            .and_then(|c| crate::ext::find_theme(&found, c));
+        let colour = named.and_then(|t| match crate::grammar::load_theme(t) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                problems.push(format!("Colour theme {}: {e}", t.label));
+                None
+            }
+        });
+        theme::set_code_colours(colour.as_ref().map_or(&[], |c| &c.code));
+        self.colour_theme = choice.filter(|_| colour.is_some());
+        let (grammars, more) = crate::grammar::Grammars::new(&found, colour.as_ref());
         problems.extend(more);
         for p in problems {
             self.log_text(Level::Warn, p);
@@ -496,6 +514,38 @@ impl App {
                     .any(|f| f.0 == ext)
             })
             .map(|(_, p)| (p.command.clone(), p.command.clone(), p.args.clone()))
+    }
+
+    /// Puts a colour theme to use in the code view, or AtomaCode's own colours for `None`.
+    /// The code is recoloured at once. AtomaCode's own light or dark look is chosen at
+    /// start (ADR 0015), so it follows a theme of the other kind the next time.
+    fn use_theme(&mut self, choice: Option<crate::ext::ThemeChoice>) {
+        let Some(config) = self.config.clone() else {
+            return;
+        };
+        if let Err(e) = crate::ext::set_chosen_theme(&config, choice.as_ref()) {
+            self.set_status(format!("Couldn't save the choice: {e}"), true);
+            return;
+        }
+        self.load_extensions();
+        let dark = choice
+            .as_ref()
+            .and_then(|c| crate::ext::find_theme(&self.extensions, c))
+            .map(|t| t.dark);
+        let (text, error) = match (&self.colour_theme, choice, dark) {
+            (Some(t), _, Some(dark)) if dark != theme::is_dark() => {
+                let kind = if dark { "dark" } else { "light" };
+                let rest = format!("The rest of AtomaCode turns {kind} when it next starts.");
+                (format!("Using {}. {rest}", t.label), false)
+            }
+            (Some(t), _, _) => (format!("Using {}.", t.label), false),
+            (None, Some(c), _) => {
+                let text = format!("{} couldn't be loaded. See Output › AtomaCode.", c.label);
+                (text, true)
+            }
+            (None, None, _) => ("Using AtomaCode's own colours.".to_owned(), false),
+        };
+        self.set_status(text, error);
     }
 
     /// Allows the programs of the extension `id`, or takes that back, and applies it.
@@ -2580,8 +2630,10 @@ impl App {
             use crate::ext_ui::Action;
             let busy = self.installing.is_some();
             let view = &mut self.ext_view;
-            match view.ui(ui, &self.extensions, &self.allowed_programs, busy) {
+            let theme = self.colour_theme.as_ref();
+            match view.ui(ui, &self.extensions, &self.allowed_programs, theme, busy) {
                 Some(Action::Allow(id, on)) => self.allow_programs(&id, on),
+                Some(Action::UseTheme(choice)) => self.use_theme(choice),
                 Some(Action::InstallVsix) => self.install_vsix(ctx),
                 Some(Action::Uninstall(folder)) => self.uninstall_extension(&folder),
                 Some(Action::Search(query)) => self.registry.search(&query),

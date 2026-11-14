@@ -397,7 +397,7 @@ Non-text contrast against bg.code: selection 1.45, current line 1.12, jump band 
 | Operator | `keyword.operator`, `punctuation`, `meta.brace` |
 | Default | everything else, and `meta.embedded` (code inside a string) |
 
-An extension's colour theme will replace this table (M14e).
+**With a colour theme in use** (ADR 0020 decision 8), this table and the colours above give way in the code view only: a grammar's tokens take the theme's own colours and italics; the nine classes (for Luau and for semantic colours) take the theme's colour for one scope each; and the sheet's background, foreground, current line, selection and line numbers come from the theme. A class or colour the theme does not set keeps its value from this section. The contrast figures above then no longer hold: they are the theme author's.
 
 ---
 
@@ -1456,6 +1456,12 @@ A result row is laid out as an installed row:
 | What is used | `Languages: {ids}`, or `Grammars: {n}`, or `Nothing AtomaCode uses yet.` | small, text.secondary |
 | Code note | `Has code that AtomaCode doesn't run.`, only for an extension with `main` or `browser` | small, warn |
 | Action | outlined inline pill `UNINSTALL`, 4px below | |
+
+**Colour themes (ADR 0020 decision 8).** An installed extension with themes has, for each one, 4px below the lines above: a small text.secondary line `Colour theme: {label}`, and an outlined inline pill `USE`. For the theme in use the pill is disabled and reads `IN USE`. An extension with themes and nothing else reads `Colour themes: {n}` on its "what is used" line.
+
+While a theme is in use, the header has, 8px under the install pill: `Colour theme: {label}` in small text.secondary, and an outlined inline pill `USE ATOMACODE'S COLOURS`.
+
+**Status messages:** `Using {label}.`; `Using {label}. The rest of AtomaCode turns {dark|light} when it next starts.`; `Using AtomaCode's own colours.`; `{label} couldn't be loaded. See Output › AtomaCode.`
 
 **Programs (ADR 0020 decision 3).** An installed extension that names language servers or formatters has, above its `UNINSTALL` pill, one small line for each program with its whole command line, and one pill for all of them:
 

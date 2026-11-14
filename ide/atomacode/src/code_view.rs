@@ -1077,6 +1077,9 @@ impl CodeView {
     ) {
         let painter = ui.painter().clone();
         let clip = ui.clip_rect();
+        // The sheet itself: the panel behind it has AtomaCode's own colour, which a colour
+        // theme (ADR 0020 decision 8) replaces here only.
+        painter.rect_filled(clip, 0.0, theme::code(theme::Code::Background));
         let rope = doc.rope();
         // Rows on screen, each showing one unfolded line (§4.29).
         let n_rows = self.folds.rows(rope.len_lines());
@@ -1103,7 +1106,7 @@ impl CodeView {
                 painter.rect_filled(
                     band(y, clip.left()..clip.right()),
                     0.0,
-                    theme::CODE_CURRENT(),
+                    theme::code(theme::Code::CurrentLine),
                 );
             }
             let g = self.galley(ui, rope, l, &m.font);
@@ -1122,7 +1125,11 @@ impl CodeView {
                 } else {
                     x_at(r.end)
                 };
-                painter.rect_filled(band(y, tx + x0..tx + x1), 0.0, theme::CODE_SELECTION());
+                painter.rect_filled(
+                    band(y, tx + x0..tx + x1),
+                    0.0,
+                    theme::code(theme::Code::Selection),
+                );
             }
             // Find matches on this line: a 1px amber outline (§4.21).
             let first_hit = self.highlights.partition_point(|h| h.end <= lr.start);
@@ -1153,7 +1160,7 @@ impl CodeView {
                     );
                 }
             }
-            painter.galley(pos2(tx, y), g.clone(), theme::SYN_DEFAULT());
+            painter.galley(pos2(tx, y), g.clone(), theme::code(theme::Code::Foreground));
             // A folded header: the `⋯` marker after its text; a click opens it (§4.29).
             if self.folds.is_folded_header(l) {
                 let r = Rect::from_min_size(
@@ -1217,19 +1224,16 @@ impl CodeView {
         self.accesskit(ui, doc, pos2(tx, rect.min.y + MARGIN), first..end, m);
         // The IME's uncommitted text at the caret, underlined, over the code after it.
         if let (Some(t), Some(c)) = (&self.preedit, caret_rect) {
-            let g = painter.layout_no_wrap(t.clone(), m.font.clone(), theme::TEXT_PRIMARY());
+            let ink = theme::code(theme::Code::Foreground);
+            let g = painter.layout_no_wrap(t.clone(), m.font.clone(), ink);
             let r = Rect::from_min_size(c.min, vec2(g.size().x + 2.0, LINE_H));
-            painter.rect_filled(r, 0.0, theme::BG_CODE());
-            painter.galley(pos2(r.min.x + 1.0, r.min.y), g, theme::TEXT_PRIMARY());
-            painter.hline(
-                r.x_range(),
-                r.bottom() - 2.0,
-                egui::Stroke::new(1.0, theme::TEXT_PRIMARY()),
-            );
+            painter.rect_filled(r, 0.0, theme::code(theme::Code::Background));
+            painter.galley(pos2(r.min.x + 1.0, r.min.y), g, ink);
+            painter.hline(r.x_range(), r.bottom() - 2.0, egui::Stroke::new(1.0, ink));
         }
         // The gutter, pinned to the viewport's left edge; text scrolled sideways slides under it.
         let gutter = Rect::from_x_y_ranges(clip.left()..=clip.left() + m.gutter_w, clip.y_range());
-        painter.rect_filled(gutter, 0.0, theme::BG_CODE());
+        painter.rect_filled(gutter, 0.0, theme::code(theme::Code::Background));
         let over_gutter = ui
             .input(|i| i.pointer.hover_pos())
             .is_some_and(|p| gutter.contains(p));
@@ -1253,12 +1257,12 @@ impl CodeView {
                     painter.rect_filled(
                         band(y, gutter.x_range().min..gutter.x_range().max),
                         0.0,
-                        theme::CODE_CURRENT(),
+                        theme::code(theme::Code::CurrentLine),
                     );
                 }
-                theme::TEXT_PRIMARY()
+                theme::code(theme::Code::Foreground)
             } else {
-                theme::TEXT_GUTTER()
+                theme::code(theme::Code::Gutter)
             };
             painter.text(
                 pos2(gutter.right() - CHEVRON_W - 8.0, y + LINE_H / 2.0),
@@ -2054,7 +2058,7 @@ mod tests {
         let t = Temp::new("view");
         write_toy(&t.0);
         let (found, _) = crate::ext::scan(&t.0);
-        let (grammars, _) = crate::grammar::Grammars::new(&found);
+        let (grammars, _) = crate::grammar::Grammars::new(&found, None);
         let toy = grammars.language(std::path::Path::new("a.toy")).unwrap();
         let mut h = Harness::new("fn a\nif b\nfn c\n");
         h.view

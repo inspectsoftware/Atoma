@@ -51,6 +51,12 @@ AtomaCode reads extensions in VS Code's format and uses their data: today, their
 
 Luau, JSON, Markdown, YAML and TOML are built in. A file of any other language is shown without colours until its extension is installed.
 
+### Colour themes
+
+A theme extension recolours the code. Search for one in the Extensions view (for example `monokai`, or `theme-defaults` for VS Code's own themes), install it, and choose **Use** under it in the list of installed extensions. **Use AtomaCode's colours** at the top of that list goes back.
+
+The theme applies to the code at once. The panels around the code keep AtomaCode's own look; with a dark theme in the light look (or the other way round), they change the next time AtomaCode starts.
+
 ### Completion and diagnostics in other languages
 
 AtomaCode knows 13 common language servers and starts one when you open a file of its language, if the program is already installed and on your `PATH`. It downloads nothing.

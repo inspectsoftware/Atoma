@@ -153,11 +153,17 @@ impl eframe::App for Boot {
         let ctx = ui.ctx().clone();
         match self {
             Boot::Start(args) => {
-                let dark = match settings::user_theme() {
+                // An extension's colour theme in use decides (ADR 0020 decision 8): a dark
+                // code sheet in the light print would not read as one design.
+                let themed = ext::chosen_theme_is_dark(
+                    settings::config_dir().as_deref(),
+                    settings::state_dir().as_deref(),
+                );
+                let dark = themed.unwrap_or_else(|| match settings::user_theme() {
                     settings::ThemeSetting::Light => false,
                     settings::ThemeSetting::Dark => true,
                     settings::ThemeSetting::System => ctx.system_theme() == Some(egui::Theme::Dark),
-                };
+                });
                 theme::choose(&ctx, dark);
                 *self = Boot::Chosen(args.take());
                 ctx.request_repaint();

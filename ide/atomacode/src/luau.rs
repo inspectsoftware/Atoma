@@ -35,6 +35,15 @@ pub enum Tok {
     Type,
     /// Operators, punctuation and the `{` `}` of backtick interpolation.
     Op,
+    /// A grammar's token under an extension's colour theme (ADR 0020 decision 8): its own
+    /// colour as `0xRRGGBB`, with [`Tok::ITALIC`] set for italics. The Luau lexer never
+    /// gives it.
+    Themed(u32),
+}
+
+impl Tok {
+    /// The bit of a [`Tok::Themed`] value that says italics.
+    pub const ITALIC: u32 = 1 << 24;
 }
 
 // §3.6 lists.
@@ -429,21 +438,27 @@ fn classify_name(b: &[u8], start: usize, end: usize, after_function: bool, alias
 /// The §3.6 text format of a token: its colour, `line_height = Some(theme::CODE_LINE)`, and
 /// italics for comments.
 pub fn text_format(t: Tok, font: &FontId) -> TextFormat {
+    use theme::Code;
+    // Through `theme::code`, so an extension's colour theme recolours Luau too.
     let color = match t {
-        Tok::Plain => theme::SYN_DEFAULT(),
-        Tok::Keyword => theme::SYN_KEYWORD(),
-        Tok::Str => theme::SYN_STRING(),
-        Tok::Num => theme::SYN_NUMBER(),
-        Tok::Comment => theme::SYN_COMMENT(),
-        Tok::Function => theme::SYN_FUNCTION(),
-        Tok::Builtin => theme::SYN_BUILTIN(),
-        Tok::Type => theme::SYN_TYPE(),
-        Tok::Op => theme::SYN_OPERATOR(),
+        Tok::Plain => theme::code(Code::Foreground),
+        Tok::Keyword => theme::code(Code::Keyword),
+        Tok::Str => theme::code(Code::Str),
+        Tok::Num => theme::code(Code::Num),
+        Tok::Comment => theme::code(Code::Comment),
+        Tok::Function => theme::code(Code::Function),
+        Tok::Builtin => theme::code(Code::Builtin),
+        Tok::Type => theme::code(Code::Type),
+        Tok::Op => theme::code(Code::Op),
+        Tok::Themed(v) => egui::Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8),
     };
     TextFormat {
         font_id: font.clone(),
         color,
-        italics: t == Tok::Comment,
+        italics: match t {
+            Tok::Themed(v) => v & Tok::ITALIC != 0,
+            _ => t == Tok::Comment,
+        },
         line_height: Some(theme::CODE_LINE),
         ..Default::default()
     }
@@ -651,6 +666,10 @@ mod tests {
         assert!(text_format(Tok::Comment, &font).italics);
         assert!(!text_format(Tok::Keyword, &font).italics);
         assert_eq!(text_format(Tok::Keyword, &font).color, theme::SYN_KEYWORD());
+        // A grammar's token under a colour theme: its own colour, italic by its bit.
+        let themed = text_format(Tok::Themed(0x10_20_30 | Tok::ITALIC), &font);
+        assert_eq!(themed.color, egui::Color32::from_rgb(0x10, 0x20, 0x30));
+        assert!(themed.italics && !text_format(Tok::Themed(0x10_20_30), &font).italics);
         assert_eq!(
             text_format(Tok::Plain, &font).line_height,
             Some(theme::CODE_LINE)

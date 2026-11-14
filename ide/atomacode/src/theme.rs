@@ -96,6 +96,65 @@ tokens! {
     SYN_OPERATOR = 0x5E5F6A, 0xA6A7AF;
 }
 
+/// The code view's colours that an extension's colour theme replaces (ADR 0020 decision 8).
+/// Only the code view reads them through [`code`]: every other surface keeps the tokens
+/// above, so the rest of AtomaCode keeps its own design (ADR 0015).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Code {
+    Background,
+    Foreground,
+    CurrentLine,
+    Selection,
+    /// Line numbers.
+    Gutter,
+    Keyword,
+    Str,
+    Num,
+    Comment,
+    Function,
+    Builtin,
+    Type,
+    Op,
+}
+
+/// The colour theme's value for each [`Code`], as `0xFF_RRGGBB`; 0 where it sets none.
+static CODE: [std::sync::atomic::AtomicU32; 13] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 13];
+
+/// A code-view colour: the colour theme's, else AtomaCode's own token.
+pub fn code(c: Code) -> Color32 {
+    match CODE[c as usize].load(Ordering::Relaxed) {
+        0 => match c {
+            Code::Background => BG_CODE(),
+            Code::Foreground => SYN_DEFAULT(),
+            Code::CurrentLine => CODE_CURRENT(),
+            Code::Selection => CODE_SELECTION(),
+            Code::Gutter => TEXT_GUTTER(),
+            Code::Keyword => SYN_KEYWORD(),
+            Code::Str => SYN_STRING(),
+            Code::Num => SYN_NUMBER(),
+            Code::Comment => SYN_COMMENT(),
+            Code::Function => SYN_FUNCTION(),
+            Code::Builtin => SYN_BUILTIN(),
+            Code::Type => SYN_TYPE(),
+            Code::Op => SYN_OPERATOR(),
+        },
+        v => hex(v),
+    }
+}
+
+/// Uses a colour theme's code-view colours from now on. What it doesn't list, and an empty
+/// list, go back to AtomaCode's own.
+pub fn set_code_colours(colours: &[(Code, Color32)]) {
+    for slot in &CODE {
+        slot.store(0, Ordering::Relaxed);
+    }
+    for (c, colour) in colours {
+        let rgb = u32::from(colour.r()) << 16 | u32::from(colour.g()) << 8 | u32::from(colour.b());
+        CODE[*c as usize].store(0xFF00_0000 | rgb, Ordering::Relaxed);
+    }
+}
+
 /// Connect-beam colours, head first; the tail fades to alpha 0 (§4.4).
 #[allow(non_snake_case)]
 pub fn BEAM() -> [Color32; 4] {
@@ -317,6 +376,19 @@ pub fn choose(ctx: &egui::Context, dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the gutter slot is touched: other tests read the syntax colours, and all tests
+    /// share these statics.
+    #[test]
+    fn a_colour_theme_replaces_only_what_it_lists() {
+        let gutter = Color32::from_rgb(1, 2, 3);
+        set_code_colours(&[(Code::Gutter, gutter)]);
+        assert_eq!(code(Code::Gutter), gutter);
+        assert_eq!(code(Code::Keyword), SYN_KEYWORD());
+        assert_eq!(code(Code::Background), BG_CODE());
+        set_code_colours(&[]);
+        assert_eq!(code(Code::Gutter), TEXT_GUTTER());
+    }
 
     // The print flag is global, so tests never flip it: other tests read tokens in parallel.
     #[test]

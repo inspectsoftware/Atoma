@@ -416,7 +416,7 @@ pub mod tests {
             }
         }
         let (found, problems) = crate::ext::scan(&t.0);
-        let (grammars, more) = crate::grammar::Grammars::new(&found);
+        let (grammars, more) = crate::grammar::Grammars::new(&found, None);
         for p in problems.iter().chain(&more) {
             println!("  problem: {p}");
         }

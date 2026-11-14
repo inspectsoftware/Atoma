@@ -48,6 +48,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - An entry's `languages` reach only simple file endings: a language known only by a whole file name or a compound ending (`.d.ts`) gets no server from them.
   - The programs of an extension are allowed all together, in the Extensions view. Nothing asks at the moment a file opens.
   - A missing known server is looked for again only after the settings or the extensions change, a folder opens, or **Restart language server**.
+- **Colour themes (ADR 0020 decision 8):**
+  - A theme recolours the code view only. Its other UI colours are not used, so the panels around the code keep AtomaCode's look.
+  - With a theme of the other kind (a dark theme in the light look), the rest of the window changes only at the next start.
+  - Bold and underline are not drawn. Themes whose colours are in a `.tmTheme` file don't load. A theme's `semanticTokenColors` are ignored.
+  - Luau and semantic colours take one theme colour for each of AtomaCode's eight classes; a class the theme has no rule for keeps AtomaCode's colour, which may not suit the theme's background.
+  - The find-match outline, the jump band, squiggles and the caret keep AtomaCode's colours. Their contrast on a theme's background was not checked.
+  - Code blocks in the agent panel and in hovers are not themed.
+  - A theme file edited on disk is read again only after the next install, uninstall or **Use**.
 - **Installing (`vsix.rs`):**
   - A download is not checked against Open VSX's signature or hash (ADR 0020 decision 5).
   - Archives over 4 GB (zip64) and archives with more than 20,000 entries or 512 MB unpacked are refused.
@@ -59,7 +67,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Grammars in plist format (`.tmLanguage`) are skipped with a message in Output. About 3 in 66 grammar files of popular extensions are plist [measured, research 0010].
   - The first pass over a large file is spread over frames, 4 ms each: jumping to the middle of 100,000 lines of Rust takes about 200 frames (820 ms of CPU) before that part is coloured [measured].
   - Lines over 20,000 bytes are drawn plain (`grammar.rs`, `MAX_LINE`), as in VS Code.
-  - Tokens get one of nine colour classes (`grammar.rs`, `CLASS_THEME`); bold and underline from a grammar's scopes aren't drawn. Real colour themes come in M14e.
+  - Without a colour theme, tokens get one of nine colour classes (`grammar.rs`, `CLASS_THEME`).
   - `filenamePatterns`, `firstLine` and `embeddedLanguages` in a manifest are not used. So a file is recognised by its name or ending only, and Ctrl+/ inside an embedded language uses the outer language's comment token.
   - With two extensions claiming one file type, the one whose folder name sorts first wins. There is no way to choose yet.
 - **A file with no grammar is drawn plain** (`editor.rs`, `apply_language`), where it used to get Luau's colours. AtomaCode ships Luau, JSON, Markdown, YAML and TOML; any other language needs its extension.

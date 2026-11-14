@@ -9,10 +9,13 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use egui::Color32;
 use irosashi::{Highlighter, HighlighterBuilder, Session, StateStack, Theme, TokenizeOptions};
+use serde_json::Value;
 
-use crate::ext::Extension;
+use crate::ext::{Extension, ThemeRef};
 use crate::luau::Tok;
+use crate::theme::Code;
 
 /// Lines longer than this many bytes are drawn plain, as VS Code does.
 const MAX_LINE: usize = 20_000;
@@ -82,7 +85,10 @@ pub struct Language {
 /// The languages and grammars of the installed extensions.
 pub struct Grammars {
     engine: Highlighter,
+    /// What token colours are matched against: the class theme, or a colour theme.
     theme: Arc<Theme>,
+    /// `theme` is an extension's colour theme: tokens take its colours as they are.
+    themed: bool,
     languages: Vec<Language>,
     /// File-name ending (`.rs`, `.d.ts`) to an index into `languages`.
     by_ending: HashMap<String, usize>,
@@ -99,8 +105,150 @@ pub type State = StateStack;
 pub struct Lexer {
     session: Session,
     theme: Arc<Theme>,
-    /// The class of each theme colour seen so far, by the colour's id.
+    themed: bool,
+    /// What each theme colour seen so far stands for, by the colour's id: a class, or under
+    /// a colour theme the colour itself.
     classes: Vec<Option<Tok>>,
+}
+
+/// An extension's colour theme, loaded (ADR 0020 decision 8).
+pub struct ColourTheme {
+    engine: Arc<Theme>,
+    /// The code view's colours it sets, for `theme::set_code_colours`.
+    pub code: Vec<(Code, Color32)>,
+}
+
+/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` as red, green, blue and alpha.
+fn parse_hex(text: &str) -> Option<[u8; 4]> {
+    let digits: Option<Vec<u8>> = text
+        .trim()
+        .strip_prefix('#')?
+        .chars()
+        .map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect();
+    let d = digits?;
+    let pair = |i: usize| d[i] * 16 + d[i + 1];
+    match d.len() {
+        3 => Some([d[0] * 17, d[1] * 17, d[2] * 17, 255]),
+        4 => Some([d[0] * 17, d[1] * 17, d[2] * 17, d[3] * 17]),
+        6 => Some([pair(0), pair(2), pair(4), 255]),
+        8 => Some([pair(0), pair(2), pair(4), pair(6)]),
+        _ => None,
+    }
+}
+
+/// `over` laid on `under` by its alpha: themes give selections and bands that way.
+fn blend(over: [u8; 4], under: Color32) -> Color32 {
+    let a = u32::from(over[3]);
+    let mix = |o: u8, u: u8| ((u32::from(o) * a + u32::from(u) * (255 - a)) / 255) as u8;
+    Color32::from_rgb(
+        mix(over[0], under.r()),
+        mix(over[1], under.g()),
+        mix(over[2], under.b()),
+    )
+}
+
+/// A theme file with the files it includes: its `colors`, then its token rules, parents
+/// first. Themes may hold comments and trailing commas.
+fn read_theme(
+    path: &Path,
+    depth: usize,
+) -> Result<(serde_json::Map<String, Value>, Vec<Value>), String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if depth > 8 {
+        return Err(format!("{name}: its includes nest too deeply"));
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{name}: can't read it: {e}"))?;
+    let v: Value = serde_json::from_str(&crate::ext::strip_jsonc(&text))
+        .map_err(|e| format!("{name}: {e}"))?;
+    let (mut colors, mut rules) = match v["include"].as_str() {
+        Some(rel) => {
+            let parent = path
+                .parent()
+                .and_then(|dir| crate::ext::inside(dir, rel))
+                .ok_or_else(|| format!("{name}: its include points outside the extension"))?;
+            read_theme(&parent, depth + 1)?
+        }
+        None => Default::default(),
+    };
+    if let Some(c) = v["colors"].as_object() {
+        colors.extend(c.clone());
+    }
+    match &v["tokenColors"] {
+        Value::Array(list) => rules.extend(list.iter().cloned()),
+        Value::String(_) => {
+            return Err(format!(
+                "{name}: its colours are in a .tmTheme file, which isn't supported"
+            ));
+        }
+        _ => {}
+    }
+    Ok((colors, rules))
+}
+
+/// Loads an extension's colour theme: the rules the engine matches tokens against, and the
+/// code view's own colours.
+pub fn load_theme(theme: &ThemeRef) -> Result<ColourTheme, String> {
+    let (mut colors, rules) = read_theme(&theme.path, 0)?;
+    // Older themes give the default colours in a rule without a scope.
+    if let Some(s) = rules
+        .iter()
+        .find(|r| r.get("scope").is_none())
+        .map(|r| &r["settings"])
+    {
+        for (key, from) in [
+            ("editor.foreground", "foreground"),
+            ("editor.background", "background"),
+        ] {
+            if let (false, Some(c)) = (colors.contains_key(key), s[from].as_str()) {
+                colors.insert(key.to_owned(), Value::String(c.to_owned()));
+            }
+        }
+    }
+    let json = serde_json::json!({
+        "name": theme.label,
+        "type": if theme.dark { "dark" } else { "light" },
+        "colors": colors,
+        "tokenColors": rules,
+    });
+    let engine = Theme::parse(&serde_json::to_vec(&json).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let colour = |key: &str| engine.colors().get(key).and_then(|c| parse_hex(c));
+    let own = crate::theme::BG_CODE();
+    let background = colour("editor.background").map(|c| blend(c, own));
+    let under = background.unwrap_or(own);
+    let mut code: Vec<(Code, Color32)> = background
+        .map(|c| (Code::Background, c))
+        .into_iter()
+        .collect();
+    for (key, slot) in [
+        ("editor.foreground", Code::Foreground),
+        ("editor.lineHighlightBackground", Code::CurrentLine),
+        ("editor.selectionBackground", Code::Selection),
+        ("editorLineNumber.foreground", Code::Gutter),
+    ] {
+        code.extend(colour(key).map(|c| (slot, blend(c, under))));
+    }
+    // AtomaCode's own token classes (Luau, and the language server's semantic colours) take
+    // the theme's colour for a scope that stands for each class.
+    for (scope, slot) in [
+        ("keyword.control", Code::Keyword),
+        ("string.quoted.double", Code::Str),
+        ("constant.numeric", Code::Num),
+        ("comment.line", Code::Comment),
+        ("entity.name.function", Code::Function),
+        ("support.function", Code::Builtin),
+        ("entity.name.type", Code::Type),
+        ("keyword.operator", Code::Op),
+    ] {
+        let found = engine.resolve(&["source", scope]).foreground;
+        let rgba = found.and_then(|id| parse_hex(engine.color(id)));
+        code.extend(rgba.map(|c| (slot, blend(c, under))));
+    }
+    Ok(ColourTheme {
+        engine: Arc::new(engine),
+        code,
+    })
 }
 
 /// The name a grammar gets in the engine. The engine looks names up in lower case.
@@ -139,8 +287,9 @@ fn grammar_bytes(g: &crate::ext::Grammar) -> Result<Vec<u8>, String> {
 impl Grammars {
     /// The registry for `extensions`. Problems come back as messages; a bad grammar is
     /// skipped on its own. With two claims on a language or a file type, the first
-    /// extension wins.
-    pub fn new(extensions: &[Extension]) -> (Self, Vec<String>) {
+    /// extension wins. With `colour`, tokens take that colour theme's colours; without, one
+    /// of AtomaCode's nine classes.
+    pub fn new(extensions: &[Extension], colour: Option<&ColourTheme>) -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let mut builder = HighlighterBuilder::without_bundled_assets();
         let mut names = HashSet::new();
@@ -209,10 +358,14 @@ impl Grammars {
                 lang.grammar = Some(name);
             }
         }
-        let theme = Arc::new(Theme::parse(CLASS_THEME.as_bytes()).expect("the class theme parses"));
+        let theme = match colour {
+            Some(c) => c.engine.clone(),
+            None => Arc::new(Theme::parse(CLASS_THEME.as_bytes()).expect("the class theme parses")),
+        };
         let grammars = Grammars {
             engine,
             theme,
+            themed: colour.is_some(),
             languages,
             by_ending,
             by_name,
@@ -238,6 +391,7 @@ impl Grammars {
             Ok(session) => Some(Lexer {
                 session,
                 theme: self.theme.clone(),
+                themed: self.themed,
                 classes: Vec::new(),
             }),
             Err(e) => {
@@ -302,20 +456,36 @@ impl Lexer {
     }
 
     fn class(&mut self, scopes: irosashi::ScopeListId) -> Tok {
-        let Some(colour) = self.session.style(&self.theme, scopes).color else {
+        let style = self.session.style(&self.theme, scopes);
+        let Some(colour) = style.color else {
             return Tok::Plain;
         };
         let i = colour.as_u32() as usize;
         if self.classes.len() <= i {
             self.classes.resize(i + 1, None);
         }
-        *self.classes[i].get_or_insert_with(|| {
-            let hex = self.theme.color(colour).trim_start_matches('#');
-            usize::from_str_radix(hex, 16)
-                .ok()
-                .and_then(|n| CLASSES.get(n).copied())
-                .unwrap_or(Tok::Plain)
-        })
+        let themed = self.themed;
+        let known = *self.classes[i].get_or_insert_with(|| {
+            let hex = self.theme.color(colour);
+            if themed {
+                parse_hex(hex).map_or(Tok::Plain, |c| {
+                    Tok::Themed(u32::from(c[0]) << 16 | u32::from(c[1]) << 8 | u32::from(c[2]))
+                })
+            } else {
+                usize::from_str_radix(hex.trim_start_matches('#'), 16)
+                    .ok()
+                    .and_then(|n| CLASSES.get(n).copied())
+                    .unwrap_or(Tok::Plain)
+            }
+        });
+        let italic = style.font_style.is_italic();
+        match known {
+            // The theme's default colour, unstyled, is plain text: the language server's
+            // semantic colours land on plain text only.
+            Tok::Themed(_) if colour == self.theme.default_foreground_id() && !italic => Tok::Plain,
+            Tok::Themed(rgb) if italic => Tok::Themed(rgb | Tok::ITALIC),
+            other => other,
+        }
     }
 }
 
@@ -328,7 +498,7 @@ mod tests {
         write_toy(&t.0);
         let (found, problems) = crate::ext::scan(&t.0);
         assert_eq!(problems, Vec::<String>::new());
-        let (g, problems) = Grammars::new(&found);
+        let (g, problems) = Grammars::new(&found, None);
         assert_eq!(problems, Vec::<String>::new());
         g
     }
@@ -439,6 +609,120 @@ mod tests {
         );
     }
 
+    /// Writes a colour theme of two files into `dir`: `child.json` includes `base.json`.
+    fn write_theme(dir: &Path) -> ThemeRef {
+        std::fs::write(
+            dir.join("base.json"),
+            r##"{
+              // The parent: comments and trailing commas are allowed in themes.
+              "colors": { "editor.background": "#102030", "editor.foreground": "#d0d0d0",
+                          "editor.selectionBackground": "#ffffff80", },
+              "tokenColors": [
+                { "scope": "comment", "settings": { "foreground": "#808080", "fontStyle": "italic" } },
+                { "scope": ["keyword", "storage"], "settings": { "foreground": "#ff0000" } },
+              ],
+            }"##,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("child.json"),
+            r##"{ "include": "./base.json",
+                 "colors": { "editor.foreground": "#eeeeee", "editorLineNumber.foreground": "#445566" },
+                 "tokenColors": [
+                   { "scope": "string", "settings": { "foreground": "#0f0" } },
+                   { "scope": "keyword.control", "settings": { "foreground": "#0000FF" } } ] }"##,
+        )
+        .unwrap();
+        ThemeRef {
+            label: "Child".into(),
+            dark: true,
+            path: dir.join("child.json"),
+        }
+    }
+
+    #[test]
+    fn a_colour_theme_gives_the_code_views_colours_and_the_tokens() {
+        let t = Temp::new("theme");
+        let theme = load_theme(&write_theme(&t.0)).unwrap();
+        let rgb = Color32::from_rgb;
+        // The child's colours over its parent's; the selection's alpha laid on the
+        // background; the classes from the rule that fits each best.
+        assert_eq!(
+            theme.code,
+            [
+                (Code::Background, rgb(0x10, 0x20, 0x30)),
+                (Code::Foreground, rgb(0xee, 0xee, 0xee)),
+                (Code::Selection, rgb(135, 143, 151)),
+                (Code::Gutter, rgb(0x44, 0x55, 0x66)),
+                (Code::Keyword, rgb(0, 0, 255)),
+                (Code::Str, rgb(0, 255, 0)),
+                (Code::Comment, rgb(0x80, 0x80, 0x80)),
+                // `keyword.operator` has no rule of its own: the `keyword` rule fits it.
+                (Code::Op, rgb(255, 0, 0)),
+            ],
+            "nothing is said about the classes the theme has no rule for"
+        );
+
+        // A grammar's tokens take the theme's colours as they are.
+        write_toy(&t.0);
+        let (found, _) = crate::ext::scan(&t.0);
+        let (g, problems) = Grammars::new(&found, Some(&theme));
+        assert_eq!(problems, Vec::<String>::new());
+        let mut lexer = g.lexer(g.language(Path::new("a.toy")).unwrap()).unwrap();
+        let (toks, _) = lex(&mut lexer, &["fn x 12 \"s\" // c"]);
+        assert_eq!(
+            toks[0],
+            vec![
+                (0..2, Tok::Themed(0x0000ff)),
+                // No rule for a number: the default colour, so plain text.
+                (2..8, Tok::Plain),
+                (8..11, Tok::Themed(0x00ff00)),
+                (11..12, Tok::Plain),
+                (12..16, Tok::Themed(0x808080 | Tok::ITALIC)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_colour_theme_that_cannot_be_used_says_why() {
+        let t = Temp::new("theme-bad");
+        let theme = |name: &str, text: &str| {
+            std::fs::write(t.0.join(name), text).unwrap();
+            let r = ThemeRef {
+                label: name.into(),
+                dark: false,
+                path: t.0.join(name),
+            };
+            load_theme(&r).map(|_| ()).unwrap_err()
+        };
+        assert!(theme("tm.json", r#"{ "tokenColors": "./old.tmTheme" }"#).contains(".tmTheme"));
+        assert!(theme("out.json", r#"{ "include": "../x.json" }"#).contains("points outside"));
+        assert!(theme("gone.json", r#"{ "include": "./nope.json" }"#).contains("can't read it"));
+        assert!(theme("bad.json", "{ nope").starts_with("bad.json: "));
+        assert!(theme("loop.json", r#"{ "include": "./loop.json" }"#).contains("too deeply"));
+        // An older theme: the default colours are in a rule without a scope.
+        std::fs::write(
+            t.0.join("old.json"),
+            r##"{ "tokenColors": [ { "settings": { "foreground": "#123", "background": "#fff" } } ] }"##,
+        )
+        .unwrap();
+        let old = load_theme(&ThemeRef {
+            label: "Old".into(),
+            dark: false,
+            path: t.0.join("old.json"),
+        })
+        .unwrap();
+        assert_eq!(
+            old.code,
+            [
+                (Code::Background, Color32::from_rgb(255, 255, 255)),
+                (Code::Foreground, Color32::from_rgb(0x11, 0x22, 0x33)),
+            ]
+        );
+        assert_eq!(parse_hex("#ABCD"), Some([0xaa, 0xbb, 0xcc, 0xdd]));
+        assert_eq!(parse_hex("red"), None);
+    }
+
     /// The extensions compiled into AtomaCode: each loads, and each of its languages gets
     /// a grammar that colours a line.
     #[test]
@@ -460,7 +744,7 @@ mod tests {
                 .iter()
                 .all(|e| e.builtin && !e.has_code && !e.title.is_empty())
         );
-        let (g, problems) = Grammars::new(&builtin);
+        let (g, problems) = Grammars::new(&builtin, None);
         assert_eq!(problems, Vec::<String>::new());
         let lex = |file: &str, line: &str| {
             let language = g
@@ -522,7 +806,7 @@ mod tests {
         .unwrap();
         let (found, problems) = crate::ext::scan(&t.0);
         assert_eq!(problems, Vec::<String>::new());
-        let (g, problems) = Grammars::new(&found);
+        let (g, problems) = Grammars::new(&found, None);
         assert_eq!(problems.len(), 2, "{problems:#?}");
         assert!(problems[0].starts_with("Extension acme.bad: bad.json: "));
         assert_eq!(
