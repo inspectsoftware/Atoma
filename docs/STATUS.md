@@ -588,6 +588,21 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M14b part 2, Open VSX search and install, 2026-11-14** (ADR 0020 decisions 5 and 6):
+    - **`openvsx.rs`:** one worker thread, started on the first search or install, asks open-vsx.org through the system's `curl`.
+      - Requests are at least 400 ms apart. Of the searches waiting, only the newest is sent.
+      - `curl` is limited to HTTPS, redirects too, and to 512 MB a download. A JSON answer is read up to 8 MB.
+      - **Search:** `GET /api/-/search?query=…&size=30&sortBy=relevance`.
+      - **Install:** `GET /api/{namespace}/{name}`, then the download. The universal build is taken first, then this platform's, then the registry's default: AtomaCode runs nothing from an extension, so a platform build only adds programs it won't use.
+      - The download address must start with `https://`, because it becomes a `curl` argument. The namespace and name are checked before they go into an address. The installed id must be the one asked for.
+    - **The Extensions view** gained a search field, `Search Open VSX`. With two or more characters in it, the list shows results in place of what is installed.
+      - A search goes out when typing has rested for 500 ms. An answer to an older query is dropped.
+      - A result shows its name, id, version, download count and description, a warning for an unverified publisher or a deprecated extension, and **Install**, **Update**, or a disabled **Installed** or **Installing…**.
+    - **A file that no grammar claims is now drawn plain** (ADR 0020 decision 6). It was coloured as Luau. `.luau` and `.lua` keep the Luau lexer.
+    - **Tests:** 255 pass (4 new), 21 ignored, plus 2 integration tests. Clippy and fmt are clean. The parser tests use two results that open-vsx.org sent on 2026-11-14. No test in the normal run contacts the network.
+    - **Checked against the real registry** with the ignored `searches_and_installs_from_open_vsx`, once: a search answered in 0.25 s with 30 of 2,840 results, and `vscode.rust` 1.95.3 was installed 1.5 s after the start, in three requests [measured].
+    - **Not checked by hand:** typing in the search field and clicking **Install** in the running app.
+    - **M14b is complete.** Next is M14c, after the owner confirms the manifest format (ADR 0020 decisions 3 and 4).
   - **M14b part 1, install from a file and the Extensions view, 2026-11-14** (ADR 0020 decision 5):
     - **`vsix.rs`:** installs a `.vsix` with AtomaCode's own zip reader over `flate2`. It is a trust boundary:
       - it reads stored and deflated entries, and checks each one's length and CRC against the archive's list;

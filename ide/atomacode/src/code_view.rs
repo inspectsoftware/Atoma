@@ -35,11 +35,12 @@ const CHEVRON_W: f32 = 12.0;
 /// Lexing time per frame; lines past it are drawn plain until later frames lex them.
 const LEX_BUDGET: Duration = Duration::from_millis(4);
 
-/// What turns a line into tokens: AtomaCode's own Luau lexer, or an extension's grammar
-/// (ADR 0020).
+/// What turns a line into tokens: AtomaCode's own Luau lexer, an extension's grammar, or
+/// nothing, for a file of no known language (ADR 0020 decision 6).
 pub enum Lexer {
     Luau,
     Grammar(Box<crate::grammar::Lexer>),
+    Plain,
 }
 
 /// The lexer state between two lines.
@@ -47,6 +48,7 @@ pub enum Lexer {
 enum State {
     Luau(LexState),
     Grammar(crate::grammar::State),
+    Plain,
 }
 
 /// One lexed line: where each token ends (starts follow from the previous end) and the
@@ -223,10 +225,14 @@ impl CodeView {
         self.valid = 0;
     }
 
-    /// Whether an extension's grammar colours this view.
+    /// What colours this view: `"luau"`, `"grammar"` or `"plain"`.
     #[cfg(test)]
-    pub fn has_grammar(&self) -> bool {
-        matches!(self.lexer, Lexer::Grammar(_))
+    pub fn lexer_kind(&self) -> &'static str {
+        match self.lexer {
+            Lexer::Luau => "luau",
+            Lexer::Grammar(_) => "grammar",
+            Lexer::Plain => "plain",
+        }
     }
 
     /// The find matches to outline: sorted, non-overlapping char ranges.
@@ -426,6 +432,7 @@ impl CodeView {
             let start = match (l, &self.lexer) {
                 (0, Lexer::Luau) => State::Luau(LexState::default()),
                 (0, Lexer::Grammar(g)) => State::Grammar(g.initial()),
+                (0, Lexer::Plain) => State::Plain,
                 _ => self.lines[l - 1].end.clone(),
             };
             let hash = walk.next().map_or(0, |s| {
@@ -448,7 +455,7 @@ impl CodeView {
                     check = true;
                     State::Grammar(g.line(&text, s, l == 0, &mut self.scratch))
                 }
-                (Lexer::Grammar(g), State::Luau(_)) => {
+                (Lexer::Grammar(g), _) => {
                     // Not reached: `set_lexer` clears the lines of the lexer before.
                     let s = g.initial();
                     State::Grammar(g.line(&text, &s, l == 0, &mut self.scratch))
@@ -456,10 +463,16 @@ impl CodeView {
                 (Lexer::Luau, s) => {
                     let mut s = match s {
                         State::Luau(s) => s.clone(),
-                        State::Grammar(_) => LexState::default(),
+                        _ => LexState::default(),
                     };
                     luau::lex_line(&text, &mut s, &mut self.scratch);
                     State::Luau(s)
+                }
+                (Lexer::Plain, _) => {
+                    if !text.is_empty() {
+                        self.scratch.push((0..text.len(), Tok::Plain));
+                    }
+                    State::Plain
                 }
             };
             let spans = self.scratch.iter().map(|(r, t)| (r.end as u32, *t));

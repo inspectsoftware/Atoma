@@ -34,7 +34,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 ## AtomaCode extensions (ADR 0020, M14)
 
-- **There is no search for extensions yet.** `Install from VSIX…` takes a file you downloaded. Open VSX search and install is M14b part 2.
+- **Searching Open VSX (`openvsx.rs`):**
+  - It needs `curl` on `PATH`, as the Roblox definitions download does. Without it the view says so.
+  - Only the first 30 results of a search are shown; there is no next page. Narrow the query instead.
+  - Typing in the search field sends the query to open-vsx.org after half a second. Nothing is sent before the field is used.
+  - A result has no page of its own: no readme, licence, rating or icon.
+  - Results are not filtered to extensions AtomaCode can use. Most extensions on Open VSX are code, which AtomaCode doesn't run; such an extension installs and gives only its data.
 - **An extension's code never runs** (by design, ADR 0020). Its commands, views and its own language client do nothing. Only its languages and grammars are used so far.
 - **Installing (`vsix.rs`):**
   - A download is not checked against Open VSX's signature or hash (ADR 0020 decision 5).
@@ -50,7 +55,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Tokens get one of nine colour classes (`grammar.rs`, `CLASS_THEME`); bold and underline from a grammar's scopes aren't drawn. Real colour themes come in M14e.
   - `filenamePatterns`, `firstLine` and `embeddedLanguages` in a manifest are not used. So a file is recognised by its name or ending only, and Ctrl+/ inside an embedded language uses the outer language's comment token.
   - With two extensions claiming one file type, the one whose folder name sorts first wins. There is no way to choose yet.
-- **A file with no grammar is still coloured as Luau** (`editor.rs`, `apply_language`). It turns plain in M14b.
+- **A file with no grammar is drawn plain** (`editor.rs`, `apply_language`), where it used to get Luau's colours. JSON, TOML, Markdown and other files stay plain until their language's extension is installed: AtomaCode ships no grammar but Luau's.
 - **Enter's auto-indent and `end` handling use Luau's keywords in every language** (`editing.rs`).
 
 ## AtomaCode file operations and menus (§4.32)

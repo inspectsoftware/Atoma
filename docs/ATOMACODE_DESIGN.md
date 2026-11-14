@@ -1418,11 +1418,33 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 
 The fifth side view: `Extensions (Ctrl+Shift+X)`. Its glyph is three 5px blocks in an L with a fourth lifted off the corner. It is the one side view that works with no folder open.
 
-**Header.** 12px side padding, 8px above and below:
-- a micro label `INSTALLED · {n}` in text.muted;
-- 6px below it, an outlined inline pill `INSTALL FROM VSIX…`. While an install runs it is disabled and reads `INSTALLING…`.
+**Search field.** At the top, 12px side padding, 8px above and below: a single-line field with the hint `Search Open VSX`. With fewer than two characters in it, the view shows what is installed; with two or more, the search results.
 
-**Empty.** Under the header, in small text.secondary: `An extension adds a language: its file types and its colours. AtomaCode reads VS Code extensions (.vsix files) and never runs their code.`
+**Installed: header.** The same padding:
+- a micro label `INSTALLED · {n}` in text.muted;
+- 6px below it, an outlined inline pill `INSTALL FROM VSIX…`. While a file is being installed it is disabled and reads `INSTALLING…`.
+
+**Installed: empty.** Under the header, in small text.secondary: `An extension adds a language: its file types and its colours. AtomaCode reads VS Code extensions and never runs their code. Search above, or install a .vsix file.`
+
+**Results.** A search goes out when typing has rested for 500 ms.
+
+| State | Micro label, text.muted |
+|---|---|
+| Waiting for the rest or the answer | `SEARCHING OPEN-VSX.ORG…` |
+| Results, all shown | `OPEN-VSX.ORG · {n}` |
+| More than the 30 shown | `OPEN-VSX.ORG · FIRST {n} OF {total}` |
+| None | `NO EXTENSIONS FOUND ON OPEN-VSX.ORG` |
+| Failed | no label; the reason in small error text, such as `Open VSX couldn't be reached: {curl's message}` |
+
+A result row is laid out as an installed row:
+
+| Line | Text | Style |
+|---|---|---|
+| Name | `displayName`, else `name` | body semibold, text.primary |
+| Id | `{namespace.name} · {version} · {count} downloads`, the count as `999`, `324.8K` or `7.7M` | small, text.muted |
+| Description | it wraps | small, text.secondary |
+| Notes | `Its publisher isn't verified by Open VSX.`; `Deprecated by its publisher.` | small, warn |
+| Action | `INSTALL`; `UPDATE` when another version is installed; disabled `INSTALLED`; disabled `INSTALLING…` | outlined inline pill, 4px below |
 
 **A row per extension,** in folder-name order, each under a 1px line.hairline, with the header's padding:
 
@@ -1437,7 +1459,7 @@ The fifth side view: `Extensions (Ctrl+Shift+X)`. Its glyph is three 5px blocks 
 
 The list scrolls. Nothing in a row is clickable except its pill.
 
-**Status messages:** `Installing {file}…`, `Installed {id} {version}.` (with ` AtomaCode uses its data; its code doesn't run.` for an extension with code), `Couldn't install {file}: {reason}` (also a row in Output › AtomaCode), `Uninstalled {folder}.`, `Couldn't uninstall {folder}: {reason}`.
+**Status messages:** `Installing {file or id}…`, `Installed {id} {version}.` (for a file, with ` AtomaCode uses its data; its code doesn't run.` when the extension has code), `Couldn't install {file or id}: {reason}` (also a row in Output › AtomaCode), `Uninstalled {folder}.`, `Couldn't uninstall {folder}: {reason}`.
 
 **Commands:** `Show extensions` (Ctrl+Shift+X, View menu), `Install extension from VSIX…` (File menu).
 

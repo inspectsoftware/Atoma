@@ -35,6 +35,7 @@ mod lsp;
 mod luau;
 mod markdown;
 mod mcp;
+mod openvsx;
 mod output;
 mod paint;
 mod problems;

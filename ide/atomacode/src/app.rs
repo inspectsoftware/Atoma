@@ -153,6 +153,9 @@ pub struct App {
     installing: Option<std::sync::mpsc::Receiver<(String, Result<crate::vsix::Installed, String>)>>,
     /// The installed extensions, as last read.
     extensions: Vec<crate::ext::Extension>,
+    /// The Extensions view's search state, and the Open VSX worker it asks.
+    ext_view: crate::ext_ui::View,
+    registry: crate::openvsx::Registry,
     /// The Output channel shown: 0 AtomaCode (the default), 1 rustudio, then the agents' channels.
     channel: usize,
     /// The agent panel (§4.26) on the right dock, its visibility and width (ADR 0008).
@@ -257,6 +260,8 @@ impl App {
             definitions: None,
             installing: None,
             extensions: Vec::new(),
+            ext_view: Default::default(),
+            registry: crate::openvsx::Registry::new(&ctx),
             channel: 0,
             agent: AgentPanel::new(),
             show_agent: false,
@@ -549,6 +554,20 @@ impl App {
                     self.set_status("Downloaded Roblox type definitions. Luau restarted.", false);
                 }
                 Err(e) => self.set_status(e, true),
+            }
+        }
+        // Open VSX's answers (ADR 0020): search results go to the view; a finished install
+        // reads the extensions again.
+        for reply in self.registry.poll() {
+            let installed = matches!(reply, crate::openvsx::Reply::Installed(_, Ok(_)));
+            if let Some((text, error)) = self.ext_view.reply(reply) {
+                if installed {
+                    self.load_extensions();
+                }
+                if error {
+                    self.log_text(Level::Error, text.clone());
+                }
+                self.set_status(text, error);
             }
         }
         if let Some(rx) = &self.installing
@@ -2464,10 +2483,19 @@ impl App {
             );
         });
         if self.side_tab == EXT_VIEW {
+            use crate::ext_ui::Action;
             let busy = self.installing.is_some();
-            match crate::ext_ui::ui(ui, &self.extensions, busy) {
-                Some(crate::ext_ui::Action::InstallVsix) => self.install_vsix(ctx),
-                Some(crate::ext_ui::Action::Uninstall(folder)) => self.uninstall_extension(&folder),
+            match self.ext_view.ui(ui, &self.extensions, busy) {
+                Some(Action::InstallVsix) => self.install_vsix(ctx),
+                Some(Action::Uninstall(folder)) => self.uninstall_extension(&folder),
+                Some(Action::Search(query)) => self.registry.search(&query),
+                Some(Action::Install(found)) => match self.state.as_deref().map(crate::ext::dir) {
+                    Some(dir) => {
+                        self.registry.install(&found, &dir);
+                        self.set_status(format!("Installing {}…", found.id()), false);
+                    }
+                    None => self.set_status("There is no state folder on this system.", true),
+                },
                 None => {}
             }
             return;

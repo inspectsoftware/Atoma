@@ -48,7 +48,9 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - delete, then restore it from the Recycle Bin;
   - Open file and Save as.
 - [ ] Extensions (ADR 0020), as far as they are built:
-  - download `vscode.rust` from open-vsx.org, and install it with **Install from VSIX…** in the Extensions view (Ctrl+Shift+X): an open `.rs` file is coloured as Rust at once;
+  - in the Extensions view (Ctrl+Shift+X), search `rust language basics` and **Install** `vscode.rust`: an open `.rs` file is coloured as Rust at once, and the result's button reads `INSTALLED`;
+  - search with the network off: the view says Open VSX couldn't be reached;
+  - **Install from VSIX…** with a `.vsix` file you downloaded from open-vsx.org;
   - a `.luau` file still has its Luau colours;
   - install an extension that has code (for example a language-server extension): the view says its code doesn't run;
   - choose a file that is not a `.vsix`: the status bar says why, and nothing is installed;

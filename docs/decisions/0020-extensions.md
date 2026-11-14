@@ -67,6 +67,8 @@
    - **The Extensions view** (side bar, Ctrl+Shift+X) lists what is installed, and searches Open VSX.
      - Search: `GET /api/-/search`; details: `GET /api/{namespace}/{name}`; the file: `files.download`, or `downloads[<platform>]` for a platform build.
      - Requests go through the system's `curl` with `-L` (ADR 0012 decision 9), off the UI thread, at most one every 400 ms. Open VSX allows under 3 a second [V, research 0010 §3.1].
+     - `curl` sends its own default `User-Agent`: AtomaCode does not name itself or the user.
+     - **The universal build is installed when there is one,** then this platform's. A platform build differs by the programs inside it, which AtomaCode does not run.
    - **`Install from VSIX…`** takes a local file.
    - **The Microsoft Marketplace is never contacted:** its terms forbid it [V].
    - **Open VSX's free tier** is for individuals and open-source projects, and "not intended for commercial offerings" [V]. The owner chose it knowing this. If AtomaCode is ever sold, its terms need a second look.

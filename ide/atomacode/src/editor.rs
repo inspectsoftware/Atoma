@@ -1347,8 +1347,9 @@ fn view_for(
 /// Sets what a view takes from its file's type.
 /// - The line-comment token (§4.29): the language registry's (M12), then an extension's
 ///   language configuration, then the built-in table.
-/// - The lexer (ADR 0020 decision 6): an extension's grammar for its language. `.luau` and
-///   `.lua` keep AtomaCode's own lexer, and so does a file no grammar claims.
+/// - The lexer (ADR 0020 decision 6): `.luau` and `.lua` keep AtomaCode's own; another
+///   file gets the grammar an extension gives its language; a file no grammar claims is
+///   drawn plain.
 fn apply_language(
     view: &mut CodeView,
     path: &Path,
@@ -1376,7 +1377,8 @@ fn apply_language(
     let lexer = language.and_then(|l| grammars?.lexer(l));
     view.set_lexer(match lexer {
         Some(l) => crate::code_view::Lexer::Grammar(Box::new(l)),
-        None => crate::code_view::Lexer::Luau,
+        None if luau => crate::code_view::Lexer::Luau,
+        None => crate::code_view::Lexer::Plain,
     });
 }
 
@@ -1510,28 +1512,36 @@ mod tests {
         let mut e = Editors::new();
         e.open(&d.file("a.toy", b"fn\n")).unwrap();
         e.open(&d.file("b.luau", b"local x\n")).unwrap();
-        assert!(!e.bufs[0].view.has_grammar());
+        let kinds =
+            |e: &Editors| -> Vec<&str> { e.bufs.iter().map(|b| b.view.lexer_kind()).collect() };
+        assert_eq!(kinds(&e), ["plain", "luau"], "no extension yet");
         assert_eq!(e.bufs[0].view.comment, "--");
         e.set_grammars(Some(std::sync::Arc::new(grammars)));
-        assert!(
-            e.bufs[0].view.has_grammar(),
-            "an open buffer gets its grammar"
+        assert_eq!(
+            kinds(&e),
+            ["grammar", "luau"],
+            "an open buffer gets its grammar; Luau keeps its own lexer"
         );
         assert_eq!(
             e.bufs[0].view.comment, "//",
             "from the language configuration"
         );
-        assert!(!e.bufs[1].view.has_grammar(), "Luau keeps its own lexer");
         assert_eq!(e.bufs[1].view.comment, "--");
         e.open(&d.file("c.toy", b"if\n")).unwrap();
         e.open(&d.file("d.lua", b"local y\n")).unwrap();
         e.open(&d.file("e.txt", b"plain\n")).unwrap();
-        assert!(e.bufs[2].view.has_grammar(), "a buffer opened later too");
-        assert!(!e.bufs[3].view.has_grammar() && !e.bufs[4].view.has_grammar());
+        assert_eq!(
+            kinds(&e),
+            ["grammar", "luau", "grammar", "luau", "plain"],
+            "buffers opened later too; a file no grammar claims is plain"
+        );
         // A tab that is renamed takes the language of its new name.
         let to = d.0.join("a.txt");
         e.path_moved(&d.0.join("a.toy"), &to);
-        assert!(!e.bufs[0].view.has_grammar());
+        assert_eq!(kinds(&e)[0], "plain");
+        // Without the extensions, their files turn plain again.
+        e.set_grammars(None);
+        assert_eq!(kinds(&e), ["plain", "luau", "plain", "luau", "plain"]);
         // The registry in settings wins over the extension.
         e.set_comments(std::collections::HashMap::from([(
             "toy".to_owned(),

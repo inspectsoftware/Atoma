@@ -42,9 +42,14 @@ comment = "//"          # the line comment Ctrl+/ uses for these files
 
 AtomaCode reads extensions in VS Code's format and uses their data: today, their languages and their grammars, which colour the code. **It never runs an extension's code**, so an extension's commands, views and its own language server do nothing.
 
-1. Get the extension's `.vsix` file, for example from [open-vsx.org](https://open-vsx.org). VS Code's own language grammars are there under the `vscode` publisher, such as `vscode.rust`.
-2. Open the **Extensions** view (Ctrl+Shift+X, the last icon of the side panel) and choose **Install from VSIX…**. Open files of the new language are coloured at once.
-3. **Uninstall** in that view removes an extension.
+1. Open the **Extensions** view: Ctrl+Shift+X, or the last icon of the side panel.
+2. Type in **Search Open VSX**. The results come from [open-vsx.org](https://open-vsx.org), the open registry of VS Code extensions. VS Code's own language grammars are there under the `vscode` publisher: search `rust language basics` for `vscode.rust`.
+3. **Install** downloads the extension. Open files of the new language are coloured at once.
+4. With the search field empty, the view lists what is installed. **Uninstall** removes an extension.
+
+**Install from VSIX…** installs a `.vsix` file you already have. Searching needs `curl`, which Windows 10, macOS and most Linux systems include.
+
+A file whose language has no extension installed is shown without colours.
 
 Problems with an extension are listed in **Output › AtomaCode**. An extension marked `Has code that AtomaCode doesn't run` still gives its languages and grammars.
 
