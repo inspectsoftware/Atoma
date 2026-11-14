@@ -588,6 +588,33 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M14a, grammar highlighting from extensions, 2026-11-14** (scope added to v1 by the owner; ADR 0020, research 0010):
+    - **Owner decisions:** extensions are VS Code packages used as data only; they come from Open VSX or a `.vsix` file; the first version covers languages, language servers and formatters, snippets, colour themes, and problem matchers and tasks; the engine is `irosashi` 0.3.1.
+    - **Spike S4** (research 0010 §8) [measured]:
+      - `irosashi` and `ferriki-textmate` equal VS Code's own tokenizer on 100% of 165,095 lines in 16 languages;
+      - `fancy-regex` took 10.5 GB on one real grammar pattern, so a hand-written engine on it is ruled out.
+    - **`ext.rs`:** reads each folder under `extensions/` in the state folder.
+      - From `package.json`: the id, the version, the languages, the grammars, and whether it has code.
+      - From the language configuration: the line-comment token. That file may hold comments and trailing commas.
+      - A manifest path that leaves its folder is refused. A broken extension is skipped and reported in Output.
+    - **`grammar.rs`:** the only module that calls the engine.
+      - It registers every JSON grammar, and finds a file's language by its whole name, then by its longest ending (`.d.ts` before `.ts`).
+      - It tokenizes one line from the state of the line before.
+      - Colours come from theme matching against a built-in class theme: each token gets one of AtomaCode's nine classes, so Paper and Ink keep their own colours.
+      - Lines over 20,000 bytes are drawn plain.
+    - **Code view:** `Lexer::Luau` or `Lexer::Grammar`, on the same per-line cache and per-frame budget. The deadline is read after every line a grammar lexed.
+    - **Editors:** a file gets its grammar and comment token when it opens, when extensions load, and when its tab is renamed.
+      - `.luau` and `.lua` keep the Luau lexer.
+      - A file no grammar claims is still coloured as Luau. It turns plain in M14b, when extensions can be installed from the app.
+    - **Installing is by hand in this step:** copy the `extension` folder of an unpacked `.vsix` into `extensions/<name>/` (`docs/USER_GUIDE.md`).
+    - **Crates:** `irosashi` =0.3.1 (MIT) without default features, and `ferroni` 2.8.0 (BSD-2-Clause) with it; the owner approved both. They are the only 2 packages added to `Cargo.lock` [measured]. The licence notices were regenerated. `irosashi` ships no licence file, so `scripts/third-party-notices.ps1` now adds its copyright line.
+    - **Benchmark** (release, this machine; VS Code's Rust grammar 1.95.3 on 100,001 lines of Rust; `bench_code_view_grammar`):
+      - a jump to the middle: 200 frames and 820 ms of CPU in all; per frame median 4.14 ms, p95 4.18 ms, max 6.97 ms (gate: 16 ms);
+      - a keystroke there: median 0.21 ms, p95 0.28 ms, max 0.31 ms (gate: 8 ms median);
+      - Luau did not change: a keystroke at 100,000 lines is median 0.21 ms, p95 4.47 ms, max 5.12 ms, against 0.19–0.21, 4.46–5.20 and 5.26–5.79 ms before.
+    - **Tests:** 247 pass (10 new), 19 ignored (one is the new benchmark), plus 2 integration tests. Clippy and fmt are clean.
+    - **Checked in the running app:** a debug build with VS Code's Rust extension copied in colours a Rust file: keywords, types, functions, strings, numbers and a block comment over two lines (a `--screenshot` capture).
+    - **Not built yet:** installing from the app and the Extensions view (M14b), language servers and formatters from extensions (M14c), snippets and problem matchers (M14d), colour themes (M14e).
   - **Basic IDE controls (§4.32), 2026-11-14, at the owner's request** (scope added to v1 by the owner):
     - **Visible buttons:**
       - a menu bar (`File Edit View Go Run Git Agent Help`) built from the registry;

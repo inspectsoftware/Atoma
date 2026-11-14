@@ -383,6 +383,22 @@ Every ratio is above 4.5:1 on every editor background. The comment colour was ra
 
 Non-text contrast against bg.code: selection 1.45, current line 1.12, jump band 1.18. The current line is also marked by its line number in text.primary, so it does not rely on the band alone.
 
+**Other languages (ADR 0020).** A file coloured by an extension's grammar uses these same nine colours. The grammar's scopes are matched against a built-in class theme (`grammar.rs`, `CLASS_THEME`), the way VS Code matches a theme:
+
+| Class | Scopes (the longest matching one wins) |
+|---|---|
+| Keyword | `keyword`, `storage`, `entity.name.tag`, `markup.heading`, word operators such as `keyword.operator.new` |
+| String | `string`, `markup.inline.raw`, `markup.fenced_code`, `markup.underline.link` |
+| Number | `constant` |
+| Comment | `comment` |
+| Function name | `entity.name.function`, `support.function`, `variable.function` |
+| Builtin | `support`, `variable.language`, `entity.other.attribute-name`, `support.type.property-name` |
+| Type | `entity.name.type`, `entity.name.class`, `entity.name.namespace`, `support.type`, `support.class` |
+| Operator | `keyword.operator`, `punctuation`, `meta.brace` |
+| Default | everything else, and `meta.embedded` (code inside a string) |
+
+An extension's colour theme will replace this table (M14e).
+
 ---
 
 ## 4. Components

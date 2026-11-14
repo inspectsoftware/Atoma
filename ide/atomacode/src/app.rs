@@ -303,6 +303,7 @@ impl App {
         let handle = app.mcp.as_ref().map(|s| s.handle.clone());
         app.agent.set_mcp(handle);
         app.reload_settings();
+        app.load_extensions();
         // Without a folder argument, the folder open at the last quit comes back if it still
         // exists.
         let folder = args.folder.or_else(|| {
@@ -401,6 +402,21 @@ impl App {
             self.log_text(Level::Error, format!("Settings: {p}"));
         }
         self.lsp_problems = problems;
+    }
+
+    /// Reads the installed extensions (ADR 0020) and gives their languages to the editors.
+    /// A broken extension or grammar is skipped and reported in Output.
+    fn load_extensions(&mut self) {
+        let Some(dir) = self.state.as_deref().map(crate::ext::dir) else {
+            return;
+        };
+        let (found, mut problems) = crate::ext::scan(&dir);
+        let (grammars, more) = crate::grammar::Grammars::new(&found);
+        problems.extend(more);
+        for p in problems {
+            self.log_text(Level::Warn, p);
+        }
+        self.editors.set_grammars(Some(Arc::new(grammars)));
     }
 
     /// A row on a program's own Output channel, made on its first line.
@@ -1176,6 +1192,10 @@ impl App {
     // ------------------------------------------------------------------ background events
 
     fn poll_watcher(&mut self, ctx: &egui::Context) {
+        // A grammar that failed when a file of its language opened (ADR 0020).
+        for p in self.editors.grammar_problems() {
+            self.log_text(Level::Warn, p);
+        }
         // The config folder: settings, keymap and trust list apply as soon as they change.
         let config_changed = self
             .config_watcher

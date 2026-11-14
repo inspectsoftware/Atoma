@@ -1,0 +1,153 @@
+# ADR 0020: Extensions
+
+- Status: **partly accepted** 2026-11-14.
+  - Accepted by the owner: the model (decision 1), the registry (decision 5), the first contribution points (decision 2) and the highlighting engine (decision 7).
+  - **Proposed, for the owner to confirm before M14c:** AtomaCode's own manifest entries and the built-in server list (decisions 3 and 4). They are a public format.
+- Date: 2026-11-14
+- Decided by: project owner
+- Context:
+  - The owner asked on 2026-11-14 for extensions "the same way VS Code does", giving support for other languages and other utilities. This adds scope to v1; the roadmap had extensions out of v1.
+  - Research 0010 found:
+    - a VS Code extension is a zip with a `package.json`, and much of a language extension is plain data;
+    - VS Code has no data entry for language servers: each extension starts its server from JavaScript;
+    - running real extensions means Node.js and a re-implementation of the `vscode` API, about 127,000 lines in VS Code itself;
+    - Open VSX is the registry other editors use; Microsoft's Marketplace forbids other products.
+  - Spike S4 (research 0010, section 8) measured the engines that read VS Code grammars.
+  - AtomaCode already has a generic LSP client configured in `[lsp.<name>]` (ADR 0012), tasks with problem matchers (ADR 0018), and one lexer, for Luau, which today colours every file.
+- Markers: [V] verified (measured, or read from source); [U] unverified; [H] hypothesis.
+
+## Decision
+
+1. **An extension is a folder in VS Code's package format, and AtomaCode uses its data only.**
+   - The manifest is `package.json`. Existing `.vsix` files install as they are.
+   - **Nothing from an extension runs inside AtomaCode:** no JavaScript, no WebAssembly, no native library.
+   - An extension that has `main` or `browser` is installed, and the Extensions view says: `Has code that AtomaCode doesn't run. Its languages, grammars, snippets and themes work.`
+   - Extensions written for AtomaCode use the same manifest.
+
+2. **What AtomaCode reads from the manifest.**
+   - Identity: `publisher`, `name`, `version`, `displayName`, `description`, `license`.
+   - `contributes.languages`: `id`, `extensions`, `filenames`, `aliases`, `configuration`.
+     - From the language configuration file: `comments.lineComment`, `comments.blockComment`, `brackets`, `autoClosingPairs`. Its other entries are JavaScript regular expressions and are not used.
+   - `contributes.grammars`: `language`, `scopeName`, `path`, `embeddedLanguages`, `injectTo`.
+   - `contributes.snippets`: `language`, `path`.
+   - `contributes.themes`: `label`, `uiTheme`, `path`.
+   - `contributes.problemMatchers`.
+   - AtomaCode's own entries (decision 3).
+   - Everything else is ignored without an error: commands, views, keybindings, menus, icon themes, debuggers, settings.
+
+3. **AtomaCode's own entries live in a top-level `atomacode` object** (proposed). They cover what VS Code does in JavaScript:
+
+   ```json
+   "atomacode": {
+     "languageServers": [
+       { "name": "rust-analyzer", "languages": ["rust"], "command": "rust-analyzer", "args": [],
+         "settings": {}, "settingsSection": "rust-analyzer" }
+     ],
+     "formatters": [
+       { "languages": ["rust"], "command": "rustfmt", "args": ["--emit", "stdout"] }
+     ],
+     "tasks": [
+       { "name": "cargo build", "command": "cargo build", "group": "build", "matcher": "$rustc" }
+     ]
+   }
+   ```
+
+   - The fields are those of `[lsp.<name>]` (ADR 0012) and of `tasks.toml` (ADR 0018), with `languages` (language ids) in place of file extensions.
+   - **A command is a program found on `PATH`, or an absolute path.** A program inside the extension's folder is not run. So an extension points at tools the user installed; it cannot bring its own executable. This is the rule agents and StyLua already follow.
+   - **AtomaCode asks before the first run** of each program an installed extension names, showing the extension and the whole command line: `Start` or `Don't start`. The answer is kept in `extension-programs.toml` in the config folder.
+   - User settings win: `[lsp.<name>]` and `[format]` override an extension's entry of the same name.
+
+4. **A built-in extension lists well-known language servers** (proposed).
+   - It is one manifest compiled into AtomaCode, in the same format: about a dozen servers by language id (rust-analyzer, gopls, clangd, pyright, typescript-language-server, and so on).
+   - A server starts only when its program is on `PATH` and a file of its language opens. Nothing is downloaded.
+   - It needs no confirmation, because it ships with AtomaCode.
+   - Without it, the language-server entry would have no provider until someone publishes an AtomaCode extension.
+
+5. **Extensions come from Open VSX, or from a `.vsix` file.**
+   - **The Extensions view** (side bar, Ctrl+Shift+X) lists what is installed, and searches Open VSX.
+     - Search: `GET /api/-/search`; details: `GET /api/{namespace}/{name}`; the file: `files.download`, or `downloads[<platform>]` for a platform build.
+     - Requests go through the system's `curl` with `-L` (ADR 0012 decision 9), off the UI thread, at most one every 400 ms. Open VSX allows under 3 a second [V, research 0010 §3.1].
+   - **`Install from VSIX…`** takes a local file.
+   - **The Microsoft Marketplace is never contacted:** its terms forbid it [V].
+   - **Open VSX's free tier** is for individuals and open-source projects, and "not intended for commercial offerings" [V]. The owner chose it knowing this. If AtomaCode is ever sold, its terms need a second look.
+   - **Where they go:** `extensions/<publisher>.<name>-<version>/` in the state folder, holding the contents of the zip's `extension/` folder. One version per extension. Uninstall deletes the folder.
+   - **Unpacking** is AtomaCode's own zip reader over `flate2`, which is already in the build. It is a trust boundary:
+     - only entries under `extension/` are written;
+     - an entry with `..`, an absolute path, a drive letter or a `:` in its name fails the install;
+     - at most 20,000 entries and 512 MB unpacked;
+     - the files go to a temporary folder first, which is renamed into place only when everything was written.
+   - **Not checked:** Open VSX's `.sigzip` signature and `.sha256` file. TLS protects the download; a cut-off file fails as a broken zip.
+
+6. **The language registry.** Installed extensions and the built-in Luau support together answer, for a file: its language id, its grammar, its comment tokens and its brackets.
+   - A file's language comes from its whole name, then from its longest known ending (`.d.ts` before `.ts`). With two claims, the extension whose folder name sorts first wins.
+   - **`.luau` and `.lua` stay with AtomaCode's own Luau lexer** (ADR 0006), whatever is installed.
+   - A file with no language is drawn plain, from M14b on. Until extensions can be installed from the app, it keeps today's Luau colouring.
+   - Comment tokens: `[lsp.<name>] comment` first, then the extension's language configuration, then the built-in table.
+
+7. **Highlighting engine: `irosashi` 0.3.1** (owner, after spike S4).
+   - Pinned to the exact version, with default features off: no bundled grammars or themes.
+   - It brings `ferroni` 2.8, a pure-Rust Oniguruma. No C code is built. These are the only two crates new to the lock file [V].
+   - **Measured** [V, research 0010 §8]: its tokens equal VS Code's on 100% of 165,095 lines in 16 languages; about 50,000 lines a second; 100,000 lines of Rust in 1.4 s; 4.5 MB of line states for those lines.
+   - **All engine calls sit in one module, `grammar.rs`.** The crate is young (first published in 2026, one author). If it is abandoned, `ferriki-textmate` fits the same seam: the spike drove both through one trait.
+   - **In the code view:**
+     - a line's tokens come from the grammar and the state of the line before, as with the Luau lexer;
+     - the state of each line is cached, and an edit re-tokenizes until the state repeats;
+     - tokenizing stays inside the per-frame budget (`LEX_BUDGET`), and lines not reached yet are drawn plain;
+     - lines over 20,000 bytes are drawn plain, as VS Code does.
+   - **Colours come from theme matching.** AtomaCode's Paper and Ink syntax colours (§3.6) are written as a built-in theme in VS Code's format, and the engine matches a token's scopes against it as VS Code would. An extension's colour theme replaces that theme (decision 8).
+   - **Not supported:** grammars in plist format (3 of 66 grammar files in research 0010's sample).
+
+8. **Colour themes.** `[editor] color_theme = "<label>"` picks a theme from an installed extension.
+   - It sets the syntax colours, and the code view's background, foreground, selection and current-line colours.
+   - The rest of AtomaCode keeps its own design (ADR 0015).
+
+9. **Snippets** from extensions appear in the completion popup for their language. They insert as LSP snippets do (ADR 0012 decision 7): the first placeholder's text, with the caret at `$0`.
+
+10. **Problem matchers** from extensions can be named in `tasks.toml` (`matcher = "$name"`). Their patterns are JavaScript regular expressions; one that the `regex` crate can't compile is reported and skipped.
+
+## Build order
+
+- **M14a, grammar highlighting:** the extension model (reading installed folders), the language registry, `grammar.rs`, the code view on either lexer, comment tokens from extensions. Extensions are installed by hand in this step.
+- **M14b, install and manage:** the zip reader, `Install from VSIX…`, the Extensions view, Open VSX search and install, uninstall.
+- **M14c, language servers and formatters:** the `atomacode` entries, the built-in server list, the confirmation, LSP language ids.
+- **M14d, snippets and problem matchers.**
+- **M14e, colour themes.**
+
+Each step ends with tests, the benchmark where the code view changes, a STATUS entry and installers.
+
+## Verification
+
+- **Engine:** a test grammar exercises a multi-line rule, state caching and re-tokenizing after an edit. The code-view benchmark runs at 100,000 lines with a real grammar; the keystroke gate stays under 8 ms median.
+- **Luau:** the existing Luau tests and benchmarks must not change.
+- **Install:** tests with zips built in the test: a good one, `..` paths, an absolute path, too many entries, too large, a cut-off file. Each bad one leaves no folder behind.
+- **Registry:** tests against recorded Open VSX answers. No test contacts the network.
+- **By hand:** install `vscode.rust` and a third-party extension that has code, open files of their languages, uninstall.
+
+## Consequences
+
+- Other languages get real highlighting. Today only Luau does.
+- Two crates join the build: `irosashi` and `ferroni`. `flate2` becomes a direct dependency.
+- AtomaCode depends on a young crate for a visible feature. The seam in decision 7 limits the cost of replacing it.
+- Thousands of existing extensions install, but only their data works. The Extensions view must say so clearly, or users will expect VS Code's behaviour.
+- The `atomacode` manifest entries become a format others write against. Changing them later breaks their extensions.
+- AtomaCode starts to make network requests the user did not type as a command: Open VSX search, as the user types in the Extensions view. Nothing is fetched until that view is used.
+
+## Out of scope
+
+- Running extension code in any form: JavaScript, WebAssembly, native.
+- Extension commands, views, webviews, menus, keybindings, settings and icon themes.
+- Debug adapters (ADR 0018).
+- Updating extensions automatically; extension packs and dependencies; turning an extension off without uninstalling it; a different set per folder.
+- Signature checks.
+- tree-sitter grammars.
+
+## Alternatives considered
+
+- **An own format only** (`extension.toml`, as Zed and Helix). No existing extension would install, and every language pack would have to be written for AtomaCode.
+- **Hosting real VS Code extensions.** Many months and permanent upkeep, with unsandboxed third-party code in the editor. Onivim 2 tried it and stopped [V, research 0010 §4].
+- **WebAssembly extensions** (Zed's model). `wasmtime` adds about 94 crates [V]; no existing extension targets it.
+- **`ferriki-textmate`.** As exact and about twice as fast, but it adds about 12 crates, among them C code (`zstd`), and it is limited to one thread.
+- **An own interpreter on `fancy-regex`.** Ruled out by measurement: two real grammar patterns take more than 512 MB to compile, and one took 10.5 GB [V].
+- **syntect.** Mature, but it reads Sublime syntaxes, not VS Code's grammars.
+- **Language servers' semantic tokens only.** No new crate, but a language without a running server would stay plain.
+- **The `zip` crate.** The reader AtomaCode needs is small, and `flate2` is already built.

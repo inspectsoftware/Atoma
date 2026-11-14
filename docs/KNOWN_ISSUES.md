@@ -32,6 +32,22 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Replace all replaces at most the first 10,000 matches (`find.rs`, `MAX_MATCHES`).
   - A match never spans a line break, in regex mode too. That is by design (§4.21), but a pattern like `a\nb` finds nothing.
 
+## AtomaCode extensions (ADR 0020, M14)
+
+- **Extensions can't be installed from the app yet** (M14a). Copy an unpacked extension into `extensions/` in the state folder and restart. M14b adds the Extensions view and `Install from VSIX…`.
+- **An extension's code never runs** (by design, ADR 0020). Its commands, views and its own language client do nothing. Only its languages and grammars are used so far.
+- **Extensions are read at start only** (`app.rs`, `load_extensions`). A change to the folder needs a restart, until M14b.
+- **Highlighting from grammars:**
+  - The engine, `irosashi` 0.3.1, was first published in 2026 by one author. It matched VS Code on every line of spike S4's 20 files, and nothing else is known about it. It sits behind `grammar.rs`.
+  - Grammars in plist format (`.tmLanguage`) are skipped with a message in Output. About 3 in 66 grammar files of popular extensions are plist [measured, research 0010].
+  - The first pass over a large file is spread over frames, 4 ms each: jumping to the middle of 100,000 lines of Rust takes about 200 frames (820 ms of CPU) before that part is coloured [measured].
+  - Lines over 20,000 bytes are drawn plain (`grammar.rs`, `MAX_LINE`), as in VS Code.
+  - Tokens get one of nine colour classes (`grammar.rs`, `CLASS_THEME`); bold and underline from a grammar's scopes aren't drawn. Real colour themes come in M14e.
+  - `filenamePatterns`, `firstLine` and `embeddedLanguages` in a manifest are not used. So a file is recognised by its name or ending only, and Ctrl+/ inside an embedded language uses the outer language's comment token.
+  - With two extensions claiming one file type, the one whose folder name sorts first wins. There is no way to choose yet.
+- **A file with no grammar is still coloured as Luau** (`editor.rs`, `apply_language`). It turns plain in M14b.
+- **Enter's auto-indent and `end` handling use Luau's keywords in every language** (`editing.rs`).
+
 ## AtomaCode file operations and menus (§4.32)
 
 - **The Files tree selects one row at a time.** Cut, copy, delete and drag act on one file or folder; there is no Ctrl+click or Shift+click selection.

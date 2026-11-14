@@ -628,6 +628,80 @@ mod tests {
         assert!(s.max < 16.0, "{s}");
     }
 
+    /// ADR 0020: a file coloured by an extension's grammar. The first jump to the middle,
+    /// every frame until the viewport is coloured (max under 16 ms), then typing there
+    /// (median under 8 ms).
+    ///
+    /// It needs real inputs, which are not in the repository:
+    /// - `ATOMACODE_BENCH_EXTENSIONS`: a folder of unpacked extensions, as `extensions/` in
+    ///   the state folder;
+    /// - `ATOMACODE_BENCH_FILE`: a source file of one of their languages.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_code_view_grammar() {
+        use std::path::PathBuf;
+        let env = |name| std::env::var_os(name).map(PathBuf::from);
+        let (Some(exts), Some(file)) = (
+            env("ATOMACODE_BENCH_EXTENSIONS"),
+            env("ATOMACODE_BENCH_FILE"),
+        ) else {
+            println!("\nskipped: set ATOMACODE_BENCH_EXTENSIONS and ATOMACODE_BENCH_FILE");
+            return;
+        };
+        let (found, problems) = crate::ext::scan(&exts);
+        let (grammars, more) = crate::grammar::Grammars::new(&found);
+        for p in problems.iter().chain(&more) {
+            println!("  {p}");
+        }
+        let language = grammars
+            .language(&file)
+            .expect("no extension claims this file");
+        let lexer = grammars.lexer(language).expect("its grammar loads");
+        let text = std::fs::read_to_string(&file).unwrap();
+
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let mut doc = Document::new(&text);
+        let lines = doc.rope().len_lines();
+        let mut view = CodeView::new(Id::unique("code"));
+        view.set_lexer(crate::code_view::Lexer::Grammar(Box::new(lexer)));
+        view.request_focus();
+        let mut t = 0.0;
+        let mut top = Vec::new();
+        for _ in 0..3 {
+            top.push(frame(&ctx, &mut t, vec![], &mut |ui| {
+                view.show(ui, &mut doc);
+            }));
+        }
+        view.jump(&mut doc, lines / 2, 1);
+        let mut pass = Vec::new();
+        let mut settled = 0;
+        while settled < 2 && pass.len() < 5_000 {
+            let f = frame(&ctx, &mut t, vec![], &mut |ui| {
+                view.show(ui, &mut doc);
+            });
+            pass.push(f);
+            if !ctx.has_requested_repaint() {
+                settled += 1;
+            }
+        }
+        let keystroke: Vec<f64> = (0..KEYSTROKES)
+            .map(|_| {
+                frame(&ctx, &mut t, vec![Event::Text("x".into())], &mut |ui| {
+                    view.show(ui, &mut doc);
+                })
+            })
+            .collect();
+        let (pass_ms, frames) = (pass.iter().sum::<f64>(), pass.len());
+        let (pass, keystroke) = (Stats::of(pass), Stats::of(keystroke));
+        println!(
+            "\nGrammar `{}`, {lines} lines, CPU ms\n  first frame {:.2}\n  jump to the middle: {frames} frames, {pass_ms:.0} ms in all, per frame (median p95 max) {pass}\n  keystroke there (median p95 max) {keystroke}",
+            language.id, top[0]
+        );
+        assert!(pass.max < 16.0, "{pass}");
+        assert!(keystroke.median < 8.0, "{keystroke}");
+    }
+
     /// Roadmap M7: typing with the whole file folded.
     #[test]
     #[ignore = "benchmark: run in --release with --ignored --nocapture"]

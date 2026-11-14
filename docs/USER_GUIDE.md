@@ -38,6 +38,23 @@ extensions = ["json"]
 comment = "//"          # the line comment Ctrl+/ uses for these files
 ```
 
+## Extensions
+
+AtomaCode reads extensions in VS Code's format and uses their data: today, their languages and their grammars, which colour the code. **It never runs an extension's code**, so an extension's commands, views and its own language server do nothing.
+
+Installing is by hand for now; an Extensions view is on the way.
+
+1. Get the extension's `.vsix` file, for example from [open-vsx.org](https://open-vsx.org). VS Code's own language grammars are there under the `vscode` publisher, such as `vscode.rust`.
+2. A `.vsix` is a zip. Unpack it, and copy its `extension` folder into AtomaCode's `extensions` folder, under any name:
+   - Windows: `%LOCALAPPDATA%\AtomaCode\extensions\vscode.rust\`
+   - macOS: `~/Library/Application Support/AtomaCode/extensions/vscode.rust/`
+   - Linux: `~/.local/state/atomacode/extensions/vscode.rust/`
+
+   `package.json` must sit directly in that folder.
+3. Restart AtomaCode. Problems with an extension are listed in **Output › AtomaCode**.
+
+To remove an extension, delete its folder. `.luau` and `.lua` files always use AtomaCode's own Luau colouring. For completion and diagnostics in another language, add its language server under `[lsp.<name>]` in the settings, as above.
+
 ## Tasks
 
 Put build, lint and serve commands in `.atomacode/tasks.toml`:

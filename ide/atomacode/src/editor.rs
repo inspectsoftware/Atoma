@@ -75,6 +75,8 @@ pub struct Editors {
     /// Line-comment tokens by file extension from the language registry (M12); the
     /// built-in table covers the rest.
     pub comments: std::collections::HashMap<String, String>,
+    /// The languages and grammars of the installed extensions (ADR 0020).
+    grammars: Option<std::sync::Arc<crate::grammar::Grammars>>,
     pub bufs: Vec<Buffer>,
     pub active: Option<usize>,
     /// Open tabs' paths, most recently used first (Ctrl+Tab).
@@ -120,6 +122,7 @@ impl Editors {
     pub fn new() -> Self {
         Editors {
             comments: std::collections::HashMap::new(),
+            grammars: None,
             bufs: Vec::new(),
             active: None,
             mru: Vec::new(),
@@ -146,7 +149,7 @@ impl Editors {
             };
             // A new view: its id, label and comment token come from the path.
             let top = b.view.scroll_top();
-            b.view = view_for(&new, &self.comments);
+            b.view = view_for(&new, &self.comments, self.grammars.as_deref());
             b.view.scroll_to(top);
             b.path = new;
         }
@@ -212,6 +215,28 @@ impl Editors {
             }
         }
         self.comments = comments;
+    }
+
+    /// The installed extensions' languages (ADR 0020): open buffers get their grammar and
+    /// comment token now, later ones when they open.
+    pub fn set_grammars(&mut self, grammars: Option<std::sync::Arc<crate::grammar::Grammars>>) {
+        self.grammars = grammars;
+        for b in &mut self.bufs {
+            apply_language(
+                &mut b.view,
+                &b.path,
+                &self.comments,
+                self.grammars.as_deref(),
+            );
+        }
+    }
+
+    /// Grammars that failed to load since the last call, for Output.
+    pub fn grammar_problems(&self) -> Vec<String> {
+        self.grammars
+            .as_ref()
+            .map(|g| g.take_problems())
+            .unwrap_or_default()
     }
 
     /// Ctrl+F (`replace` false) / Ctrl+H (true): opens the find bar for the active buffer,
@@ -307,7 +332,7 @@ impl Editors {
         self.bufs.push(Buffer {
             path: path.to_path_buf(),
             text: Document::new(&text),
-            view: view_for(path, &self.comments),
+            view: view_for(path, &self.comments, self.grammars.as_deref()),
             dirty: false,
             disk: DiskState::InSync,
             save_error: None,
@@ -351,7 +376,7 @@ impl Editors {
                 self.bufs.push(Buffer {
                     path: tab.path.clone(),
                     text: Document::new(text),
-                    view: view_for(&tab.path, &self.comments),
+                    view: view_for(&tab.path, &self.comments, self.grammars.as_deref()),
                     dirty,
                     disk,
                     save_error: None,
@@ -1307,24 +1332,52 @@ fn line_count(rope: &ropey::Rope) -> usize {
     }
 }
 
-/// A code view for `path`, with the line-comment token of its file type (§4.29): the
-/// language registry's (M12), else the built-in table.
-fn view_for(path: &Path, comments: &std::collections::HashMap<String, String>) -> CodeView {
+/// A code view for `path`, set up for its file type.
+fn view_for(
+    path: &Path,
+    comments: &std::collections::HashMap<String, String>,
+    grammars: Option<&crate::grammar::Grammars>,
+) -> CodeView {
     let mut view = CodeView::new(Id::unique(("code", path)));
     view.label = file_name(path);
+    apply_language(&mut view, path, comments, grammars);
+    view
+}
+
+/// Sets what a view takes from its file's type.
+/// - The line-comment token (§4.29): the language registry's (M12), then an extension's
+///   language configuration, then the built-in table.
+/// - The lexer (ADR 0020 decision 6): an extension's grammar for its language. `.luau` and
+///   `.lua` keep AtomaCode's own lexer, and so does a file no grammar claims.
+fn apply_language(
+    view: &mut CodeView,
+    path: &Path,
+    comments: &std::collections::HashMap<String, String>,
+    grammars: Option<&crate::grammar::Grammars>,
+) {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    view.comment = match ext.as_str() {
-        e if comments.contains_key(e) => comments[e].clone(),
-        "toml" | "py" | "sh" | "yaml" | "yml" | "ps1" | "rb" => "#".into(),
-        "rs" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "cs" | "go" | "java" | "jsonc" => {
-            "//".into()
-        }
+    let luau = matches!(ext.as_str(), "luau" | "lua");
+    let language = grammars.filter(|_| !luau).and_then(|g| g.language(path));
+    let set = comments
+        .get(ext.as_str())
+        .or_else(|| language.and_then(|l| l.comment.as_ref()));
+    view.comment = match (set, ext.as_str()) {
+        (Some(c), _) => c.clone(),
+        (None, "toml" | "py" | "sh" | "yaml" | "yml" | "ps1" | "rb") => "#".into(),
+        (
+            None,
+            "rs" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "cs" | "go" | "java" | "jsonc",
+        ) => "//".into(),
         _ => "--".into(),
     };
-    view
+    let lexer = language.and_then(|l| grammars?.lexer(l));
+    view.set_lexer(match lexer {
+        Some(l) => crate::code_view::Lexer::Grammar(Box::new(l)),
+        None => crate::code_view::Lexer::Luau,
+    });
 }
 
 fn file_name(p: &Path) -> String {
@@ -1426,6 +1479,66 @@ mod tests {
         let rs = d.file("c.rs", b"z\n");
         e.open(&rs).unwrap();
         assert_eq!(e.bufs[2].view.comment, "//");
+    }
+
+    #[test]
+    fn extensions_give_files_their_grammar_and_comment_token() {
+        use crate::ext::tests::{GRAMMAR, Temp, write_toy};
+        let t = Temp::new("editor");
+        write_toy(&t.0);
+        // An extension that claims Lua and Luau files: AtomaCode's own lexer keeps them.
+        let lua = t.0.join("acme.lua-1.0.0");
+        fs::create_dir_all(&lua).unwrap();
+        fs::write(
+            lua.join("package.json"),
+            r#"{ "name": "lua", "publisher": "acme", "contributes": {
+                "languages": [{ "id": "lua", "extensions": [".lua", ".luau"] }],
+                "grammars": [{ "language": "lua", "scopeName": "source.lua", "path": "lua.json" }] } }"#,
+        )
+        .unwrap();
+        fs::write(
+            lua.join("lua.json"),
+            GRAMMAR.replace("source.toy", "source.lua"),
+        )
+        .unwrap();
+        let (found, problems) = crate::ext::scan(&t.0);
+        assert_eq!(problems, Vec::<String>::new());
+        let (grammars, problems) = crate::grammar::Grammars::new(&found);
+        assert_eq!(problems, Vec::<String>::new());
+
+        let d = TempDir::new("grammars");
+        let mut e = Editors::new();
+        e.open(&d.file("a.toy", b"fn\n")).unwrap();
+        e.open(&d.file("b.luau", b"local x\n")).unwrap();
+        assert!(!e.bufs[0].view.has_grammar());
+        assert_eq!(e.bufs[0].view.comment, "--");
+        e.set_grammars(Some(std::sync::Arc::new(grammars)));
+        assert!(
+            e.bufs[0].view.has_grammar(),
+            "an open buffer gets its grammar"
+        );
+        assert_eq!(
+            e.bufs[0].view.comment, "//",
+            "from the language configuration"
+        );
+        assert!(!e.bufs[1].view.has_grammar(), "Luau keeps its own lexer");
+        assert_eq!(e.bufs[1].view.comment, "--");
+        e.open(&d.file("c.toy", b"if\n")).unwrap();
+        e.open(&d.file("d.lua", b"local y\n")).unwrap();
+        e.open(&d.file("e.txt", b"plain\n")).unwrap();
+        assert!(e.bufs[2].view.has_grammar(), "a buffer opened later too");
+        assert!(!e.bufs[3].view.has_grammar() && !e.bufs[4].view.has_grammar());
+        // A tab that is renamed takes the language of its new name.
+        let to = d.0.join("a.txt");
+        e.path_moved(&d.0.join("a.toy"), &to);
+        assert!(!e.bufs[0].view.has_grammar());
+        // The registry in settings wins over the extension.
+        e.set_comments(std::collections::HashMap::from([(
+            "toy".to_owned(),
+            "%%".to_owned(),
+        )]));
+        assert_eq!(e.bufs[2].view.comment, "%%");
+        assert!(e.grammar_problems().is_empty());
     }
 
     #[test]

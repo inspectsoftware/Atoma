@@ -47,6 +47,10 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - cut, copy and paste;
   - delete, then restore it from the Recycle Bin;
   - Open file and Save as.
+- [ ] Extensions (ADR 0020), as far as they are built:
+  - copy the unpacked `vscode.rust` extension into the `extensions` folder (`docs/USER_GUIDE.md`), restart, and open a `.rs` file: it is coloured as Rust;
+  - a `.luau` file still has its Luau colours;
+  - an extension with a broken `package.json` gives one row in Output › AtomaCode and nothing else breaks.
 
 ## 5. Accessibility
 

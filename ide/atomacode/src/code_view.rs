@@ -35,19 +35,34 @@ const CHEVRON_W: f32 = 12.0;
 /// Lexing time per frame; lines past it are drawn plain until later frames lex them.
 const LEX_BUDGET: Duration = Duration::from_millis(4);
 
+/// What turns a line into tokens: AtomaCode's own Luau lexer, or an extension's grammar
+/// (ADR 0020).
+pub enum Lexer {
+    Luau,
+    Grammar(Box<crate::grammar::Lexer>),
+}
+
+/// The lexer state between two lines.
+#[derive(Clone, PartialEq)]
+enum State {
+    Luau(LexState),
+    Grammar(crate::grammar::State),
+}
+
 /// One lexed line: where each token ends (starts follow from the previous end) and the
 /// lexer state the next line starts from, with what it was lexed from, so an unchanged line
 /// with the same start state is reused instead of lexed again.
 struct LexedLine {
     spans: Vec<(u32, Tok)>,
-    end: LexState,
-    start: LexState,
+    end: State,
+    start: State,
     hash: u64,
 }
 
 /// View state for one open document: lexing cache, scroll requests, focus and jump band.
 pub struct CodeView {
     id: Id,
+    lexer: Lexer,
     lines: Vec<LexedLine>,
     /// `lines[..valid]` match the document; entries past it are stale and reused in place.
     /// shortcut: an edit far above the viewport (an agent edit, replace-all) re-lexes every
@@ -165,6 +180,7 @@ impl CodeView {
     pub fn new(id: Id) -> Self {
         CodeView {
             id,
+            lexer: Lexer::Luau,
             lines: Vec::new(),
             valid: 0,
             max_width: 0.0,
@@ -198,6 +214,19 @@ impl CodeView {
     /// The widget id: it has keyboard focus while the editor does.
     pub fn id(&self) -> Id {
         self.id
+    }
+
+    /// Colours the text with `lexer` from now on; every line is lexed again.
+    pub fn set_lexer(&mut self, lexer: Lexer) {
+        self.lexer = lexer;
+        self.lines.clear();
+        self.valid = 0;
+    }
+
+    /// Whether an extension's grammar colours this view.
+    #[cfg(test)]
+    pub fn has_grammar(&self) -> bool {
+        matches!(self.lexer, Lexer::Grammar(_))
     }
 
     /// The find matches to outline: sorted, non-overlapping char ranges.
@@ -380,18 +409,23 @@ impl CodeView {
         // Walked in order: each line costs only its hash when it can be kept.
         let mut walk = rope.lines_at(self.valid);
         let mut n = 0u32;
+        // A grammar is far slower than the Luau lexer (about 20 µs a line against 0.15 µs),
+        // so the deadline is also read after each line a grammar lexed.
+        let mut check = true;
         while self.valid <= line {
             // On entry too: once the deadline passed, the other visible lines this frame
             // must not each lex another batch.
-            if (n == 0 || n.is_multiple_of(256))
+            if (check || n.is_multiple_of(256))
                 && self.lex_deadline.is_some_and(|d| Instant::now() > d)
             {
                 return false;
             }
+            check = false;
             n += 1;
             let l = self.valid;
-            let start = match l {
-                0 => LexState::default(),
+            let start = match (l, &self.lexer) {
+                (0, Lexer::Luau) => State::Luau(LexState::default()),
+                (0, Lexer::Grammar(g)) => State::Grammar(g.initial()),
                 _ => self.lines[l - 1].end.clone(),
             };
             let hash = walk.next().map_or(0, |s| {
@@ -408,9 +442,26 @@ impl CodeView {
                 continue;
             }
             let text = line_text(rope, l);
-            let mut state = start.clone();
             self.scratch.clear();
-            luau::lex_line(&text, &mut state, &mut self.scratch);
+            let state = match (&mut self.lexer, &start) {
+                (Lexer::Grammar(g), State::Grammar(s)) => {
+                    check = true;
+                    State::Grammar(g.line(&text, s, l == 0, &mut self.scratch))
+                }
+                (Lexer::Grammar(g), State::Luau(_)) => {
+                    // Not reached: `set_lexer` clears the lines of the lexer before.
+                    let s = g.initial();
+                    State::Grammar(g.line(&text, &s, l == 0, &mut self.scratch))
+                }
+                (Lexer::Luau, s) => {
+                    let mut s = match s {
+                        State::Luau(s) => s.clone(),
+                        State::Grammar(_) => LexState::default(),
+                    };
+                    luau::lex_line(&text, &mut s, &mut self.scratch);
+                    State::Luau(s)
+                }
+            };
             let spans = self.scratch.iter().map(|(r, t)| (r.end as u32, *t));
             if let Some(entry) = self.lines.get_mut(l) {
                 entry.spans.clear();
@@ -1982,6 +2033,37 @@ mod tests {
             h.view.valid <= visible + 1,
             "an edit at the top drops later lines"
         );
+    }
+
+    #[test]
+    fn a_grammar_colours_the_view_and_follows_edits() {
+        use crate::ext::tests::{Temp, write_toy};
+        let t = Temp::new("view");
+        write_toy(&t.0);
+        let (found, _) = crate::ext::scan(&t.0);
+        let (grammars, _) = crate::grammar::Grammars::new(&found);
+        let toy = grammars.language(std::path::Path::new("a.toy")).unwrap();
+        let mut h = Harness::new("fn a\nif b\nfn c\n");
+        h.view
+            .set_lexer(Lexer::Grammar(Box::new(grammars.lexer(toy).unwrap())));
+        h.frame(vec![]);
+        let spans = |h: &Harness, l: usize| h.view.lines[l].spans.clone();
+        assert_eq!(spans(&h, 0), vec![(2, Tok::Keyword), (4, Tok::Plain)]);
+        assert_eq!(spans(&h, 2), vec![(2, Tok::Keyword), (4, Tok::Plain)]);
+        // Opening a block comment on the first line reaches the lines after it...
+        h.set_caret(0);
+        h.typed("/* ");
+        h.frame(vec![]);
+        assert_eq!(spans(&h, 0), vec![(7, Tok::Comment)]);
+        assert_eq!(spans(&h, 2), vec![(4, Tok::Comment)]);
+        // ...and closing it gives them their own colours back.
+        h.typed("*/");
+        h.frame(vec![]);
+        assert_eq!(
+            spans(&h, 0),
+            vec![(5, Tok::Comment), (7, Tok::Keyword), (9, Tok::Plain)]
+        );
+        assert_eq!(spans(&h, 2), vec![(2, Tok::Keyword), (4, Tok::Plain)]);
     }
 
     #[test]

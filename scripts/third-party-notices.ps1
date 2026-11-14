@@ -40,6 +40,15 @@ $out = New-Object System.Text.StringBuilder
 $seen = @{}
 $std = @{}
 $count = 0
+# Copyright lines of crates that ship no licence file but state one elsewhere. Without
+# this, such a crate's notice would name its licence and no author.
+$notes = @{
+    'irosashi' = @(
+        'Copyright (c) 2026 FrostyBee (from its README.md).',
+        'It is a port of vscode-textmate (https://github.com/microsoft/vscode-textmate),',
+        'Copyright (c) Microsoft Corporation, under the MIT licence.'
+    )
+}
 foreach ($key in $wanted) {
     $p = $byKey[$key]
     if (-not $p -or $p.name -eq 'atomacode') { continue }
@@ -48,6 +57,7 @@ foreach ($key in $wanted) {
     [void]$out.AppendLine(('-' * 78))
     [void]$out.AppendLine("$($p.name) $($p.version)  ($license)")
     if ($p.repository) { [void]$out.AppendLine($p.repository) }
+    foreach ($note in $notes[$p.name]) { [void]$out.AppendLine($note) }
     $dir = Split-Path -Parent $p.manifest_path
     $files = Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)' } | Sort-Object Name
     if (-not $files) {

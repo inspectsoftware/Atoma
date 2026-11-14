@@ -287,6 +287,20 @@ Sizes are estimates: S is small, M medium, L large.
 - **Crate:** `trash`.
 - **Status:** built (STATUS). It joins the IDE checklist in `docs/RELEASE_CHECKLIST.md`.
 
+### M14: Extensions (added by the owner on 2026-11-14; ADR 0020)
+- **Owner decisions (2026-11-14):**
+  - extensions are VS Code packages, used as data only: no extension code runs;
+  - Open VSX search and install, plus install from a `.vsix` file;
+  - the first version covers languages, language servers and formatters, snippets, colour themes, and problem matchers and tasks;
+  - the highlighting engine is `irosashi` 0.3.1, after spike S4 (research 0010).
+- **M14a, grammar highlighting:** the extension model, the language registry, `grammar.rs`, the code view on either lexer, comment tokens from extensions.
+- **M14b, install and manage:** the zip reader, `Install from VSIX…`, the Extensions view, Open VSX search and install, uninstall.
+- **M14c, language servers and formatters:** the `atomacode` manifest entries, the built-in server list, the confirmation before a program's first run. The owner confirms the manifest format first (ADR 0020 decisions 3 and 4).
+- **M14d, snippets and problem matchers.**
+- **M14e, colour themes.**
+- **Verified by:** a test grammar (multi-line rules, state caching, edits); zip tests for every rejected shape; recorded Open VSX answers; the 100k-line keystroke benchmark with a real grammar under the 8 ms gate; the Luau tests and benchmarks unchanged.
+- **Spike S4, the TextMate engine:** done (research 0010 §8).
+
 ### Spikes (throwaway; each ends in a research doc)
 - **S1, ACP on Windows (gates M4/M5).** Drive the 5.2 crate from a std thread running a `futures` executor, against claude-agent-acp (the user's `claude.exe`), codex-acp, `gemini --acp` and a custom command. Record for each:
   - capabilities; what happens when not logged in; its modes;
