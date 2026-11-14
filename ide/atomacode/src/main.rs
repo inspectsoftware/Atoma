@@ -43,6 +43,7 @@ mod settings;
 mod terminal;
 mod theme;
 mod thread;
+mod worktree;
 
 use std::path::PathBuf;
 

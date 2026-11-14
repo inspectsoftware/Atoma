@@ -797,6 +797,10 @@ impl App {
                     name,
                     created,
                 } => self.confirm_reject = Some((item, file, name, created)),
+                PanelEvent::RejectHunk { item, file, hunk } => {
+                    let ev = self.agent.reject_hunk(item, file, hunk, &mut self.editors);
+                    self.panel_events(ev);
+                }
                 PanelEvent::Status(text, error) => self.set_status(text, error),
                 PanelEvent::RunInTerminal(line) => {
                     self.show_output = true;

@@ -93,10 +93,31 @@ pub fn unified(before: &str, after: &str, context: usize) -> Vec<(char, String)>
     out
 }
 
+/// `after` with hunk `k` of [`hunks`]`(before, after)` put back to its `before` lines: one
+/// hunk of an agent's change rejected (ADR 0016). `None` when there is no hunk `k`.
+pub fn revert_hunk(before: &str, after: &str, k: usize) -> Option<String> {
+    let h = hunks(before, after).into_iter().nth(k)?;
+    let old: Vec<&str> = before.split_inclusive('\n').collect();
+    let new: Vec<&str> = after.split_inclusive('\n').collect();
+    Some(new[..h.after.start].concat() + &old[h.before].concat() + &new[h.after.end..].concat())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::buffer::{Document, EditKind};
+
+    #[test]
+    fn reverting_one_hunk_keeps_the_others() {
+        let before = "a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n";
+        let after = "a\r\nB\r\nc\r\nd\r\ne\r\nF\r\nnew\r\n";
+        assert_eq!(hunks(before, after).len(), 2);
+        let first = revert_hunk(before, after, 0).unwrap();
+        assert_eq!(first, "a\r\nb\r\nc\r\nd\r\ne\r\nF\r\nnew\r\n");
+        let both = revert_hunk(before, &first, 0).unwrap();
+        assert_eq!(both, before);
+        assert_eq!(revert_hunk(before, after, 2), None);
+    }
 
     #[test]
     fn unified_diffs_read_like_git() {

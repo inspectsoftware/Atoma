@@ -1166,7 +1166,7 @@ impl Session {
                 line,
                 limit,
                 responder,
-            } => match confine(&self.thread.meta.folder, &path) {
+            } => match confine(self.thread.meta.work_folder(), &path) {
                 Ok(path) => notes.push(Note::Read(ReadRequest {
                     path,
                     line,
@@ -1183,7 +1183,7 @@ impl Session {
                 path,
                 content,
                 responder,
-            } => match confine(&self.thread.meta.folder, &path) {
+            } => match confine(self.thread.meta.work_folder(), &path) {
                 Ok(path) => notes.push(Note::Write(WriteRequest {
                     path,
                     content,
@@ -1196,7 +1196,7 @@ impl Session {
                 }
             },
             Event::TermCreate(r, responder) => {
-                let folder = self.thread.meta.folder.clone();
+                let folder = self.thread.meta.work_folder().to_path_buf();
                 let cwd = r.cwd.clone().unwrap_or_else(|| folder.clone());
                 let started = confine(&folder, &cwd).and_then(|cwd| start_term(&r, &cwd));
                 match started {

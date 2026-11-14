@@ -31,9 +31,11 @@
    - A file that changed since the turn is left alone, as before.
 6. **Notice:** the first checkpoint in a repository adds one transcript notice. It says what the refs are, that branches, index and history are untouched, and how to delete them.
 7. **Worktrees (M10b):**
-   - A thread may run in its own `git worktree` under AtomaCode's state folder, removed with its thread.
-   - Its work comes back to the main folder as a patch between checkpoints.
-   - Hunks in the Changes card can be rejected one at a time.
+   - **Where and how:** "New thread in a worktree", in the agent menu, makes a detached `git worktree` under AtomaCode's state folder (`worktrees/<thread id>`). The thread's agent works there: its `cwd`, its write boundary and its terminals.
+   - **Its base is a checkpoint of the folder as it is now,** not HEAD. The worktree is first made to match it byte for byte, uncommitted files included. So a patch back always matches the folder's real bytes, whatever checkout did to line endings.
+   - **Apply to folder** applies `git diff --binary <base> <now>` with one `git apply`, all or nothing. Nothing is committed: the work lands as uncommitted changes in the folder.
+   - **Remove** deletes the worktree and prunes git's record. The thread's history stays readable, and a new thread starts in the folder.
+8. **Reject hunk (M10b):** each hunk header of a text file in the Changes card can put that hunk back alone, through the buffer as one undo step, under the same "still holds the agent's text" check. A file whose last hunk goes back counts as rejected. Created, deleted and binary files are whole-file only.
 
 ## Consequences
 

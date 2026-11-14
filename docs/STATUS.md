@@ -538,7 +538,19 @@ Record each decision as an ADR in `docs/decisions/`.
     - **`thread.rs`:** the Changes item comes from the checkpoint diff, with `binary` and `deleted` flags and the turn's refs, plus a one-time `Notice` item. Old thread files still load (serde defaults).
     - **`agent_ui.rs`:** Reject file handles deleted and binary files (binary through the checkpoint). "Restore all" puts the whole turn back, after one confirmation, skipping files changed since.
     - **Tests:** 206 pass (4 new), 17 ignored. They cover the user's index, HEAD, branch and status left alone; disk writes seen; byte-exact restore for CRLF, binary, deleted and new files; the notice once per repository; no repository, no checkpoints; and a fake ACP agent writing straight to disk getting a Changes card. Clippy and fmt are clean.
-    - **Not yet (M10b):** per-hunk reject, worktrees per thread, and applying a worktree back.
+  - **M10b, worktrees and per-hunk review (ADR 0016 decisions 7–8), 2026-11-14:**
+    - **`worktree.rs`:** `create` (the folder's checkpoint as the base, then a worktree made to match it), `apply` (one `git apply` of the binary diff, all or nothing) and `remove`.
+    - **`Meta`:** gains `worktree`, `worktree_base` and `work_folder()`, used for the agent's `cwd`, write boundary, terminals and checkpoints.
+    - **`diff::revert_hunk`**, and `Reject hunk` on each hunk header (`AgentPanel::reject_hunk`).
+    - **Panel:** the agent menu's "New thread in a worktree", and a worktree strip with Apply to folder and Remove.
+    - **Tests:** 209 pass, 17 ignored. They cover:
+      - a worktree that copies uncommitted work byte for byte;
+      - applying back an edit, a new binary file and a deletion, with CRLF, under `core.autocrlf=true`, HEAD unchanged;
+      - removing the worktree;
+      - reverting one hunk of two;
+      - Reject hunk through the panel as one undo step, and refused once the text changed.
+    - Clippy and fmt are clean.
+    - **M10's roadmap checks:** user state untouched, byte-exact restore and the fake agent's disk writes are all covered by tests. **Not run:** the harness checklist with real agents (it needs the owner's logins).
   - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.

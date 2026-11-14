@@ -65,6 +65,13 @@ pub enum PanelEvent {
         /// The turn created the file, so rejecting deletes it.
         created: bool,
     },
+    /// `Reject hunk` was clicked: call [`AgentPanel::reject_hunk`] (no sheet; the editor can
+    /// undo it).
+    RejectHunk {
+        item: usize,
+        file: usize,
+        hunk: usize,
+    },
     /// A status-bar message; `true` for an error.
     Status(String, bool),
     /// `Log in`: open a new terminal tab and type this command line into it (§4.26, ADR 0013
@@ -148,9 +155,15 @@ enum Click {
     Send,
     Stop,
     NewThread(String),
+    /// A new thread with this agent in its own git worktree (ADR 0016).
+    NewWorktreeThread(String),
+    ApplyWorktree,
+    RemoveWorktree,
     Open(PathBuf),
     ToggleFile(usize, usize),
     Reject(usize, usize),
+    /// Reject hunk `.2` of file `.1` of the Changes item `.0`.
+    RejectHunk(usize, usize, usize),
 }
 
 /// A file's text now: the open buffer's, else the disk's; `None` when there is no file.
@@ -314,6 +327,140 @@ impl AgentPanel {
         self.focus = true;
     }
 
+    /// A new thread whose agent works in its own git worktree (ADR 0016).
+    fn new_worktree_thread(&mut self, agent: &str, out: &mut Vec<PanelEvent>) {
+        self.new_thread(agent, out);
+        let (Some(s), Some(folder)) = (&mut self.session, self.folder.clone()) else {
+            return;
+        };
+        let Some(dir) = crate::settings::state_dir().map(|d| d.join("worktrees")) else {
+            out.push(PanelEvent::Status(
+                "No state folder for worktrees".into(),
+                true,
+            ));
+            return;
+        };
+        match crate::worktree::create(&folder, &dir, &s.thread.meta.id) {
+            Ok((work, base)) => {
+                s.thread.set_worktree(Some((work, base)));
+                if let Err(e) = s.thread.flush() {
+                    out.push(PanelEvent::Log(Level::Error, e));
+                }
+                out.push(PanelEvent::Status(
+                    "New thread in a worktree: the agent's changes stay there until you apply them"
+                        .into(),
+                    false,
+                ));
+            }
+            Err(e) => out.push(PanelEvent::Status(
+                format!("Couldn't make a worktree: {e}"),
+                true,
+            )),
+        }
+    }
+
+    /// `Apply to folder`: the worktree's changes since its base, as one patch.
+    fn apply_worktree(&mut self, out: &mut Vec<PanelEvent>) {
+        let Some(s) = &self.session else { return };
+        let m = &s.thread.meta;
+        let (Some(work), Some(base)) = (&m.worktree, &m.worktree_base) else {
+            return;
+        };
+        out.push(match crate::worktree::apply(&m.folder, work, base, &m.id) {
+            Ok(0) => PanelEvent::Status("The worktree has no changes to apply".into(), false),
+            Ok(n) => PanelEvent::Status(
+                format!(
+                    "Applied {n} {} from the worktree",
+                    if n == 1 { "file" } else { "files" }
+                ),
+                false,
+            ),
+            Err(e) => PanelEvent::Status(e, true),
+        });
+    }
+
+    /// `Remove`: deletes the worktree; the thread's history stays readable, and a new
+    /// thread starts in the folder.
+    fn remove_worktree(&mut self, out: &mut Vec<PanelEvent>) {
+        let Some(s) = &mut self.session else { return };
+        let Some(work) = s.thread.meta.worktree.clone() else {
+            return;
+        };
+        let folder = s.thread.meta.folder.clone();
+        out.extend(self.shutdown());
+        match crate::worktree::remove(&folder, &work) {
+            Ok(()) => {
+                if let Some(s) = &mut self.session {
+                    s.thread.set_worktree(None);
+                    if let Err(e) = s.thread.flush() {
+                        out.push(PanelEvent::Log(Level::Error, e));
+                    }
+                }
+                let agent = self.current.clone();
+                self.new_thread(&agent, out);
+                out.push(PanelEvent::Status("Removed the worktree".into(), false));
+            }
+            Err(e) => out.push(PanelEvent::Status(
+                format!("Couldn't remove the worktree: {e}"),
+                true,
+            )),
+        }
+    }
+
+    /// `Reject hunk` (ADR 0016): hunk `hunk` of the file goes back to its text from before
+    /// the turn, into the open buffer as one undo step (then saved) or onto disk. Nothing
+    /// happens if the file changed since.
+    pub fn reject_hunk(
+        &mut self,
+        item: usize,
+        file: usize,
+        hunk: usize,
+        editors: &mut Editors,
+    ) -> Vec<PanelEvent> {
+        let Some(c) = self.change(item, file) else {
+            return Vec::new();
+        };
+        let name = file_name(&c.path);
+        if c.binary || c.deleted || c.before.is_none() || !self.untouched(editors, item, &c) {
+            self.view.stale.insert((item, file));
+            return vec![PanelEvent::Status(
+                format!("{name} changed since the agent wrote it. Nothing was rejected."),
+                true,
+            )];
+        }
+        let before = c.before.clone().unwrap_or_default();
+        let Some(text) = crate::diff::revert_hunk(&before, &c.after, hunk) else {
+            return Vec::new();
+        };
+        let done = match editors.agent_write(&c.path, &text) {
+            Some(status) if status.error => Err(status.text),
+            Some(_) => Ok(()),
+            None => crate::files::write_atomic(&c.path, text.as_bytes())
+                .map_err(|e| format!("Couldn't write {name}: {e}")),
+        };
+        let mut out = Vec::new();
+        match done {
+            Ok(()) => {
+                if let Some(s) = &mut self.session {
+                    let all_back = text == before;
+                    s.thread.set_after(item, file, text);
+                    if all_back {
+                        s.thread.reject(item, file);
+                    }
+                    if let Err(e) = s.thread.flush() {
+                        out.push(PanelEvent::Log(Level::Error, e));
+                    }
+                }
+                out.push(PanelEvent::Status(
+                    format!("Rejected a hunk in {name}"),
+                    false,
+                ));
+            }
+            Err(e) => out.push(PanelEvent::Status(e, true)),
+        }
+        out
+    }
+
     fn open_thread(&mut self, path: &Path, out: &mut Vec<PanelEvent>) {
         match Thread::load(path) {
             Ok((thread, skipped)) => {
@@ -377,7 +524,7 @@ impl AgentPanel {
             None
         };
         let start = Start {
-            folder: meta.folder.clone(),
+            folder: meta.work_folder().to_path_buf(),
             load: load.clone(),
             mode,
             checkpoint: Some(meta.id.clone()),
@@ -523,6 +670,47 @@ impl AgentPanel {
             .show_separator_line(false)
             .frame(Frame::NONE)
             .show(ui, |ui| self.header(ui, &mut clicks));
+        if let Some(work) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.thread.meta.worktree.clone())
+        {
+            let running = self.running();
+            egui::Panel::top("agent-worktree")
+                .exact_size(30.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        paint::micro_label(ui, "Worktree", theme::TEXT_MUTED())
+                            .on_hover_text(work.display().to_string());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let kind = if running {
+                                PillKind::Disabled
+                            } else {
+                                PillKind::Ghost
+                            };
+                            if paint::pill(ui, "Remove", kind, PillSize::Inline)
+                                .on_hover_text("Delete the worktree and its files")
+                                .clicked()
+                                && !running
+                            {
+                                clicks.push(Click::RemoveWorktree);
+                            }
+                            if paint::pill(ui, "Apply to folder", kind, PillSize::Inline)
+                                .on_hover_text(
+                                    "Bring the worktree's changes into this folder, all or nothing",
+                                )
+                                .clicked()
+                                && !running
+                            {
+                                clicks.push(Click::ApplyWorktree);
+                            }
+                        });
+                    });
+                });
+        }
         egui::Panel::bottom("agent-composer")
             .resizable(false)
             .show_separator_line(false)
@@ -578,6 +766,12 @@ impl AgentPanel {
                 if !self.view.files_open.remove(&(i, f)) {
                     self.view.files_open.insert((i, f));
                 }
+            }
+            Click::NewWorktreeThread(id) => self.new_worktree_thread(&id, out),
+            Click::ApplyWorktree => self.apply_worktree(out),
+            Click::RemoveWorktree => self.remove_worktree(out),
+            Click::RejectHunk(item, file, hunk) => {
+                out.push(PanelEvent::RejectHunk { item, file, hunk });
             }
             Click::Reject(i, ALL_FILES) => {
                 let n = self.files_left(i);
@@ -638,7 +832,7 @@ impl AgentPanel {
             let (Some(r), Some(s)) = (self.refs(item), &self.session) else {
                 return false;
             };
-            return crate::checkpoint::file_at(&s.thread.meta.folder, &r.after, &c.path).ok()
+            return crate::checkpoint::file_at(s.thread.meta.work_folder(), &r.after, &c.path).ok()
                 == Some(std::fs::read(&c.path).ok());
         }
         if c.deleted {
@@ -699,7 +893,7 @@ impl AgentPanel {
         let done = match (&c.before, c.binary) {
             (_, true) => match (&refs, &self.session) {
                 (Some(r), Some(s)) => crate::checkpoint::restore_in(
-                    &s.thread.meta.folder,
+                    s.thread.meta.work_folder(),
                     &r.before,
                     std::slice::from_ref(&c.path),
                 )
@@ -817,6 +1011,19 @@ impl AgentPanel {
                     if r.inner.clicked() {
                         clicks.push(Click::NewThread(a.id.clone()));
                     }
+                }
+                ui.separator();
+                let r = ui
+                    .add_enabled(
+                        !running && has_folder,
+                        egui::Button::new("New thread in a worktree"),
+                    )
+                    .on_hover_text(
+                        "The agent works in its own git worktree, a copy of this folder. \
+                         Apply its work here when you're ready.",
+                    );
+                if r.clicked() {
+                    clicks.push(Click::NewWorktreeThread(id.clone()));
                 }
             });
             let title = self
@@ -1611,7 +1818,12 @@ fn changes_card(
                 let rows = diff_lines(view, i, fi, f.before.as_deref().unwrap_or(""), &f.after);
                 change_row(ui, view, i, fi, f, &rows, open, stale, clicks);
                 if open {
-                    diff_rows(ui, &rows[..rows.len().min(CHANGES_LINES)]);
+                    let hunks = (!f.rejected && !f.deleted && f.before.is_some()).then_some((
+                        i,
+                        fi,
+                        &mut *clicks,
+                    ));
+                    diff_rows(ui, &rows[..rows.len().min(CHANGES_LINES)], hunks);
                     if rows.len() > CHANGES_LINES {
                         muted(
                             ui,
@@ -1805,9 +2017,16 @@ fn diff_lines(view: &mut View, i: usize, content: usize, old: &str, new: &str) -
 }
 
 /// Diff rows (§4.26): 12px mono, 18px rows, added on mint wash, removed on error wash.
-fn diff_rows(ui: &mut Ui, lines: &[(char, String)]) {
+/// `reject`: (item, file, clicks) to put a `Reject hunk` control on each hunk header of a
+/// Changes file (ADR 0016); `None` for read-only diffs.
+fn diff_rows(
+    ui: &mut Ui,
+    lines: &[(char, String)],
+    mut reject: Option<(usize, usize, &mut Vec<Click>)>,
+) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        let mut hunk = 0;
         for (kind, text) in lines {
             let (fill, colour, prefix) = match kind {
                 '+' => (theme::ACCENT_WASH(), theme::TEXT_CODE(), "+"),
@@ -1832,6 +2051,35 @@ fn diff_rows(ui: &mut Ui, lines: &[(char, String)]) {
                 g,
                 colour,
             );
+            if *kind == '@'
+                && let Some((item, file, clicks)) = reject.as_mut()
+            {
+                let job = paint::micro_job("Reject hunk", theme::ERROR(), theme::MICRO_TRACKING);
+                let label = ui.fonts_mut(|f| f.layout_job(job));
+                let b = egui::Rect::from_min_size(
+                    pos2(r.right() - label.size().x - 12.0, r.top() + 1.0),
+                    vec2(label.size().x + 8.0, 16.0),
+                );
+                let resp = ui
+                    .interact(
+                        b,
+                        Id::unique(("reject-hunk", *item, *file, hunk)),
+                        Sense::click(),
+                    )
+                    .on_hover_text("Put this hunk back as it was before the turn");
+                if resp.hovered() {
+                    ui.painter().rect_filled(b, 0.0, theme::ERROR_WASH());
+                }
+                ui.painter().galley(
+                    pos2(b.left() + 4.0, b.center().y - label.size().y / 2.0),
+                    label,
+                    theme::ERROR(),
+                );
+                if resp.clicked() {
+                    clicks.push(Click::RejectHunk(*item, *file, hunk));
+                }
+                hunk += 1;
+            }
         }
     });
 }
@@ -1972,7 +2220,7 @@ fn tool_content(
                     lines.len().min(PREVIEW_LINES)
                 };
                 cut |= n < lines.len();
-                diff_rows(ui, &lines[..n]);
+                diff_rows(ui, &lines[..n], None);
             }
             // The command's output as it comes, the last lines unless all are asked for.
             ToolCallContent::Terminal(t) => match view.terms.get(t.terminal_id.0.as_ref()) {
@@ -2128,7 +2376,7 @@ fn permission(
                         &d.new_text,
                     );
                     ui.add_space(4.0);
-                    diff_rows(ui, &lines[..lines.len().min(PREVIEW_LINES)]);
+                    diff_rows(ui, &lines[..lines.len().min(PREVIEW_LINES)], None);
                 }
             }
             ui.add_space(8.0);
@@ -2287,6 +2535,49 @@ mod tests {
             e.text_of(&file).as_deref(),
             Some("local a = 2 -- by the agent\n")
         );
+    }
+
+    /// ADR 0016: one hunk back, through the buffer as one undo step; when it was the last
+    /// hunk the file counts as rejected. A file changed since is left alone.
+    #[test]
+    fn reject_hunk_puts_one_hunk_back() {
+        let folder = temp_folder("panel-hunk");
+        let file = folder.join("open.luau");
+        std::fs::write(&file, "local a = 1\n").unwrap();
+        let mut e = Editors::new();
+        e.open(&file).unwrap();
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        let mut p = panel_with(&folder, s);
+        p.session.as_mut().unwrap().prompt("edit open.luau", None);
+        pump(&mut p, &mut e, turn_done);
+        let i = changes_index(&p);
+        let mut out = Vec::new();
+        p.apply(
+            Click::RejectHunk(i, 0, 0),
+            &Context::default(),
+            &e,
+            &mut out,
+        );
+        assert!(matches!(
+            out[..],
+            [PanelEvent::RejectHunk {
+                file: 0,
+                hunk: 0,
+                ..
+            }]
+        ));
+        let ev = p.reject_hunk(i, 0, 0, &mut e);
+        assert!(matches!(&ev[..], [PanelEvent::Status(_, false)]), "{ev:?}");
+        assert_eq!(e.text_of(&file).as_deref(), Some("local a = 1\n"));
+        assert!(p.change(i, 0).unwrap().rejected);
+        let _ = e.bufs[0].text.undo();
+        assert_eq!(
+            e.text_of(&file).as_deref(),
+            Some("local a = 2 -- by the agent\n")
+        );
+        // After the undo the buffer no longer holds what the row says: refused.
+        let ev = p.reject_hunk(i, 0, 0, &mut e);
+        assert!(matches!(&ev[..], [PanelEvent::Status(_, true)]), "{ev:?}");
     }
 
     #[test]

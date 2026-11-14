@@ -51,6 +51,13 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
 - **The bottom panel has three of its four tabs:** Output, Problems (M6) and Terminal (M8). Debug (M12) comes later (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
 
+## AtomaCode checkpoints and worktrees (ADR 0016)
+
+- **Worktrees of old threads aren't removed automatically.** Remove them from the thread's worktree strip, or with `git worktree remove`. Threads can't be deleted yet.
+- **Apply to folder is all or nothing.** If the folder changed in the same lines since the worktree was made, nothing applies and the message says so; there is no 3-way merge.
+- **Reject hunk** is offered for text files that existed before and after the turn. Created, deleted and binary files are rejected whole.
+- **Checkpoints skip symlinks and submodules,** and record every file as `100644` on Windows. Restore writes content only.
+
 ## AtomaCode git (ADR 0014)
 
 - **Hunks can be staged and discarded, but not unstaged.** Unstage the whole file from Source control instead.

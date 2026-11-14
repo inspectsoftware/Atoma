@@ -54,6 +54,11 @@ pub struct Checkpoints {
     had_refs: bool,
 }
 
+/// The hidden ref a thread's checkpoints hang from.
+pub fn reference(thread_id: &str) -> String {
+    format!("refs/atomacode/checkpoints/{thread_id}")
+}
+
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     run_env(root, args, None, &[])
 }
@@ -70,7 +75,7 @@ impl Checkpoints {
         let mut lines = out.lines();
         let root = PathBuf::from(lines.next()?.trim());
         let prefix = lines.next().unwrap_or("").trim().to_owned();
-        let reference = format!("refs/atomacode/checkpoints/{thread_id}");
+        let reference = reference(thread_id);
         let head = git(&root, &["rev-parse", "--verify", "-q", &reference])
             .ok()
             .map(text)

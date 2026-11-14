@@ -32,6 +32,19 @@ pub struct Meta {
     pub session_id: Option<String>,
     /// The session's current mode id.
     pub mode: Option<String>,
+    /// The thread's own git worktree (ADR 0016): the folder the agent works in, inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<PathBuf>,
+    /// The worktree's first checkpoint: its work is the diff from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base: Option<String>,
+}
+
+impl Meta {
+    /// Where the agent works: its worktree, or the folder.
+    pub fn work_folder(&self) -> &Path {
+        self.worktree.as_deref().unwrap_or(&self.folder)
+    }
 }
 
 /// The answer given to a permission request.
@@ -221,6 +234,8 @@ impl Thread {
                 created,
                 session_id: None,
                 mode: None,
+                worktree: None,
+                worktree_base: None,
             },
             items: Vec::new(),
             turn_start: None,
@@ -424,6 +439,25 @@ impl Thread {
         }
         files.retain(|f| f.before.as_deref() != Some(f.after.as_str()));
         files
+    }
+
+    /// File `file` of the `Changes` item at `index` now holds `after` (a hunk was rejected).
+    pub fn set_after(&mut self, index: usize, file: usize, after: String) {
+        if let Some(Item::Changes { files, .. }) = self.items.get_mut(index)
+            && let Some(f) = files.get_mut(file)
+        {
+            f.after = after;
+            self.dirty.insert(index);
+        }
+    }
+
+    /// Sets the thread's worktree (ADR 0016), or clears it once it is removed.
+    pub fn set_worktree(&mut self, worktree: Option<(PathBuf, String)>) {
+        (self.meta.worktree, self.meta.worktree_base) = match worktree {
+            Some((w, b)) => (Some(w), Some(b)),
+            None => (None, None),
+        };
+        self.meta_dirty = true;
     }
 
     /// Marks file `file` of the `Changes` item at `index` as rejected.
