@@ -99,15 +99,15 @@ struct PendingEdit {
     then: Option<lsp_types::Command>,
 }
 
-/// A task chain being run (M12): what was asked for, the steps left, and the step whose
-/// terminal is being waited on.
-struct TaskRun {
+/// A chain waiting for the answers to its `${input:Label}` placeholders (ADR 0021
+/// decision 4).
+struct TaskInput {
     name: String,
-    /// Where its steps run and its problems' paths start: the open folder, or the folder
-    /// of a lone file being run.
     dir: PathBuf,
-    steps: std::collections::VecDeque<crate::tasks::Task>,
-    current: Option<(crate::tasks::Task, Id)>,
+    steps: Vec<crate::tasks::Task>,
+    /// The labels still to ask; the first is in the palette now.
+    labels: std::collections::VecDeque<String>,
+    answers: Vec<(String, String)>,
 }
 
 pub struct App {
@@ -176,9 +176,14 @@ pub struct App {
     /// The `@` mention last ranked for the composer, and when the problems were last given.
     mention_query: Option<String>,
     problems_at: Option<Instant>,
-    /// The task chain running (M12), and the tasks the palette lists.
-    task_run: Option<TaskRun>,
+    /// The task chains running (M12; several at once since ADR 0021 decision 4), and the
+    /// tasks the palette lists.
+    task_runner: crate::tasks::Runner,
     task_list: Vec<(String, String)>,
+    /// The chain whose questions are being asked, and the last answer to each label, which
+    /// the next question with that label starts from.
+    task_input: Option<TaskInput>,
+    task_answers: std::collections::HashMap<String, String>,
     side_tab: usize,
     show_side: bool,
     show_output: bool,
@@ -279,8 +284,10 @@ impl App {
             mcp: crate::mcp::Server::start(Some(ctx.clone())).ok(),
             mention_query: None,
             problems_at: None,
-            task_run: None,
+            task_runner: Default::default(),
             task_list: Vec::new(),
+            task_input: None,
+            task_answers: Default::default(),
             side_tab: 0,
             show_side: true,
             show_output: true,
@@ -1577,10 +1584,6 @@ impl App {
 
     /// Runs task `name` after its dependencies, each in its own terminal tab (M12).
     fn run_task(&mut self, name: &str) {
-        if self.task_run.is_some() {
-            self.set_status("A task is already running", true);
-            return;
-        }
         let Some(tasks) = self.load_tasks() else {
             return;
         };
@@ -1593,26 +1596,73 @@ impl App {
         }
     }
 
-    /// Starts a chain of task steps in `dir`, and shows the terminal.
-    fn start_chain(&mut self, name: &str, steps: Vec<crate::tasks::Task>, dir: PathBuf) {
-        self.show_output = true;
-        self.tabs.selected = output::TAB_TERMINAL;
-        self.task_run = Some(TaskRun {
+    /// Starts a chain of task steps in `dir`: at once, or after its `${input:Label}`
+    /// placeholders were answered in the palette. Several chains run side by side (ADR 0021
+    /// decision 4), but not one chain twice.
+    fn start_chain(&mut self, name: &str, mut steps: Vec<crate::tasks::Task>, dir: PathBuf) {
+        if self.task_runner.running(name) {
+            self.set_status(format!("Task {name} is already running"), true);
+            return;
+        }
+        let (labels, names_file) = crate::tasks::asks(&steps);
+        let file = self.editors.active_path().map(Path::to_path_buf);
+        if names_file && file.is_none() {
+            let text = format!("Task {name} uses ${{file}}: open a file first.");
+            self.set_status(text, true);
+            return;
+        }
+        crate::tasks::fill(&mut steps, &[], file.as_deref());
+        if labels.is_empty() {
+            return self.launch_chain(name, steps, dir);
+        }
+        self.task_input = Some(TaskInput {
             name: name.to_owned(),
             dir,
-            steps: steps.into(),
-            current: None,
+            steps,
+            labels: labels.into(),
+            answers: Vec::new(),
         });
+        self.ask_task_input();
+    }
+
+    /// Opens the palette on the waiting chain's next question, with the last answer to it.
+    fn ask_task_input(&mut self) {
+        if let Some(label) = self.task_input.as_ref().and_then(|i| i.labels.front()) {
+            let last = self.task_answers.get(label).cloned().unwrap_or_default();
+            self.palette.show_text(Mode::Input, &last);
+        }
+    }
+
+    /// The answer to the waiting chain's question: the next question, or the chain starts.
+    fn task_answer(&mut self, text: String) {
+        let Some(mut input) = self.task_input.take() else {
+            return;
+        };
+        if let Some(label) = input.labels.pop_front() {
+            self.task_answers.insert(label.clone(), text.clone());
+            input.answers.push((label, text));
+        }
+        if input.labels.is_empty() {
+            let mut steps = input.steps;
+            crate::tasks::fill(&mut steps, &input.answers, None);
+            self.launch_chain(&input.name, steps, input.dir);
+        } else {
+            self.task_input = Some(input);
+            self.ask_task_input();
+        }
+    }
+
+    /// Shows the terminal and starts the chain's first step.
+    fn launch_chain(&mut self, name: &str, steps: Vec<crate::tasks::Task>, dir: PathBuf) {
+        self.show_output = true;
+        self.tabs.selected = output::TAB_TERMINAL;
+        self.task_runner.start(name, steps, dir);
         self.tick_tasks();
     }
 
     /// `Run` (F5, ADR 0021 decision 2): the folder's run task; without one, the open file
     /// with its interpreter, saved first.
     fn run_default(&mut self) {
-        if self.task_run.is_some() {
-            self.set_status("A task is already running", true);
-            return;
-        }
         if self.folder.is_some() {
             // Not trusted, or a broken tasks file: `load_tasks` said so.
             let Some(tasks) = self.load_tasks() else {
@@ -1651,68 +1701,21 @@ impl App {
         self.start_chain(&name, vec![task], dir);
     }
 
-    /// Moves the running task chain on: when a step's terminal ends, its problems go to
-    /// Problems; a failure stops the chain; the next step starts. Background steps aren't
-    /// waited for.
-    fn tick_tasks(&mut self) {
-        let Some(mut run) = self.task_run.take() else {
-            return;
-        };
-        let root = run.dir.clone();
-        if let Some((task, id)) = &run.current {
-            let Some(t) = self.terminals.by_id(*id) else {
-                self.set_status(format!("Task {} was closed", task.name), true);
-                return;
-            };
-            if t.exited.is_none() {
-                self.task_run = Some(run);
-                return;
-            }
-            let (code, text) = (t.code, t.all_text());
-            if let Some(m) = &task.problem_matcher {
-                let found = crate::tasks::problems(m, &text, &root, &task.name);
-                self.lsp.set_external(&task.name, found);
-            }
-            if code != Some(0) {
-                let how = code.map_or("without an exit code".to_owned(), |c| {
-                    format!("with code {c}")
-                });
-                self.set_status(format!("Task {} failed {how}", task.name), true);
-                return;
-            }
-            run.current = None;
+    /// Once per frame: moves the running tasks on (`tasks::Runner`), with their problems
+    /// going to Problems. Returns whether a task's output waits to be read, so the caller
+    /// asks for a frame in `tasks::PROBLEMS_EVERY`.
+    fn tick_tasks(&mut self) -> bool {
+        let lsp = &mut self.lsp;
+        let tick = self
+            .task_runner
+            .tick(&mut self.terminals, &mut |name, found| {
+                lsp.set_external(name, found)
+            });
+        for (text, error) in tick.status {
+            self.set_status(text, error);
         }
-        while let Some(task) = run.steps.pop_front() {
-            self.lsp.set_external(&task.name, Default::default());
-            let shell = match self.terminals.shell.clone() {
-                Some(s) => s,
-                None => match crate::terminal::default_shell() {
-                    Ok(s) => s,
-                    Err(e) => {
-                        self.set_status(e, true);
-                        return;
-                    }
-                },
-            };
-            let spec = crate::tasks::spec(&task, &shell);
-            let cwd = root.join(task.cwd.as_deref().unwrap_or("."));
-            match self.terminals.start_task(&task.name, &spec, Some(&cwd)) {
-                Ok(_) if task.background => continue,
-                Ok(id) => {
-                    self.set_status(format!("Running task {}", task.name), false);
-                    run.current = Some((task, id));
-                    self.task_run = Some(run);
-                    return;
-                }
-                Err(e) => {
-                    self.set_status(format!("Task {}: {e}", task.name), true);
-                    return;
-                }
-            }
-        }
-        self.set_status(format!("Task {} finished", run.name), false);
+        tick.waiting
     }
-
     /// Hands the agent composer what its `@` mentions need (M11): the folder files matching
     /// the mention being typed, ranked when the query changes; and the problems list, at
     /// most twice a second while `@problems` is in the message.
@@ -3665,7 +3668,9 @@ impl eframe::App for App {
         self.answer_mcp();
         self.feed_mentions();
         self.terminals.poll(&ctx);
-        self.tick_tasks();
+        if self.tick_tasks() {
+            ctx.request_repaint_after(crate::tasks::PROBLEMS_EVERY);
+        }
         self.tick_git(&ctx);
         self.tick_lsp(&ctx);
         // The agent runs whether or not its panel is shown.
@@ -3817,8 +3822,14 @@ impl eframe::App for App {
             Vec::new()
         };
         let task_list = std::mem::take(&mut self.task_list);
+        let asked = self
+            .task_input
+            .as_ref()
+            .and_then(|i| i.labels.front().cloned())
+            .unwrap_or_default();
         let src = Sources {
             tasks: &task_list,
+            input: &asked,
             agent_commands: &agent_commands,
             keymap: &self.keymap,
             index: self.folder.as_ref().map(|f| &f.index),
@@ -3863,7 +3874,12 @@ impl eframe::App for App {
                 self.agent.use_command(&name);
             }
             Some(Pick::Task(name)) => self.run_task(&name),
+            Some(Pick::Input(text)) => self.task_answer(text),
             None => {}
+        }
+        // The question was closed without an answer: its chain doesn't start.
+        if !(self.palette.open && self.palette.mode() == Mode::Input) {
+            self.task_input = None;
         }
         if self.palette.open && self.palette.mode() == Mode::Tasks {
             self.task_list = task_list;

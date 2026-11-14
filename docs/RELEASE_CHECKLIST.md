@@ -47,6 +47,13 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - a lone `.py` or `.js` file with no folder open: F5 saves it and runs it;
   - a `.rs` file with no folder open: F5 says there is no way to run it;
   - an untrusted folder: F5 and `BUILD` say how to trust it, and nothing runs.
+- [ ] Tasks that keep running (ADR 0021 decision 4):
+  - a long build with an early error: the error is in Problems before the task ends;
+  - a real watcher (for example `tsc --watch` with `problems_after`): fix the error and save, and it leaves Problems;
+  - start a second task while the first runs: both run, each in its own tab;
+  - start the running task again: the status bar says it is already running;
+  - a task with `${input:Port}`: the palette asks, Enter starts the task, Esc starts nothing; the second run shows the last answer;
+  - a task with `${file}` and no file open: the status bar says to open a file.
 - [ ] Files (§4.32):
   - the menu bar and each right-click menu;
   - new file and new folder from the toolbar and Ctrl+N;

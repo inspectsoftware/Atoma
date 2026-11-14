@@ -31,6 +31,6 @@
 
 ## Consequences
 
-- **Matching runs once, at exit:** a background task's output is never matched, and a long task shows its problems only when it ends.
-- **One task chain runs at a time.**
+- **Matching runs once, at exit:** a background task's output is never matched, and a long task shows its problems only when it ends. *Replaced by ADR 0021 decision 4 (2026-11-14): problems are read while a task runs.*
+- **One task chain runs at a time.** *Replaced by ADR 0021 decision 4: several run side by side.*
 - **Matchers read what the terminal kept,** 10,000 lines of scrollback. Longer output loses its first lines.

@@ -1051,6 +1051,8 @@ pub enum Mode {
     AgentCommands,
     /// The folder's tasks (M12).
     Tasks,
+    /// A line of text a task asks for (ADR 0021 decision 4); the hint is what it asks.
+    Input,
 }
 
 /// What the user picked.
@@ -1069,6 +1071,8 @@ pub enum Pick {
     AgentCommand(String),
     /// A task to run, by name.
     Task(String),
+    /// The text typed in the input mode; it may be empty.
+    Input(String),
 }
 
 /// A symbol from the language server, for the symbol modes.
@@ -1104,6 +1108,8 @@ pub struct Sources<'a> {
     pub agent_commands: &'a [(String, String)],
     /// The folder's tasks: (name, what it runs).
     pub tasks: &'a [(String, String)],
+    /// What the input mode asks for.
+    pub input: &'a str,
 }
 
 /// One palette row. Rows without a pick are notes (`Indexing…`).
@@ -1141,6 +1147,8 @@ pub struct Palette {
     query: String,
     selected: usize,
     focus: bool,
+    /// Select the whole query on the next frame: text put there by [`Palette::show_text`].
+    select_all: bool,
     /// The rows for a key: a big folder is ranked once per keystroke, not once per frame.
     cache: Option<(RowsKey, Vec<Row>)>,
 }
@@ -1153,6 +1161,14 @@ impl Palette {
         self.selected = 0;
         self.focus = true;
         self.cache = None;
+    }
+
+    /// [`Palette::show`] with `text` already typed, such as the last answer to a question.
+    /// It is selected, so typing replaces it and Enter keeps it.
+    pub fn show_text(&mut self, mode: Mode, text: &str) {
+        self.show(mode);
+        self.query = text.to_owned();
+        self.select_all = true;
     }
 
     fn file_row(path: &Path, root: Option<&Path>, bold: &[usize], line: Option<usize>) -> Row {
@@ -1270,6 +1286,7 @@ impl Palette {
                 }],
                 _ => Vec::new(),
             },
+            Mode::Input => Vec::new(),
             Mode::Tasks => {
                 let q = self.query.trim();
                 let mut found: Vec<(i32, usize, Vec<usize>)> = src
@@ -1423,6 +1440,7 @@ impl Palette {
                 .then(|| parse_line(&self.query))
                 .flatten()
                 .map(|(l, c)| Pick::Line(l, c)),
+            Mode::Input => enter.then(|| Pick::Input(self.query.clone())),
             _ if enter => rows.get(self.selected).and_then(|r| r.pick.clone()),
             _ => None,
         };
@@ -1436,6 +1454,7 @@ impl Palette {
             (Mode::Branches, _) => "Switch to a branch, or type a new one".to_owned(),
             (Mode::AgentCommands, _) => "Run one of the agent's slash commands".to_owned(),
             (Mode::Tasks, _) => "Run a task".to_owned(),
+            (Mode::Input, _) => src.input.to_owned(),
         };
         let empty = match self.mode {
             Mode::Commands => "No matching commands",
@@ -1464,6 +1483,15 @@ impl Palette {
             .backdrop_color(Color32::from_black_alpha(60))
             .show(ctx, |ui| {
                 ui.set_width(560.0);
+                if std::mem::take(&mut self.select_all) {
+                    // The field keeps its caret from the last use, which is a place in other text.
+                    let field = id.with("query");
+                    let mut state = TextEdit::load_state(ui.ctx(), field).unwrap_or_default();
+                    let end = egui::text::CCursor::new(self.query.chars().count());
+                    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+                    state.cursor.set_char_range(Some(all));
+                    state.store(ui.ctx(), field);
+                }
                 let edit = ui.add(
                     TextEdit::singleline(&mut self.query)
                         .id(id.with("query"))
@@ -1832,6 +1860,7 @@ when = \"editor\"
             branch: "main",
             agent_commands: &[],
             tasks: &[],
+            input: "Port",
         };
         let frame = |p: &mut Palette, events: Vec<egui::Event>| {
             let input = egui::RawInput {
@@ -1889,6 +1918,29 @@ when = \"editor\"
         );
         assert!(p.open);
         assert_eq!(parse_line(" 5 "), Some((5, 1)));
+        // A task's question: the text as typed, with the last answer already there.
+        p.show_text(Mode::Input, "8080");
+        frame(&mut p, vec![]);
+        assert_eq!(
+            frame(&mut p, vec![key_ev(Key::Enter)]),
+            Some(Pick::Input("8080".into())),
+            "Enter keeps the last answer"
+        );
+        p.show_text(Mode::Input, "8080");
+        frame(&mut p, vec![text("90")]);
+        assert_eq!(
+            frame(&mut p, vec![key_ev(Key::Enter)]),
+            Some(Pick::Input("90".into())),
+            "typing replaces it"
+        );
+        assert!(!p.open);
+        p.show(Mode::Input);
+        frame(&mut p, vec![]);
+        assert_eq!(
+            frame(&mut p, vec![key_ev(Key::Enter)]),
+            Some(Pick::Input(String::new())),
+            "an empty answer is an answer"
+        );
         // Symbols: an empty query keeps the server's order; typing filters.
         p.show(Mode::Symbols);
         frame(&mut p, vec![]);

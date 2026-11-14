@@ -3,15 +3,20 @@
 //! first, in order, and stop the chain if one fails; a `background` task is started and not
 //! waited for. A problem matcher reads the task's output when it ends and its findings join
 //! the Problems tab. Tasks run programs, so a folder's tasks run only once it is trusted.
+//!
+//! ADR 0021 added: tasks made from a folder's build files ([`detect`]), running one file
+//! ([`file_runner`]), `env`, the `${input:Label}` and `${file}` placeholders ([`asks`],
+//! [`fill`]), and `problems_after` for a task that watches and builds again ([`latest`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
 use regex::Regex;
 use serde::Deserialize;
 
-use crate::terminal::ShellSpec;
+use crate::terminal::{ShellSpec, Terminals};
 
 pub const TASKS_FILE: &str = "tasks.toml";
 
@@ -52,6 +57,12 @@ pub struct Task {
     #[serde(default)]
     pub run: bool,
     pub problem_matcher: Option<Matcher>,
+    /// Environment variables for the task, on top of AtomaCode's own (ADR 0021 decision 4).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// A regex, for a task that watches the files and builds again. A line that matches
+    /// starts a new build: problems are read from the output after the last such line.
+    pub problems_after: Option<String>,
 }
 
 /// The built-in problem matchers, by name.
@@ -105,7 +116,83 @@ pub fn resolve(t: &mut Task, named: &[(String, Matcher)]) -> Result<(), String> 
         }
         _ => {}
     }
+    if let Some(after) = &t.problems_after {
+        Regex::new(after).map_err(|e| format!("Task {}: problems_after: {e}", t.name))?;
+    }
     Ok(())
+}
+
+/// Calls `f` on each text of `t` a placeholder may be in.
+fn each_text(t: &mut Task, f: impl FnMut(&mut String)) {
+    let Task {
+        command,
+        program,
+        args,
+        cwd,
+        env,
+        ..
+    } = t;
+    command
+        .iter_mut()
+        .chain(program)
+        .chain(args)
+        .chain(cwd)
+        .chain(env.values_mut())
+        .for_each(f);
+}
+
+/// `${input:Label}`: AtomaCode asks for the value before the task runs.
+fn input() -> Regex {
+    Regex::new(r"\$\{input:([^}]+)\}").expect("valid")
+}
+
+/// What `steps` need before they run (ADR 0021 decision 4): the labels of their
+/// `${input:Label}` placeholders, each once and in order, and whether one names ``.
+pub fn asks(steps: &[Task]) -> (Vec<String>, bool) {
+    let re = input();
+    let (mut labels, mut file): (Vec<String>, bool) = (Vec::new(), false);
+    for t in steps {
+        each_text(&mut t.clone(), |s| {
+            file |= s.contains("${file}");
+            for c in re.captures_iter(s) {
+                if !labels.iter().any(|l| *l == c[1]) {
+                    labels.push(c[1].to_owned());
+                }
+            }
+        });
+    }
+    (labels, file)
+}
+
+/// Puts the open file's path and the answers in place of the placeholders. A placeholder
+/// with no answer stays. An answer is put in as it is: text inside it is not replaced again.
+pub fn fill(steps: &mut [Task], answers: &[(String, String)], file: Option<&Path>) {
+    let re = input();
+    for t in steps {
+        each_text(t, |s| {
+            if let Some(f) = file {
+                *s = s.replace("${file}", &f.to_string_lossy());
+            }
+            *s = re
+                .replace_all(s, |c: &regex::Captures| {
+                    let answer = answers.iter().find(|(l, _)| *l == c[1]);
+                    answer.map_or_else(|| c[0].to_owned(), |(_, v)| v.clone())
+                })
+                .into_owned();
+        });
+    }
+}
+
+/// The part of `output` a matcher reads: all of it, or what follows the last line `after`
+/// matches, which is a watching task's latest build.
+pub fn latest<'a>(output: &'a str, after: Option<&str>) -> &'a str {
+    // `(?m)`: `^` and `$` in the task's regex mean a line's ends.
+    let Some(re) = after.and_then(|a| Regex::new(&format!("(?m){a}")).ok()) else {
+        return output;
+    };
+    re.find_iter(output)
+        .last()
+        .map_or(output, |m| &output[m.end()..])
 }
 
 /// Parses and checks a tasks file: unique names, one of `command` and `program`, known
@@ -187,6 +274,8 @@ fn made(name: &str, program: &str, args: &[&str], matcher: Option<&str>) -> Task
         default: false,
         run: false,
         problem_matcher: matcher.map(|m| Matcher::Builtin(m.to_owned())),
+        env: BTreeMap::new(),
+        problems_after: None,
     }
 }
 
@@ -427,6 +516,193 @@ pub fn spec(task: &Task, shell: &ShellSpec) -> ShellSpec {
     }
 }
 
+/// A chain being run: what was asked for, the steps left, and the step whose terminal is
+/// being waited on.
+struct Run {
+    name: String,
+    /// Where its steps run and its problems' paths start: the open folder, or the folder of
+    /// a lone file being run.
+    dir: PathBuf,
+    steps: VecDeque<Task>,
+    current: Option<(Task, egui::Id)>,
+}
+
+/// A started step whose output is read for problems while it runs (ADR 0021 decision 4), so
+/// a long build and a watching task report before they end.
+struct Watch {
+    task: Task,
+    /// Its terminal.
+    id: egui::Id,
+    dir: PathBuf,
+    /// The terminal's change count at the last reading, and when that was.
+    seen: u64,
+    at: Instant,
+}
+
+/// How often a running task's output is read again while it changes.
+pub const PROBLEMS_EVERY: Duration = Duration::from_secs(1);
+
+/// What one [`Runner::tick`] did.
+#[derive(Default)]
+pub struct Tick {
+    /// Messages for the status bar, and whether each is an error.
+    pub status: Vec<(String, bool)>,
+    /// A task's output changed and waits to be read: tick again in [`PROBLEMS_EVERY`].
+    pub waiting: bool,
+}
+
+/// Where a task's problems go: the task's name, and its problems by file. An empty map
+/// clears them.
+pub type Sink<'a> = &'a mut dyn FnMut(&str, HashMap<PathBuf, Vec<Diagnostic>>);
+
+/// The task chains that are running. Several run side by side (ADR 0021 decision 4); each
+/// step is a terminal tab. A step with a problem matcher has its output read while it runs.
+pub struct Runner {
+    runs: Vec<Run>,
+    watch: Vec<Watch>,
+    /// [`PROBLEMS_EVERY`]; tests shorten it.
+    every: Duration,
+}
+
+impl Default for Runner {
+    fn default() -> Self {
+        Self {
+            runs: Vec::new(),
+            watch: Vec::new(),
+            every: PROBLEMS_EVERY,
+        }
+    }
+}
+
+impl Runner {
+    /// Whether the chain started as `name` is still running.
+    pub fn running(&self, name: &str) -> bool {
+        self.runs.iter().any(|r| r.name == name)
+    }
+
+    /// Adds a chain of steps to run in `dir`. Its first step starts at the next
+    /// [`Runner::tick`].
+    pub fn start(&mut self, name: &str, steps: Vec<Task>, dir: PathBuf) {
+        self.runs.push(Run {
+            name: name.to_owned(),
+            dir,
+            steps: steps.into(),
+            current: None,
+        });
+    }
+
+    /// Once per frame, after the terminals were polled: reads the running steps' problems,
+    /// then moves each chain on.
+    pub fn tick(&mut self, terminals: &mut Terminals, sink: Sink<'_>) -> Tick {
+        let mut tick = Tick {
+            waiting: self.read_problems(terminals, &mut *sink),
+            ..Default::default()
+        };
+        for run in std::mem::take(&mut self.runs) {
+            if let Some(run) = self.advance(run, terminals, &mut *sink, &mut tick.status) {
+                self.runs.push(run);
+            }
+        }
+        tick
+    }
+
+    /// Reads the problems in each watched step's output: at most once per `every` while the
+    /// output changes, and once more when the step ends. A step whose terminal was closed
+    /// is forgotten. Returns whether a changed output waits for its turn.
+    fn read_problems(&mut self, terminals: &Terminals, sink: Sink<'_>) -> bool {
+        let mut waiting = false;
+        let every = self.every;
+        self.watch.retain_mut(|w| {
+            let Some(t) = terminals.by_id(w.id) else {
+                return false;
+            };
+            let ended = t.exited.is_some();
+            let changed = t.changes != w.seen;
+            if ended || (changed && w.at.elapsed() >= every) {
+                if let Some(m) = &w.task.problem_matcher {
+                    let text = t.all_text();
+                    let from = latest(&text, w.task.problems_after.as_deref());
+                    let max = if ended { usize::MAX } else { LIVE_MAX };
+                    let found = problems_up_to(m, from, &w.dir, &w.task.name, max);
+                    sink(&w.task.name, found);
+                }
+                (w.seen, w.at) = (t.changes, Instant::now());
+            } else {
+                waiting |= changed;
+            }
+            !ended
+        });
+        waiting
+    }
+
+    /// Moves one chain on: a failed step stops it; when a step's terminal ends, the next
+    /// step starts. Background steps aren't waited for. `None` once the chain is over.
+    fn advance(
+        &mut self,
+        mut run: Run,
+        terminals: &mut Terminals,
+        sink: Sink<'_>,
+        status: &mut Vec<(String, bool)>,
+    ) -> Option<Run> {
+        if let Some((task, id)) = &run.current {
+            let Some(t) = terminals.by_id(*id) else {
+                status.push((format!("Task {} was closed", task.name), true));
+                return None;
+            };
+            if t.exited.is_none() {
+                return Some(run);
+            }
+            // Its problems were read by `read_problems`, in this same tick.
+            if t.code != Some(0) {
+                let how = t.code.map_or("without an exit code".to_owned(), |c| {
+                    format!("with code {c}")
+                });
+                status.push((format!("Task {} failed {how}", task.name), true));
+                return None;
+            }
+            run.current = None;
+        }
+        while let Some(task) = run.steps.pop_front() {
+            sink(&task.name, HashMap::new());
+            let shell = match terminals.shell.clone() {
+                Some(s) => s,
+                None => match crate::terminal::default_shell() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        status.push((e, true));
+                        return None;
+                    }
+                },
+            };
+            let cwd = run.dir.join(task.cwd.as_deref().unwrap_or("."));
+            let started =
+                terminals.start_task(&task.name, &spec(&task, &shell), Some(&cwd), &task.env);
+            let id = match started {
+                Ok(id) => id,
+                Err(e) => {
+                    status.push((format!("Task {}: {e}", task.name), true));
+                    return None;
+                }
+            };
+            if task.problem_matcher.is_some() {
+                self.watch.push(Watch {
+                    task: task.clone(),
+                    id,
+                    dir: run.dir.clone(),
+                    seen: 0,
+                    at: Instant::now(),
+                });
+            }
+            if !task.background {
+                status.push((format!("Running task {}", task.name), false));
+                run.current = Some((task, id));
+                return Some(run);
+            }
+        }
+        status.push((format!("Task {} finished", run.name), false));
+        None
+    }
+}
 fn diag(
     line: usize,
     col: usize,
@@ -458,13 +734,32 @@ fn severity(word: &str) -> DiagnosticSeverity {
 }
 
 /// The problems in `output` by file (absolute, from `root`), labelled with the task's name.
+/// The runner reads through [`problems_up_to`].
+#[cfg(test)]
 pub fn problems(
     matcher: &Matcher,
     output: &str,
     root: &Path,
     task: &str,
 ) -> HashMap<PathBuf, Vec<Diagnostic>> {
+    problems_up_to(matcher, output, root, task, usize::MAX)
+}
+
+/// The most problems read from a task that is still running. Its reading costs a frame's
+/// time on a full scrollback when every line is a problem (measured, STATUS M15c); the
+/// reading when the task ends has no limit.
+pub const LIVE_MAX: usize = 1000;
+
+/// [`problems`], stopping after the first `max`.
+pub fn problems_up_to(
+    matcher: &Matcher,
+    output: &str,
+    root: &Path,
+    task: &str,
+    max: usize,
+) -> HashMap<PathBuf, Vec<Diagnostic>> {
     let mut out: HashMap<PathBuf, Vec<Diagnostic>> = HashMap::new();
+    let mut count = 0;
     let mut add = |file: &str, d: Diagnostic| {
         let p = Path::new(file.trim());
         let abs = if p.is_absolute() {
@@ -480,7 +775,11 @@ pub fn problems(
             // `src/a.luau(15,13): TypeError: message`; lint kinds are warnings.
             let re = Regex::new(r"^(.+?)\((\d+),(\d+)\): (\w+): (.*)$").expect("valid");
             for l in output.lines() {
+                if count >= max {
+                    break;
+                }
                 if let Some(c) = re.captures(l.trim()) {
+                    count += 1;
                     let kind = &c[4];
                     let sev = if kind.ends_with("Error") {
                         DiagnosticSeverity::ERROR
@@ -520,7 +819,11 @@ pub fn problems(
             })
             .expect("valid");
             for l in output.lines() {
+                if count >= max {
+                    break;
+                }
                 if let Some(c) = re.captures(l.trim()) {
+                    count += 1;
                     add(
                         &c[1],
                         diag(
@@ -547,10 +850,14 @@ pub fn problems(
                 return out;
             };
             for l in output.lines() {
+                if count >= max {
+                    break;
+                }
                 let Some(c) = re.captures(l) else { continue };
                 let (Some(f), Some(m)) = (c.get(*file), c.get(*message)) else {
                     continue;
                 };
+                count += 1;
                 let s = sev
                     .and_then(|i| c.get(i))
                     .map_or(DiagnosticSeverity::ERROR, |m| severity(m.as_str()));
@@ -690,6 +997,8 @@ depends_on = ["build"]
             default: false,
             run: false,
             problem_matcher: None,
+            env: BTreeMap::new(),
+            problems_after: None,
         };
         let shell = |p: &str| ShellSpec {
             program: p.into(),
@@ -740,11 +1049,13 @@ depends_on = ["build"]
             default: false,
             run: false,
             problem_matcher: Some(Matcher::Builtin("luau".into())),
+            env: BTreeMap::from([("ATOMA_TASK_TEST".to_owned(), "from env".to_owned())]),
+            problems_after: None,
         };
         let dir = std::env::temp_dir();
         let run = |terms: &mut crate::terminal::Terminals, t: &Task| -> (Option<i32>, String) {
             let id = terms
-                .start_task(&t.name, &spec(t, &shell), Some(&dir))
+                .start_task(&t.name, &spec(t, &shell), Some(&dir), &t.env)
                 .unwrap();
             let until = Instant::now() + Duration::from_secs(30);
             loop {
@@ -768,6 +1079,15 @@ depends_on = ["build"]
         );
         let (code, _) = run(&mut terms, &task("fail", "exit 3"));
         assert_eq!(code, Some(3));
+        // The task's `env` reaches the program (ADR 0021 decision 4).
+        let var = if cfg!(windows) {
+            "$env:ATOMA_TASK_TEST"
+        } else {
+            "$ATOMA_TASK_TEST"
+        };
+        let (code, text) = run(&mut terms, &task("env", &format!("echo \"got {var}\"")));
+        assert_eq!(code, Some(0), "{text}");
+        assert!(text.contains("got from env"), "{text}");
     }
 
     #[test]
@@ -1027,5 +1347,143 @@ depends_on = ["build"]
         let p = problems(&Matcher::Builtin("generic".into()), generic, root, "make");
         assert_eq!(p.len(), 2);
         assert_eq!(p[&root.join("lib.c")][0].message, "odd");
+    }
+
+    /// `env`, `problems_after` and the placeholders (ADR 0021 decision 4).
+    #[test]
+    fn a_task_takes_env_inputs_and_the_open_file() {
+        let text = r#"
+[[task]]
+name = "serve"
+command = "serve --port ${input:Port} ${file}"
+env = { MODE = "${input:Mode}", HOME_PORT = "${input:Port}" }
+problems_after = "^Rebuilding"
+
+[[task]]
+name = "open"
+program = "browser"
+args = ["http://localhost:${input:Port}"]
+cwd = "${input:Folder}"
+depends_on = ["serve"]
+"#;
+        let tasks = parse(text, &[]).unwrap();
+        assert_eq!(tasks[0].env["MODE"], "${input:Mode}");
+        let mut steps = order(&tasks, "open").unwrap();
+        // Each label once, in the order the steps name them; env values in key order.
+        assert_eq!(
+            asks(&steps),
+            (
+                vec!["Port".to_owned(), "Mode".to_owned(), "Folder".to_owned()],
+                true
+            )
+        );
+        let answers = [
+            ("Port".to_owned(), "8080".to_owned()),
+            // An answer that looks like a placeholder stays as typed.
+            ("Mode".to_owned(), "${input:Port}".to_owned()),
+        ];
+        fill(&mut steps, &answers, Some(Path::new("/p/a b.txt")));
+        assert_eq!(
+            steps[0].command.as_deref(),
+            Some("serve --port 8080 /p/a b.txt")
+        );
+        assert_eq!(steps[0].env["MODE"], "${input:Port}");
+        assert_eq!(steps[0].env["HOME_PORT"], "8080");
+        assert_eq!(steps[1].args, ["http://localhost:8080"]);
+        // No answer for it: the placeholder stays.
+        assert_eq!(steps[1].cwd.as_deref(), Some("${input:Folder}"));
+
+        let bad = "[[task]]\nname='a'\ncommand='x'\nproblems_after='('\n";
+        let e = parse(bad, &[]).unwrap_err();
+        assert!(e.starts_with("Task a: problems_after:"), "{e}");
+    }
+
+    /// A watching task's problems come from its latest build only.
+    #[test]
+    fn a_watching_task_reads_its_latest_build() {
+        let out = "Starting compilation in watch mode...\n\
+                   src/a.ts(3,7): error TS2304: Cannot find name 'x'.\n\
+                   File change detected. Starting incremental compilation...\n\
+                   src/b.ts(1,1): error TS1005: ';' expected.\n";
+        let after = Some(r"Starting (incremental )?compilation.*$");
+        let root = Path::new("/p");
+        let tsc = Matcher::Builtin("tsc".into());
+        let found = problems(&tsc, latest(out, after), root, "watch");
+        assert_eq!(found.len(), 1);
+        assert!(found.contains_key(&root.join("src/b.ts")));
+        // No such line yet, or no regex: the whole output.
+        assert_eq!(latest(out, Some("^never$")), out);
+        assert_eq!(latest(out, None), out);
+        assert_eq!(problems(&tsc, latest(out, None), root, "watch").len(), 2);
+        // A running task's reading stops at its limit.
+        assert_eq!(problems_up_to(&tsc, out, root, "watch", 1).len(), 1);
+    }
+
+    /// Three chains side by side through the real default shell (ADR 0021 decision 4): a
+    /// problem is read while its task still runs, and a failed step stops only its chain.
+    #[test]
+    fn the_runner_runs_chains_side_by_side_and_reads_as_they_run() {
+        let Ok(shell) = crate::terminal::default_shell() else {
+            return;
+        };
+        // cmd keeps the quotes `echo` is given, and has no `sleep`.
+        if shell.program.to_lowercase().contains("cmd") {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut terms = Terminals::default();
+        terms.poll(&ctx);
+        let task = |name: &str, command: &str| {
+            let mut t = made(name, "", &[], Some("luau"));
+            (t.program, t.command) = (None, Some(command.to_owned()));
+            t
+        };
+        let dir = std::env::temp_dir();
+        let mut runner = Runner {
+            every: Duration::from_millis(50),
+            ..Default::default()
+        };
+        // `slow` prints a problem, then keeps running.
+        let slow = "echo 'src/a.luau(3,1): TypeError: boom'; sleep 3";
+        runner.start("slow", vec![task("slow", slow)], dir.clone());
+        let late = "echo 'src/b.luau(1,1): TypeError: late'";
+        let steps = vec![task("first", "echo hi"), task("quick", late)];
+        runner.start("quick", steps, dir.clone());
+        let steps = vec![task("fails", "exit 3"), task("never", "echo no")];
+        runner.start("broken", steps, dir.clone());
+        assert!(runner.running("slow") && !runner.running("first"));
+
+        // The number of problems last reported per task.
+        let mut found: HashMap<String, usize> = HashMap::new();
+        let mut status: Vec<String> = Vec::new();
+        let mut read_while_running = false;
+        let until = Instant::now() + Duration::from_secs(60);
+        while ["slow", "quick", "broken"]
+            .iter()
+            .any(|n| runner.running(n))
+        {
+            terms.poll(&ctx);
+            let tick = runner.tick(&mut terms, &mut |name, p| {
+                found.insert(name.to_owned(), p.values().map(Vec::len).sum());
+            });
+            status.extend(tick.status.into_iter().map(|(s, _)| s));
+            read_while_running |= found.get("slow") == Some(&1) && runner.running("slow");
+            assert!(Instant::now() < until, "{status:?} {found:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(read_while_running, "{status:?} {found:?}");
+        for want in [
+            "Task slow finished",
+            "Task quick finished",
+            "Task fails failed with code 3",
+        ] {
+            assert!(status.iter().any(|s| s == want), "{want}: {status:?}");
+        }
+        assert_eq!(found["slow"], 1);
+        assert_eq!(found["quick"], 1);
+        assert_eq!(found["first"], 0);
+        // The step after the failed one never started: no terminal, and nothing reported.
+        assert!(!found.contains_key("never"));
+        assert_eq!(terms.list.len(), 4);
     }
 }

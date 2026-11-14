@@ -71,7 +71,9 @@ impl OfferedTask {
                 .join(" "),
             (None, None) => String::new(),
         };
-        format!("task {}: {run}", t.name)
+        // Its environment is part of what the user allows.
+        let env: String = t.env.iter().map(|(k, v)| format!("{k}={v} ")).collect();
+        format!("task {}: {env}{run}", t.name)
     }
 }
 

@@ -443,6 +443,81 @@ mod tests {
         print("Code view (ADR 0006)", &reports);
     }
 
+    /// ADR 0021 decision 4: what one reading of a running task's problems costs on a full
+    /// scrollback: a build's usual mix (one line in 100 is a problem), and the worst case
+    /// (every line is one). It runs at most once a second per task whose output changed.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_task_problems() {
+        use crate::terminal::{Terminal, default_shell};
+        let dir = std::env::temp_dir().join(format!("atomacode-taskbench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let shell = default_shell().unwrap();
+        println!();
+        for (name, every) in [("one line in 100", 100), ("every line", 1)] {
+            let lines: String = (0..12_000)
+                .map(|i| match i % every {
+                    0 => format!(
+                        "src/main.rs:{}:5: warning: unused variable: `x{i}`\n",
+                        i + 1
+                    ),
+                    _ => format!("   Compiling crate-number-{i} v0.1.0 (C:/work/crates/c{i})\n"),
+                })
+                .collect();
+            std::fs::write(dir.join("build.txt"), lines + "the end 11999\n").unwrap();
+            let id = Id::unique(("tasks", every));
+            let mut t = Terminal::start(&shell, Some(&dir), Some(ctx.clone()), id).unwrap();
+            let mut time = 0.0;
+            let draw = |t: &mut Terminal, time: &mut f64| {
+                frame(&ctx, time, vec![], &mut |ui| {
+                    t.poll();
+                    let r = ui.max_rect();
+                    t.ui(ui, r);
+                })
+            };
+            for _ in 0..100 {
+                draw(&mut t, &mut time);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let cmd = if cfg!(windows) {
+                "cmd /c type build.txt\r"
+            } else {
+                "cat build.txt\r"
+            };
+            t.write(cmd.as_bytes().to_vec());
+            let start = Instant::now();
+            while !t.screen_text().contains("the end 11999") {
+                assert!(start.elapsed().as_secs() < 60, "the output didn't finish");
+                draw(&mut t, &mut time);
+            }
+            let matcher = crate::tasks::Matcher::Builtin("rustc".into());
+            let (mut read, mut matched, mut live) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut kept, mut found) = (0, 0);
+            for _ in 0..20 {
+                let s = Instant::now();
+                let text = t.all_text();
+                read.push(s.elapsed().as_secs_f64() * 1000.0);
+                let s = Instant::now();
+                let p = crate::tasks::problems(&matcher, &text, &dir, "bench");
+                matched.push(s.elapsed().as_secs_f64() * 1000.0);
+                kept = text.lines().count();
+                found = p.values().map(Vec::len).sum();
+                // As read while the task runs: the first `LIVE_MAX` problems.
+                let s = Instant::now();
+                let max = crate::tasks::LIVE_MAX;
+                crate::tasks::problems_up_to(&matcher, &text, &dir, "bench", max);
+                live.push(s.elapsed().as_secs_f64() * 1000.0);
+            }
+            let (r, m, l) = (Stats::of(read), Stats::of(matched), Stats::of(live));
+            println!(
+                "Task problems, {name}: {kept} lines kept, {found} problems: read ms median {:.2} max {:.2}; match ms median {:.2} max {:.2}; match while running ms median {:.2} max {:.2}",
+                r.median, r.max, m.median, m.max, l.median, l.max
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     /// Roadmap M8 gates: a 200,000-line burst through the default shell with no frame over
     /// 33 ms, then no repaint requested while idle.
     #[test]

@@ -588,6 +588,16 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M15c, tasks that keep running, 2026-11-14** (ADR 0021 decision 4; gaps 5 and 7):
+    - **`tasks::Runner`** now holds the running chains, moved out of `app.rs`. Several chains run side by side; the same chain can't start twice.
+    - **Problems while a task runs:** a started step with a matcher is watched. Its output is matched again at most once a second while it changes, and once more when it ends. `background` steps are watched too.
+    - **New `tasks.toml` keys:** `env` (a table), and `problems_after` (a regex: problems are read from the output after the last line that matches, for a watching task).
+    - **Placeholders:** `${input:Label}` is asked in the palette before the chain starts (new palette mode `Input`; the last answer is selected in the field); `${file}` is the open file.
+    - **An extension's offered task** shows its `env` in the line the user allows.
+    - **Tests:** 276 pass (3 new), 22 ignored (1 new, the benchmark), plus 2 integration tests. Clippy and fmt are clean. The new ones cover `env` reaching a real program, the placeholders, `problems_after`, the palette's input mode, and three chains at once through the real default shell: a problem read while its task still runs, and a failed step that stops only its chain.
+    - **Measured** (`bench_task_problems`, release build, while another build was running on this machine): one reading of a full scrollback (10,042 lines) takes 8.3 ms median (12.1 max) to read and 2.5 ms median (4.0 max) to match with one line in 100 a problem. With every line a problem the matching takes 17.6 ms median (34.5 max) without a limit, and 2.2 ms (3.4 max) with the 1,000-problem limit a running task has.
+    - **Baseline:** reading the text took 15.8 ms median before `Terminal::all_text` stopped at each row's last used cell.
+    - **Not checked:** a real watcher (`tsc --watch`, `cargo watch`); the question in the palette of the running app; `tsc`'s start lines for `problems_after` are from its documentation.
   - **M15b, Format document through the language server, 2026-11-14** (ADR 0021 decision 3; gap 6):
     - With no formatter named for the file, **Format document** asks the file's language server (`textDocument/formatting`), when the server offers it. A named formatter still comes first.
     - `Intel::format` sends the file's own indentation as the options. The answer's edits go in as one undo step through `IntelEvent::Edit`.

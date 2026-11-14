@@ -109,8 +109,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 ## AtomaCode tasks and the language registry (ADR 0018, M12)
 
-- **A task's problems are read once, when it exits.** A background task's output is never matched.
-- **One task chain runs at a time.** A matcher sees what the terminal kept (10,000 lines).
+- **A running task's problems are read at most once a second** (ADR 0021 decision 4), from what the terminal kept (10,000 lines). Longer output loses its first lines.
+- **A watching task needs `problems_after`** to drop the problems of its earlier builds; without it they stay until the terminal is closed. No watcher's start line is built in.
+- **A watcher that redraws the screen** (a full-screen program) is read as the screen shows it, which may cut a long message.
+- **Closing a task's terminal keeps its last problems** in Problems until the task runs again.
+- **An `${input:Label}` answer goes into a `command` as typed,** with no quoting: it is part of the shell line. In `program` and `args` it is one argument.
+- **Two chains that share a dependency each run it,** and the later reading of that step's problems replaces the earlier.
 - **Detected tasks (ADR 0021) come from the folder's root only.** A build file one level down gives none. With several build systems in the root, the first found takes Build and Run: Cargo, then `package.json`, Go, CMake, .NET, Make.
 - **`cargo run` in a workspace with several binaries** fails with cargo's own message. Write a task with `run = true` that names the binary.
 - **Run (F5) on a file knows a fixed list of interpreters.** Python's and Node's error traces aren't in the shape the `generic` matcher reads, so they don't reach Problems; Ctrl+Click on the path in the terminal opens the place.

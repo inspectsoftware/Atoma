@@ -3,7 +3,7 @@
 //! writes something.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,7 +14,7 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Flags, LineLength};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
@@ -192,6 +192,9 @@ pub struct Terminal {
     pub exited: Option<String>,
     /// The exit code, once the shell is gone and gave one (tasks, M12).
     pub code: Option<i32>,
+    /// Goes up each time [`Terminal::poll`] takes something in: a task's output is read
+    /// again for problems when it changed (ADR 0021 decision 4).
+    pub changes: u64,
     term: Arc<FairMutex<Term<Listener>>>,
     tx: EventLoopSender,
     rx: Receiver<TermEvent>,
@@ -216,6 +219,17 @@ impl Terminal {
         ctx: Option<egui::Context>,
         id: Id,
     ) -> Result<Terminal, String> {
+        Self::start_env(shell, cwd, &BTreeMap::new(), ctx, id)
+    }
+
+    /// [`Terminal::start`] with `extra` environment variables (a task's `env`).
+    pub fn start_env(
+        shell: &ShellSpec,
+        cwd: Option<&Path>,
+        extra: &BTreeMap<String, String>,
+        ctx: Option<egui::Context>,
+        id: Id,
+    ) -> Result<Terminal, String> {
         let size = Size { cols: 80, rows: 24 };
         let cell = (8.0, 18.0);
         let (etx, rx) = channel();
@@ -227,10 +241,11 @@ impl Terminal {
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
         // Not `tty::setup_env`: that sets TERM in AtomaCode's own environment, which agents
         // and language servers would inherit.
-        let env = HashMap::from([
+        let mut env = HashMap::from([
             ("TERM".to_owned(), "xterm-256color".to_owned()),
             ("COLORTERM".to_owned(), "truecolor".to_owned()),
         ]);
+        env.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
         let options = tty::Options {
             shell: Some(tty::Shell::new(shell.program.clone(), shell.args.clone())),
             working_directory: cwd.map(Path::to_path_buf),
@@ -255,6 +270,7 @@ impl Terminal {
             title: name,
             exited: None,
             code: None,
+            changes: 0,
             term,
             tx,
             rx,
@@ -323,6 +339,7 @@ impl Terminal {
                 _ => {}
             }
         }
+        self.changes += u64::from(changed);
         changed
     }
 
@@ -372,7 +389,9 @@ impl Terminal {
         for l in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
             let row = &grid[Line(l)];
             let mut s = String::new();
-            for c in 0..cols {
+            // Up to the last cell in use: a task's output is read often (ADR 0021 decision 4),
+            // and most rows are far shorter than the grid is wide.
+            for c in 0..row.line_length().0 {
                 let cell = &row[Column(c)];
                 if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                     s.push(cell.c);
@@ -711,18 +730,20 @@ impl Terminals {
         Ok(())
     }
 
-    /// A task's terminal (M12): runs `spec` itself (no interactive shell) in `cwd`, named
-    /// after the task, and becomes the active tab. Returns its id to follow it.
+    /// A task's terminal (M12): runs `spec` itself (no interactive shell) in `cwd` with
+    /// the task's `env`, named after the task, and becomes the active tab. Returns its id to
+    /// follow it.
     pub fn start_task(
         &mut self,
         title: &str,
         spec: &ShellSpec,
         cwd: Option<&Path>,
+        env: &BTreeMap<String, String>,
     ) -> Result<Id, String> {
         let ctx = self.ctx.clone().ok_or("The terminal isn't ready yet.")?;
         self.next_id += 1;
         let id = Id::unique(("task-terminal", self.next_id));
-        let mut t = Terminal::start(spec, cwd, Some(ctx), id)?;
+        let mut t = Terminal::start_env(spec, cwd, env, Some(ctx), id)?;
         t.title = format!("task: {title}");
         self.list.push(t);
         self.active = self.list.len() - 1;

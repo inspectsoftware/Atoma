@@ -48,6 +48,20 @@
    - **The edits** go in as one undo step, like a rename in one open file.
    - **A stale answer is dropped.** The server's edits are positions in the text it was sent. If the buffer changed before the answer came, nothing is applied and the status bar says to format again.
    - **Not built:** format on save, and formatting a selection (`textDocument/rangeFormatting`).
+4. **Tasks that keep running** (M15c). This replaces two consequences of ADR 0018: "matching runs once, at exit" and "one task chain runs at a time".
+   - **Problems are read while a task runs.** A started step with a problem matcher is watched: while its terminal's output changes, the output is matched again, at most once a second, and once more when the step ends. This holds for a waited step (a long build shows its first errors early) and for a `background` step (a watcher or a server), which ADR 0018 never matched.
+   - **`problems_after`** is a new optional key of a task: a regex. A line that matches starts a new build, and problems are read from the output after the last such line. Without it a watching task's old errors stay, because its scrollback keeps every build. `^` and `$` mean a line's ends. Example for `tsc --watch`: `problems_after = "Starting (incremental )?compilation"` [U: the two lines are from tsc's documentation; tsc is not on the development machine].
+   - **Several chains run side by side.** Each chain's steps still run in order. The same chain can't be started twice; a second start says the task is already running. Two chains that share a dependency each run it.
+   - **`env`** is a new optional key of a task: a table of environment variables, added to AtomaCode's own for that task's process. An extension's offered task shows its `env` in the line the user allows (ADR 0020 decision 3).
+   - **`${input:Label}`** in a task's `command`, `program`, `args`, `cwd` or `env` values: before the chain starts, AtomaCode asks for each label once, in the palette, with the label as the hint and the last answer already typed. Esc cancels the chain. An answer is put in as typed; in a `command` it becomes part of a shell line, so it is the user's own shell text [choice: no quoting is added, as a shell line can't be quoted for every shell].
+   - **`${file}`** in the same places is the open file's path. A task that names it does not start with no file open. This is how a folder gives F5 an interpreter that is not on decision 2's list.
+   - **`tasks::Runner`** holds the running chains and the watched steps, apart from the app, so a test drives it with real terminals.
+   - **Cost** [V: `bench_task_problems`, release build, development machine, while another build was running on it]. One reading of a full scrollback (10,042 lines) on the UI thread:
+     - reading the text: 8.3 ms median, 12.1 ms max (15.8 ms median before `Terminal::all_text` stopped at each row's last used cell);
+     - matching, one line in 100 a problem: 2.5 ms median, 4.0 ms max;
+     - matching, every line a problem: 17.6 ms median, 34.5 ms max without a limit.
+   - **A running task's reading stops at 1,000 problems** (`tasks::LIVE_MAX`), which holds the worst case at 2.2 ms median, 3.4 ms max for the matching. The reading when the task ends has no limit, as before this ADR.
+   - **So the cost is about 11 ms once a second** per running task with a matcher whose output changed and whose scrollback is full; a short output costs in proportion. It is on the UI thread [choice: a worker thread would have to hold the terminal's lock for the same time, which stalls the same frame].
 
 ## Consequences
 

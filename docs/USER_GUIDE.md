@@ -115,12 +115,27 @@ name = "serve"
 command = "rojo serve"
 background = true                              # started, not waited for
 run = true                                     # F5 runs it
+env = { PORT = "${input:Port}" }               # asks for "Port" before it starts
+
+[[task]]
+name = "watch"
+command = "npx tsc --watch"
+background = true
+problem_matcher = "tsc"
+problems_after = "Starting (incremental )?compilation"   # only the latest build's errors
+
+[[task]]
+name = "run this file"
+program = "deno"
+args = ["run", "${file}"]                      # the open file
 ```
 
 **Run task** (command palette) lists them; **Run build task** (Ctrl+Shift+B) runs the default one.
 - Each step opens its own terminal tab.
-- When a step ends, its problems join the Problems tab.
-- A failing step stops the rest.
+- A step's problems join the Problems tab while it runs, and are read once more when it ends. A `background` step, such as a watcher, keeps reporting.
+- A failing step stops the rest of its chain.
+- Several tasks can run at the same time. The same task can't be started twice.
+- `${input:Label}` asks you for a value before the task starts, and remembers your last answer until AtomaCode closes. `${file}` is the open file's path. Both work in `command`, `program`, `args`, `cwd` and `env` values.
 - Tasks run only in a trusted folder.
 - An extension can give a problem matcher: name it as `problem_matcher = "$name"`. An extension can also offer tasks, which follow the folder's own in the list once you allowed them in the Extensions view.
 
