@@ -151,18 +151,147 @@ pub struct Grammar {
 /// A built-in extension's files: (path inside it, content).
 type Files = &'static [(&'static str, &'static str)];
 
-/// The extensions compiled into AtomaCode (ADR 0020 decision 11): colours for file types
-/// every project has. Each manifest is AtomaCode's own; the grammars and language
-/// configurations are third-party files (`builtin/README.md`).
+/// The extensions compiled into AtomaCode (ADR 0020 decision 11): colours for the file types
+/// every project has and for the main programming languages, so code has its colours with
+/// no install. Each manifest is AtomaCode's own; the grammars and language configurations
+/// are third-party files, unchanged (`builtin/README.md`). In folder-name order.
 const BUILTIN: &[(&str, Files)] = &[
+    (
+        "atomacode.cpp",
+        &[
+            ("package.json", include_str!("../builtin/cpp/package.json")),
+            (
+                "c.tmLanguage.json",
+                include_str!("../builtin/cpp/c.tmLanguage.json"),
+            ),
+            (
+                "cpp.embedded.macro.tmLanguage.json",
+                include_str!("../builtin/cpp/cpp.embedded.macro.tmLanguage.json"),
+            ),
+            (
+                "cpp.tmLanguage.json",
+                include_str!("../builtin/cpp/cpp.tmLanguage.json"),
+            ),
+            (
+                "cuda-cpp.tmLanguage.json",
+                include_str!("../builtin/cpp/cuda-cpp.tmLanguage.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/cpp/language-configuration.json"),
+            ),
+            (
+                "platform.tmLanguage.json",
+                include_str!("../builtin/cpp/platform.tmLanguage.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.csharp",
+        &[
+            (
+                "package.json",
+                include_str!("../builtin/csharp/package.json"),
+            ),
+            (
+                "csharp.tmLanguage.json",
+                include_str!("../builtin/csharp/csharp.tmLanguage.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/csharp/language-configuration.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.css",
+        &[
+            ("package.json", include_str!("../builtin/css/package.json")),
+            (
+                "css.tmLanguage.json",
+                include_str!("../builtin/css/css.tmLanguage.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/css/language-configuration.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.go",
+        &[
+            ("package.json", include_str!("../builtin/go/package.json")),
+            (
+                "go.tmLanguage.json",
+                include_str!("../builtin/go/go.tmLanguage.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/go/language-configuration.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.html",
+        &[
+            ("package.json", include_str!("../builtin/html/package.json")),
+            (
+                "html.tmLanguage.json",
+                include_str!("../builtin/html/html.tmLanguage.json"),
+            ),
+            (
+                "html-derivative.tmLanguage.json",
+                include_str!("../builtin/html/html-derivative.tmLanguage.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/html/language-configuration.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.java",
+        &[
+            ("package.json", include_str!("../builtin/java/package.json")),
+            (
+                "java.tmLanguage.json",
+                include_str!("../builtin/java/java.tmLanguage.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/java/language-configuration.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.javascript",
+        &[
+            (
+                "package.json",
+                include_str!("../builtin/javascript/package.json"),
+            ),
+            (
+                "JavaScript.tmLanguage.json",
+                include_str!("../builtin/javascript/JavaScript.tmLanguage.json"),
+            ),
+            (
+                "javascript-language-configuration.json",
+                include_str!("../builtin/javascript/javascript-language-configuration.json"),
+            ),
+            (
+                "JavaScriptReact.tmLanguage.json",
+                include_str!("../builtin/javascript/JavaScriptReact.tmLanguage.json"),
+            ),
+            (
+                "tags-language-configuration.json",
+                include_str!("../builtin/javascript/tags-language-configuration.json"),
+            ),
+        ],
+    ),
     (
         "atomacode.json",
         &[
             ("package.json", include_str!("../builtin/json/package.json")),
-            (
-                "language-configuration.json",
-                include_str!("../builtin/json/language-configuration.json"),
-            ),
             (
                 "JSON.tmLanguage.json",
                 include_str!("../builtin/json/JSON.tmLanguage.json"),
@@ -174,6 +303,10 @@ const BUILTIN: &[(&str, Files)] = &[
             (
                 "JSONL.tmLanguage.json",
                 include_str!("../builtin/json/JSONL.tmLanguage.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/json/language-configuration.json"),
             ),
         ],
     ),
@@ -195,6 +328,58 @@ const BUILTIN: &[(&str, Files)] = &[
         ],
     ),
     (
+        "atomacode.python",
+        &[
+            (
+                "package.json",
+                include_str!("../builtin/python/package.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/python/language-configuration.json"),
+            ),
+            (
+                "MagicPython.tmLanguage.json",
+                include_str!("../builtin/python/MagicPython.tmLanguage.json"),
+            ),
+            (
+                "MagicRegExp.tmLanguage.json",
+                include_str!("../builtin/python/MagicRegExp.tmLanguage.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.rust",
+        &[
+            ("package.json", include_str!("../builtin/rust/package.json")),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/rust/language-configuration.json"),
+            ),
+            (
+                "rust.tmLanguage.json",
+                include_str!("../builtin/rust/rust.tmLanguage.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.shellscript",
+        &[
+            (
+                "package.json",
+                include_str!("../builtin/shellscript/package.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/shellscript/language-configuration.json"),
+            ),
+            (
+                "shell-unix-bash.tmLanguage.json",
+                include_str!("../builtin/shellscript/shell-unix-bash.tmLanguage.json"),
+            ),
+        ],
+    ),
+    (
         "atomacode.toml",
         &[
             ("package.json", include_str!("../builtin/toml/package.json")),
@@ -205,6 +390,35 @@ const BUILTIN: &[(&str, Files)] = &[
             (
                 "toml.tmLanguage.json",
                 include_str!("../builtin/toml/toml.tmLanguage.json"),
+            ),
+        ],
+    ),
+    (
+        "atomacode.typescript",
+        &[
+            (
+                "package.json",
+                include_str!("../builtin/typescript/package.json"),
+            ),
+            (
+                "jsdoc.js.injection.tmLanguage.json",
+                include_str!("../builtin/typescript/jsdoc.js.injection.tmLanguage.json"),
+            ),
+            (
+                "jsdoc.ts.injection.tmLanguage.json",
+                include_str!("../builtin/typescript/jsdoc.ts.injection.tmLanguage.json"),
+            ),
+            (
+                "language-configuration.json",
+                include_str!("../builtin/typescript/language-configuration.json"),
+            ),
+            (
+                "TypeScript.tmLanguage.json",
+                include_str!("../builtin/typescript/TypeScript.tmLanguage.json"),
+            ),
+            (
+                "TypeScriptReact.tmLanguage.json",
+                include_str!("../builtin/typescript/TypeScriptReact.tmLanguage.json"),
             ),
         ],
     ),
@@ -222,7 +436,7 @@ const BUILTIN: &[(&str, Files)] = &[
             ),
         ],
     ),
-    // The known language servers (decision 4): AtomaCode's own data, no third-party file.
+    // AtomaCode's own data: no third-party file.
     (
         "atomacode.language-servers",
         &[(

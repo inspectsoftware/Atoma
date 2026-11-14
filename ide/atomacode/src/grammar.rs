@@ -348,14 +348,26 @@ impl Grammars {
                 }
             }
         }
-        for g in extensions.iter().flat_map(|e| &e.grammars) {
-            let name = engine_name(&g.scope);
-            let lang = g
-                .language
-                .as_ref()
-                .and_then(|id| languages.iter_mut().find(|l| &l.id == id));
-            if let Some(lang) = lang.filter(|l| l.grammar.is_none() && names.contains(&name)) {
-                lang.grammar = Some(name);
+        // Across extensions the first one to colour a language wins. Inside one extension
+        // the last grammar that names a language is its grammar, as in VS Code: its C++
+        // extension names `cpp` twice, a grammar for macros and then the language's own.
+        for e in extensions {
+            let mut own: Vec<(usize, String)> = Vec::new();
+            for g in &e.grammars {
+                let name = engine_name(&g.scope);
+                let at = g
+                    .language
+                    .as_ref()
+                    .and_then(|id| languages.iter().position(|l| &l.id == id));
+                if let Some(i) = at.filter(|_| names.contains(&name)) {
+                    own.retain(|(j, _)| *j != i);
+                    own.push((i, name));
+                }
+            }
+            for (i, name) in own {
+                if languages[i].grammar.is_none() {
+                    languages[i].grammar = Some(name);
+                }
             }
         }
         let theme = match colour {
@@ -732,9 +744,20 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "atomacode.cpp",
+                "atomacode.csharp",
+                "atomacode.css",
+                "atomacode.go",
+                "atomacode.html",
+                "atomacode.java",
+                "atomacode.javascript",
                 "atomacode.json",
                 "atomacode.markdown",
+                "atomacode.python",
+                "atomacode.rust",
+                "atomacode.shellscript",
                 "atomacode.toml",
+                "atomacode.typescript",
                 "atomacode.yaml",
                 "atomacode.language-servers"
             ]
@@ -781,9 +804,59 @@ mod tests {
             (id.as_str(), class_of(&out, 3)),
             ("markdown", Some(Tok::Keyword))
         );
+        // The main programming languages (owner, 2026-11-15): each file type has its
+        // language, and a line of it has a coloured string and a coloured comment. In each
+        // line the string is `"x"` and the comment's text is the last `c`.
+        for (file, id, line) in [
+            ("bot.py", "python", "def f(n): return \"x\"  # c"),
+            ("app.js", "javascript", "const s = \"x\"; // c"),
+            ("App.jsx", "javascriptreact", "const s = \"x\"; // c"),
+            ("app.ts", "typescript", "const s: string = \"x\"; // c"),
+            (
+                "App.tsx",
+                "typescriptreact",
+                "const s: string = \"x\"; // c",
+            ),
+            ("main.rs", "rust", "fn main() { let s = \"x\"; } // c"),
+            ("main.go", "go", "func main() { s := \"x\" } // c"),
+            ("main.c", "c", "int main(void) { puts(\"x\"); } // c"),
+            ("main.cpp", "cpp", "int main() { auto s = \"x\"; } // c"),
+            ("api.h", "cpp", "const char *s = \"x\"; // c"),
+            (
+                "kernel.cu",
+                "cuda-cpp",
+                "int main() { auto s = \"x\"; } // c",
+            ),
+            ("App.cs", "csharp", "class A { string s = \"x\"; } // c"),
+            ("App.java", "java", "class A { String s = \"x\"; } // c"),
+            ("index.html", "html", "<p class=\"x\">t</p> <!-- c -->"),
+            ("run.sh", "shellscript", "echo \"x\" # c"),
+        ] {
+            let (got, comment, out) = lex(file, line);
+            assert_eq!(got, id, "{file}");
+            // HTML has block comments only, so no line-comment token for Ctrl+/.
+            assert_eq!(comment.is_some(), id != "html", "{file}: {comment:?}");
+            let string = line.find("\"x\"").unwrap() + 1;
+            assert_eq!(class_of(&out, string), Some(Tok::Str), "{file}: {out:?}");
+            let note = line.rfind('c').unwrap();
+            assert_eq!(class_of(&out, note), Some(Tok::Comment), "{file}: {out:?}");
+        }
+        // Keywords, numbers and a function's name have their classes too.
+        let (_, _, out) = lex("bot.py", "def total(n): return n + 42");
+        assert_eq!(class_of(&out, 0), Some(Tok::Keyword), "{out:?}");
+        assert_eq!(class_of(&out, 4), Some(Tok::Function), "{out:?}");
+        assert_eq!(class_of(&out, 25), Some(Tok::Num), "{out:?}");
+        let (id, _, out) = lex("site.css", "a { color: red; } /* c */");
+        assert_eq!(
+            (id.as_str(), class_of(&out, 21)),
+            ("css", Some(Tok::Comment))
+        );
+        // The TypeScript extension gives its project files to JSON with comments.
+        assert_eq!(lex("tsconfig.json", "// c").0, "jsonc");
+        // Luau keeps AtomaCode's own lexer: no built-in grammar claims its files.
+        assert!(g.language(Path::new("init.luau")).is_none());
         assert!(g.take_problems().is_empty());
     }
-
     #[test]
     fn a_bad_grammar_is_reported_and_the_rest_load() {
         let t = Temp::new("bad");

@@ -1,0 +1,15 @@
+{
+  "name": "shellscript",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "Shell script",
+  "description": "Colours for shell scripts. The grammar is VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "shellscript", "extensions": [".sh", ".bash", ".bashrc", ".bash_aliases", ".bash_profile", ".bash_login", ".ebuild", ".eclass", ".profile", ".bash_logout", ".xprofile", ".xsession", ".xsessionrc", ".Xsession", ".zsh", ".zshrc", ".zprofile", ".zlogin", ".zlogout", ".zshenv", ".zsh-theme", ".fish", ".ksh", ".csh", ".cshrc", ".tcshrc", ".yashrc", ".yash_profile"], "filenames": ["APKBUILD", "PKGBUILD", ".envrc", ".hushlogin", "zshrc", "zshenv", "zlogin", "zprofile", "zlogout", "bashrc_Apple_Terminal", "zshrc_Apple_Terminal"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "shellscript", "scopeName": "source.shell", "path": "./shell-unix-bash.tmLanguage.json" }
+    ]
+  }
+}

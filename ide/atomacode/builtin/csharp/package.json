@@ -1,0 +1,15 @@
+{
+  "name": "csharp",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "C#",
+  "description": "Colours for C# files. The grammar is VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "csharp", "extensions": [".cs", ".csx", ".cake"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "csharp", "scopeName": "source.cs", "path": "./csharp.tmLanguage.json" }
+    ]
+  }
+}

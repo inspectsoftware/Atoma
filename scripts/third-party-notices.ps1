@@ -108,8 +108,8 @@ Write-Host "wrote $dest ($count crates, $($seen.Count) distinct licence texts)"
 # the licence files kept next to them. builtin\README.md says where each file comes from.
 $builtin = Join-Path $root 'ide\atomacode\builtin'
 $sections = @(
-    @('JSON, Markdown and YAML',
-      'The grammars and language configurations for JSON, Markdown and YAML are files of the VS Code extensions vscode.json, vscode.markdown and vscode.yaml, version 1.95.3 (https://github.com/microsoft/vscode).',
+    @('The language extensions of VS Code',
+      'The grammars and language configurations for JSON, Markdown, YAML, Python, JavaScript, TypeScript, Rust, Go, C, C++, C#, Java, HTML, CSS and shell scripts are files of the VS Code extensions vscode.json, vscode.markdown, vscode.yaml, vscode.python, vscode.javascript, vscode.typescript, vscode.rust, vscode.go, vscode.cpp, vscode.csharp, vscode.java, vscode.html, vscode.css and vscode.shellscript, version 1.95.3 (https://github.com/microsoft/vscode). Each grammar also has the notice of where VS Code took it from, below.',
       'LICENSE-vscode.txt'),
     @('Markdown: markdown.tmbundle',
       'The Markdown grammar (https://github.com/microsoft/vscode-markdown-tm-grammar) builds on https://github.com/textmate/markdown.tmbundle.',
@@ -119,13 +119,53 @@ $sections = @(
       'yaml\LICENSE-yaml.tmbundle.txt'),
     @('TOML',
       'The grammar and language configuration for TOML are files of Even Better TOML, version 0.21.2 (https://github.com/tamasfe/taplo).',
-      'toml\LICENSE.md')
+      'toml\LICENSE.md'),
+    @('Python: MagicPython',
+      'The Python grammars are from https://github.com/MagicStack/MagicPython at commit 7d0f2b22.',
+      'python\LICENSE-MagicPython.txt'),
+    @('JavaScript and TypeScript: TypeScript-TmLanguage',
+      'The JavaScript and TypeScript grammars are derived from https://github.com/microsoft/TypeScript-TmLanguage at commits 3133e3d9 and b80b7509.',
+      'typescript\LICENSE-TypeScript-TmLanguage.txt'),
+    @('Rust: rust-syntax',
+      'The Rust grammar is from https://github.com/dustypomerleau/rust-syntax at commit e90d3dbd.',
+      'rust\LICENSE-rust-syntax.txt'),
+    @('Go: go-syntax',
+      'The Go grammar is from https://github.com/worlpaker/go-syntax at commit ce0d1d19, which was derived from https://github.com/jeff-hykin/better-go-syntax.',
+      'go\LICENSE-go-syntax.txt'),
+    @('C and C++: better-cpp-syntax',
+      'The C++ grammars are from https://github.com/jeff-hykin/better-cpp-syntax at commit f1d127a8. They were derived from https://github.com/atom/language-c, which was converted from https://github.com/textmate/c.tmbundle.',
+      'cpp\LICENSE-better-cpp-syntax.txt'),
+    @('C: better-c-syntax',
+      'The C grammar is from https://github.com/jeff-hykin/better-c-syntax at commit 34712a61.',
+      'cpp\LICENSE-better-c-syntax.txt'),
+    @('C and C++: c.tmbundle',
+      'The C and C++ grammars build on https://github.com/textmate/c.tmbundle at commit 60daf83b.',
+      'cpp\LICENSE-c.tmbundle.txt'),
+    @('CUDA C++: cuda-cpp-grammar',
+      'The CUDA C++ grammar is from https://github.com/NVIDIA/cuda-cpp-grammar at commit 81e88eae.',
+      'cpp\LICENSE-cuda-cpp-grammar.txt'),
+    @('C#: csharp-tmLanguage',
+      'The C# grammar is from https://github.com/dotnet/csharp-tmLanguage at commit d63e2661.',
+      'csharp\LICENSE-csharp-tmLanguage.txt'),
+    @('Java: language-java',
+      'The Java grammar is from https://github.com/redhat-developer/vscode-java at commit f09b712f, and was derived from https://github.com/atom/language-java.',
+      'java\LICENSE-language-java.txt'),
+    @('HTML: html.tmbundle',
+      'The HTML grammars are from https://github.com/textmate/html.tmbundle at commit 0c3d5ee5.',
+      'html\LICENSE-html.tmbundle.txt'),
+    @('CSS: vscode-css',
+      'The CSS grammar is from https://github.com/microsoft/vscode-css at commit c216f777. It was derived from https://github.com/atom/language-css, which was converted from https://github.com/textmate/css.tmbundle.',
+      'css\LICENSE-vscode-css.txt'),
+    @('Shell scripts: better-shell-syntax',
+      'The shell grammar is from https://github.com/jeff-hykin/better-shell-syntax at commit 35020b0b.',
+      'shellscript\LICENSE-better-shell-syntax.txt')
 )
 $g = New-Object System.Text.StringBuilder
 [void]$g.AppendLine('Third-party grammars in AtomaCode')
 [void]$g.AppendLine('==================================')
 [void]$g.AppendLine('')
-[void]$g.AppendLine('AtomaCode colours JSON, Markdown, YAML and TOML files with the grammars below,')
+[void]$g.AppendLine('AtomaCode colours JSON, Markdown, YAML, TOML, Python, JavaScript, TypeScript, Rust,')
+[void]$g.AppendLine('Go, C, C++, C#, Java, HTML, CSS and shell-script files with the grammars below,')
 [void]$g.AppendLine('which are compiled into the atomacode program unchanged.')
 [void]$g.AppendLine('')
 foreach ($s in $sections) {

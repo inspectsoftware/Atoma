@@ -1,0 +1,16 @@
+{
+  "name": "python",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "Python",
+  "description": "Colours for Python files. The grammars are VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "python", "extensions": [".py", ".rpy", ".pyw", ".cpy", ".gyp", ".gypi", ".pyi", ".ipy", ".pyt"], "filenames": ["SConstruct", "SConscript"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "python", "scopeName": "source.python", "path": "./MagicPython.tmLanguage.json" },
+      { "scopeName": "source.regexp.python", "path": "./MagicRegExp.tmLanguage.json" }
+    ]
+  }
+}

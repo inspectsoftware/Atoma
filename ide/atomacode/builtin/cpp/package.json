@@ -1,0 +1,21 @@
+{
+  "name": "cpp",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "C and C++",
+  "description": "Colours for C, C++ and CUDA C++ files. The grammars are VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "c", "extensions": [".c", ".i"], "configuration": "./language-configuration.json" },
+      { "id": "cpp", "extensions": [".cpp", ".cppm", ".cc", ".ccm", ".cxx", ".cxxm", ".c++", ".c++m", ".hpp", ".hh", ".hxx", ".h++", ".h", ".ii", ".ino", ".inl", ".ipp", ".ixx", ".tpp", ".txx", ".hpp.in", ".h.in"], "configuration": "./language-configuration.json" },
+      { "id": "cuda-cpp", "extensions": [".cu", ".cuh"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "c", "scopeName": "source.c", "path": "./c.tmLanguage.json" },
+      { "language": "cpp", "scopeName": "source.cpp.embedded.macro", "path": "./cpp.embedded.macro.tmLanguage.json" },
+      { "language": "cpp", "scopeName": "source.cpp", "path": "./cpp.tmLanguage.json" },
+      { "scopeName": "source.c.platform", "path": "./platform.tmLanguage.json" },
+      { "language": "cuda-cpp", "scopeName": "source.cuda-cpp", "path": "./cuda-cpp.tmLanguage.json" }
+    ]
+  }
+}

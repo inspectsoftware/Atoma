@@ -588,6 +588,17 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **Colours for the main languages are built in, 2026-11-15** (ADR 0020 decision 11, extended by the owner):
+    - **The trigger:** the owner's Python file had no colours. Their extensions folder held only `ms-python.python`, which declares no `python` language and no Python grammar [measured: its manifest]. VS Code's Python colours come from its built-in `vscode.python`.
+    - **Asked,** the owner chose to bundle the main languages over a one-click install.
+    - **Eleven built-in extensions added:** Python, JavaScript, TypeScript, Rust, Go, C and C++ (with CUDA C++), C#, Java, HTML, CSS and shell scripts. The files are VS Code's of 1.95.3, unchanged, from the archives on open-vsx.org.
+    - **Licence check** [verified 2026-11-15]: each extension's `cgmanifest.json` at tag 1.95.3 in microsoft/vscode; all MIT or the TextMate bundle licence. Missing copyright lines were fetched from each grammar's repository at the named commit. `third-party/grammars.txt` now has 17 notices.
+    - **A fix in the registry:** inside one extension the last grammar that names a language now wins, as in VS Code. VS Code's C++ extension names `cpp` twice; before, C++ files would have got the grammar for macros.
+    - **Tests:** 291 pass, 26 ignored (1 new, the benchmark), plus 2 integration tests. Clippy and fmt are clean. The built-in test now takes a line of each of the 15 new file types and checks its language, its string colour and its comment colour.
+    - **Measured** (`bench_built_in_grammars`, release build): building the registry takes 5.5 ms median (7.1 max) with all 27 built-in grammars, against 0.25 ms with the 6 of 2026-11-14. That is paid at start and when the extensions change. The first file of a language costs once: tokenizer plus first line 4.6 ms for Python, 11 ms for TypeScript, 12 ms for HTML, 24 ms for C++; the same line again takes 0.03 to 0.10 ms.
+    - **Size:** about 3.0 MB of grammar text in the program (C and C++ are 1.8 MB).
+    - **Checked in the running app** (`--screenshot`): a Python file with keywords, strings, numbers, function names and a comment coloured, with no extension installed. The same run showed a folder answered `Not now` opening without the trust question.
+    - **Not done:** the regular-expression grammar for JavaScript (plist format); files known only by their first line or by a name pattern.
   - **The trust question, 2026-11-15, at the owner's request** (ADR 0007 decision 2; design spec §4.22):
     - The owner showed the status message `Tasks run programs: trust this folder first…` and asked for it to pop up right after a folder opens.
     - A folder the user was never asked about now opens with a sheet, `Do you trust {folder}?`, with `Not now` and `Trust this folder`.

@@ -1,0 +1,21 @@
+{
+  "name": "typescript",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "TypeScript",
+  "description": "Colours for TypeScript and TSX files. The grammars are VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "typescript", "extensions": [".ts", ".cts", ".mts"], "configuration": "./language-configuration.json" },
+      { "id": "typescriptreact", "extensions": [".tsx"], "configuration": "./language-configuration.json" },
+      { "id": "jsonc", "filenames": ["tsconfig.json", "jsconfig.json"] },
+      { "id": "json", "extensions": [".tsbuildinfo"] }
+    ],
+    "grammars": [
+      { "language": "typescript", "scopeName": "source.ts", "path": "./TypeScript.tmLanguage.json" },
+      { "language": "typescriptreact", "scopeName": "source.tsx", "path": "./TypeScriptReact.tmLanguage.json" },
+      { "scopeName": "documentation.injection.ts", "path": "./jsdoc.ts.injection.tmLanguage.json", "injectTo": ["source.ts", "source.tsx"] },
+      { "scopeName": "documentation.injection.js.jsx", "path": "./jsdoc.js.injection.tmLanguage.json", "injectTo": ["source.js", "source.js.jsx"] }
+    ]
+  }
+}

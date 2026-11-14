@@ -1,0 +1,18 @@
+{
+  "name": "javascript",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "JavaScript",
+  "description": "Colours for JavaScript and JSX files. The grammars are VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "javascriptreact", "extensions": [".jsx"], "configuration": "./javascript-language-configuration.json" },
+      { "id": "javascript", "extensions": [".js", ".es6", ".mjs", ".cjs", ".pac"], "filenames": ["jakefile"], "configuration": "./javascript-language-configuration.json" },
+      { "id": "jsx-tags", "configuration": "./tags-language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "javascriptreact", "scopeName": "source.js.jsx", "path": "./JavaScriptReact.tmLanguage.json" },
+      { "language": "javascript", "scopeName": "source.js", "path": "./JavaScript.tmLanguage.json" }
+    ]
+  }
+}

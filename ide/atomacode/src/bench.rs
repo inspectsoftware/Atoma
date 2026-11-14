@@ -443,6 +443,69 @@ mod tests {
         print("Code view (ADR 0006)", &reports);
     }
 
+    /// ADR 0020 decision 11: what the built-in grammars cost at start, when the registry is
+    /// built, and when a language's first file opens. The baseline is the four built-in
+    /// extensions of 2026-11-14 (JSON, Markdown, TOML, YAML).
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_built_in_grammars() {
+        use crate::grammar::Grammars;
+        let ms = |s: Instant| s.elapsed().as_secs_f64() * 1000.0;
+        let four = ["json", "markdown", "toml", "yaml", "language-servers"];
+        println!();
+        for (name, only_four) in [("the four of 2026-11-14", true), ("all built in", false)] {
+            let (mut load, mut build) = (Vec::new(), Vec::new());
+            let mut count = 0;
+            for _ in 0..15 {
+                let s = Instant::now();
+                let mut list = crate::ext::builtin();
+                load.push(ms(s));
+                if only_four {
+                    list.retain(|e| four.iter().any(|f| e.id == format!("atomacode.{f}")));
+                }
+                count = list.iter().map(|e| e.grammars.len()).sum::<usize>();
+                let s = Instant::now();
+                let (g, problems) = Grammars::new(&list, None);
+                build.push(ms(s));
+                assert!(problems.is_empty(), "{problems:?}");
+                drop(g);
+            }
+            let (l, b) = (Stats::of(load), Stats::of(build));
+            println!(
+                "Built-in grammars, {name}: {count} grammars; reading the manifests ms median {:.2} max {:.2}; building the registry ms median {:.2} max {:.2}",
+                l.median, l.max, b.median, b.max
+            );
+        }
+        // The first file of a language: its tokenizer is made, then its first line is read.
+        let list = crate::ext::builtin();
+        for (file, line) in [
+            ("a.json", "{ \"k\": [1, true] }"),
+            ("a.py", "def f(n): return \"x\"  # c"),
+            ("a.rs", "fn main() { let s = \"x\"; } // c"),
+            ("a.ts", "const s: string = \"x\"; // c"),
+            ("a.cpp", "int main() { auto s = \"x\"; } // c"),
+            ("a.html", "<p class=\"x\">t</p> <!-- c -->"),
+        ] {
+            let (g, _) = Grammars::new(&list, None);
+            let language = g.language(std::path::Path::new(file)).unwrap();
+            let s = Instant::now();
+            let mut lexer = g.lexer(language).unwrap();
+            let made = ms(s);
+            let s = Instant::now();
+            let state = lexer.initial();
+            let mut out = Vec::new();
+            lexer.line(line, &state, true, &mut out);
+            let first = ms(s);
+            let s = Instant::now();
+            let mut again = Vec::new();
+            lexer.line(line, &state, true, &mut again);
+            println!(
+                "First {file}: tokenizer ms {made:.2}; first line ms {first:.2}; the same line again ms {:.3}",
+                ms(s)
+            );
+        }
+    }
+
     /// ADR 0021 decision 4: what one reading of a running task's problems costs on a full
     /// scrollback: a build's usual mix (one line in 100 is a problem), and the worst case
     /// (every line is one). It runs at most once a second per task whose output changed.

@@ -1,0 +1,16 @@
+{
+  "name": "html",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "HTML",
+  "description": "Colours for HTML files. The grammars are VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "html", "extensions": [".html", ".htm", ".shtml", ".xhtml", ".xht", ".mdoc", ".jsp", ".asp", ".aspx", ".jshtm", ".volt", ".ejs", ".rhtml"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "scopeName": "text.html.basic", "path": "./html.tmLanguage.json" },
+      { "language": "html", "scopeName": "text.html.derivative", "path": "./html-derivative.tmLanguage.json" }
+    ]
+  }
+}

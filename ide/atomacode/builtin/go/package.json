@@ -1,0 +1,15 @@
+{
+  "name": "go",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "Go",
+  "description": "Colours for Go files. The grammar is VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "go", "extensions": [".go"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "go", "scopeName": "source.go", "path": "./go.tmLanguage.json" }
+    ]
+  }
+}

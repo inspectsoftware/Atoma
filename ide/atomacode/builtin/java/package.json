@@ -1,0 +1,15 @@
+{
+  "name": "java",
+  "publisher": "atomacode",
+  "version": "1.95.3",
+  "displayName": "Java",
+  "description": "Colours for Java files. The grammar is VS Code's.",
+  "contributes": {
+    "languages": [
+      { "id": "java", "extensions": [".java", ".jav"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "java", "scopeName": "source.java", "path": "./java.tmLanguage.json" }
+    ]
+  }
+}

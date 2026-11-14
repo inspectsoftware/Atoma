@@ -158,6 +158,12 @@
       - TOML from Even Better TOML 0.21.2: MIT, Ferenc Tamás [V, the `LICENSE.md` in its `.vsix`].
     - Their notices ship in `third-party/grammars.txt`. `ide/atomacode/builtin/README.md` records where each file comes from and how to update it.
     - They are listed in the Extensions view as `Built into AtomaCode.` and can't be uninstalled. An installed extension for the same language wins over them.
+    - **Eleven languages added (owner, 2026-11-15):** Python, JavaScript, TypeScript, Rust, Go, C and C++, C#, Java, HTML, CSS and shell scripts.
+      - **Why:** the owner opened a Python file and saw no colours. The Python extension they had installed (`ms-python.python`) is code and holds no Python grammar; VS Code's colours come from its built-in `vscode.python`. Asked how common languages should get their colours, the owner chose to bundle the main ones over a one-click install.
+      - **What:** the grammars and language configurations of VS Code's own language extensions 1.95.3, unchanged, taken from their archives on open-vsx.org. The JavaScript extension's grammar for regular expressions is in the plist format (decision 7) and is left out.
+      - **Licences** [V, 2026-11-15]: each extension's `cgmanifest.json` in microsoft/vscode at tag 1.95.3 names where its grammar comes from and under which licence. All are MIT or the TextMate bundle licence. Where the manifest gave no copyright line, the licence file was fetched from the grammar's repository at the named commit. `builtin/README.md` lists each one; the notices ship in `third-party/grammars.txt`.
+      - **Size:** about 3.0 MB of text in the program, of which C and C++ are 1.8 MB.
+      - **Inside one extension, the last grammar that names a language is that language's grammar,** as in VS Code. Its C++ extension names `cpp` twice: a grammar for macros, then the language's own. Before, the first one won, so C++ files would have had the wrong grammar. Across extensions the first one still wins (decision 6).
 
 ## Build order
 
