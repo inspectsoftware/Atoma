@@ -164,6 +164,8 @@ enum Click {
     Reject(usize, usize),
     /// Reject hunk `.2` of file `.1` of the Changes item `.0`.
     RejectHunk(usize, usize, usize),
+    /// Show background thread `.0` (M11).
+    SwitchThread(usize),
 }
 
 /// A file's text now: the open buffer's, else the disk's; `None` when there is no file.
@@ -205,6 +207,35 @@ pub struct AgentPanel {
     focus: bool,
     /// AtomaCode's MCP server, offered to every new session (ADR 0017).
     mcp: Option<crate::mcp::Handle>,
+    /// Live threads not shown (M11): still polled, so their agents keep working.
+    parked: Vec<Parked>,
+}
+
+/// A live thread in the background.
+struct Parked {
+    session: Session,
+    view: View,
+    attention: Option<Attention>,
+}
+
+/// Why a background thread wants the user (M11), as its badge says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Attention {
+    /// A permission request is open.
+    Waiting,
+    /// Its turn ended.
+    Finished,
+    /// Its turn ended in an error, or the agent stopped.
+    Failed,
+}
+
+/// Whether a session has a permission request open.
+fn waiting(s: &Session) -> bool {
+    s.thread
+        .items
+        .iter()
+        .rev()
+        .any(|i| matches!(i, Item::Permission { answer: None, .. }))
 }
 
 impl AgentPanel {
@@ -216,6 +247,7 @@ impl AgentPanel {
     pub fn new() -> Self {
         let mut panel = AgentPanel {
             mcp: None,
+            parked: Vec::new(),
             agents: Agents::default(),
             ready: Vec::new(),
             current: String::new(),
@@ -274,10 +306,14 @@ impl AgentPanel {
         out
     }
 
-    /// Stops the live agent and writes the thread out (quit, another folder).
+    /// Stops every live agent, shown or parked, and writes the threads out (quit, another
+    /// folder).
     pub fn shutdown(&mut self) -> Vec<PanelEvent> {
         let mut out = Vec::new();
-        if let Some(s) = &mut self.session {
+        let parked = std::mem::take(&mut self.parked)
+            .into_iter()
+            .map(|p| p.session);
+        for mut s in self.session.take().into_iter().chain(parked) {
             if s.is_live() {
                 s.stop();
             }
@@ -286,6 +322,39 @@ impl AgentPanel {
             }
         }
         out
+    }
+
+    /// Moves the shown thread to the background if its agent is live (M11), else writes it
+    /// out and lets it go.
+    fn park(&mut self, out: &mut Vec<PanelEvent>) {
+        let Some(mut s) = self.session.take() else {
+            return;
+        };
+        if s.is_live() {
+            let view = std::mem::take(&mut self.view);
+            self.parked.push(Parked {
+                session: s,
+                view,
+                attention: None,
+            });
+        } else if let Err(e) = s.thread.flush() {
+            out.push(PanelEvent::Log(Level::Error, e));
+        }
+    }
+
+    /// Shows background thread `i`; the shown one is parked in its place.
+    fn switch_to(&mut self, i: usize, out: &mut Vec<PanelEvent>) {
+        if i >= self.parked.len() {
+            return;
+        }
+        let p = self.parked.remove(i);
+        self.park(out);
+        self.current = p.session.thread.meta.agent.clone();
+        self.session = Some(p.session);
+        self.view = p.view;
+        self.not_ready = None;
+        self.stopping = false;
+        self.focus = true;
     }
 
     /// Ctrl+Alt+B: focus the composer on the next frame.
@@ -320,8 +389,8 @@ impl AgentPanel {
     }
 
     fn new_thread(&mut self, agent: &str, out: &mut Vec<PanelEvent>) {
-        out.extend(self.shutdown());
-        self.session = None;
+        // A live thread keeps running in the background (M11).
+        self.park(out);
         self.view = View::default();
         self.not_ready = None;
         self.stopping = false;
@@ -395,7 +464,10 @@ impl AgentPanel {
             return;
         };
         let folder = s.thread.meta.folder.clone();
-        out.extend(self.shutdown());
+        // Only this thread's agent stops; background threads keep running.
+        if s.is_live() {
+            s.stop();
+        }
         match crate::worktree::remove(&folder, &work) {
             Ok(()) => {
                 if let Some(s) = &mut self.session {
@@ -472,7 +544,24 @@ impl AgentPanel {
     fn open_thread(&mut self, path: &Path, out: &mut Vec<PanelEvent>) {
         match Thread::load(path) {
             Ok((thread, skipped)) => {
-                out.extend(self.shutdown());
+                let id = &thread.meta.id;
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| &s.thread.meta.id == id)
+                {
+                    return;
+                }
+                // Still live in the background: show that one, not a stale copy.
+                if let Some(i) = self
+                    .parked
+                    .iter()
+                    .position(|p| &p.session.thread.meta.id == id)
+                {
+                    self.switch_to(i, out);
+                    return;
+                }
+                self.park(out);
                 if skipped > 0 {
                     out.push(PanelEvent::Log(
                         Level::Warn,
@@ -609,15 +698,82 @@ impl AgentPanel {
     /// answered from open buffers, or from disk for files that aren't open.
     pub fn poll(&mut self, editors: &mut Editors) -> Vec<PanelEvent> {
         let mut out = Vec::new();
-        let Some(s) = self.session.as_mut() else {
-            return out;
-        };
-        let agent = self
-            .agents
-            .list
-            .iter()
-            .find(|a| a.id == s.thread.meta.agent)
-            .map_or_else(|| s.thread.meta.agent.clone(), |a| a.name.clone());
+        if let Some(s) = self.session.as_mut() {
+            poll_session(&self.agents, s, editors, &mut out);
+            if !s.thread.is_turn_running() {
+                self.stopping = false;
+            }
+        }
+        // Background threads (M11): polled the same way; a new reason to look gets a badge
+        // and a status message.
+        for p in &mut self.parked {
+            let s = &mut p.session;
+            let (was_running, was_waiting, was_live) =
+                (s.thread.is_turn_running(), waiting(s), s.is_live());
+            poll_session(&self.agents, s, editors, &mut out);
+            let failed = s
+                .thread
+                .items
+                .iter()
+                .rev()
+                .take_while(|i| !matches!(i, Item::User { .. }))
+                .any(|i| matches!(i, Item::Error { .. }));
+            let attention = if waiting(s) && !was_waiting {
+                Some(Attention::Waiting)
+            } else if (was_running && !s.thread.is_turn_running()) || (was_live && !s.is_live()) {
+                Some(if failed || !s.is_live() {
+                    Attention::Failed
+                } else {
+                    Attention::Finished
+                })
+            } else {
+                None
+            };
+            if let Some(a) = attention {
+                p.attention = Some(a);
+                let name = agent_name(&self.agents, &s.thread.meta.agent);
+                let title = thread_title(&s.thread.meta);
+                out.push(PanelEvent::Status(
+                    match a {
+                        Attention::Waiting => format!("{name} is waiting for you in “{title}”"),
+                        Attention::Finished => format!("{name} finished “{title}”"),
+                        Attention::Failed => format!("{name} stopped with an error in “{title}”"),
+                    },
+                    a == Attention::Failed,
+                ));
+            }
+        }
+        out
+    }
+}
+
+/// An agent's display name from its id.
+fn agent_name(agents: &Agents, id: &str) -> String {
+    agents
+        .list
+        .iter()
+        .find(|a| a.id == id)
+        .map_or_else(|| id.to_owned(), |a| a.name.clone())
+}
+
+fn thread_title(meta: &Meta) -> String {
+    if meta.title.is_empty() {
+        "New thread".into()
+    } else {
+        meta.title.clone()
+    }
+}
+
+/// Takes in what one session's agent sent. File requests are answered from open buffers,
+/// or from disk for files that aren't open.
+fn poll_session(
+    agents: &Agents,
+    s: &mut Session,
+    editors: &mut Editors,
+    out: &mut Vec<PanelEvent>,
+) {
+    {
+        let agent = agent_name(agents, &s.thread.meta.agent);
         let log = |level, text| PanelEvent::AgentLog {
             agent: agent.clone(),
             level,
@@ -656,10 +812,72 @@ impl AgentPanel {
                 Note::Log(msg) => out.push(PanelEvent::Log(Level::Error, msg)),
             }
         }
-        if !s.thread.is_turn_running() {
-            self.stopping = false;
-        }
-        out
+    }
+}
+
+impl AgentPanel {
+    /// The live threads (M11): the shown one, then the background ones, each a chip whose
+    /// dot says its state; a click shows it.
+    fn thread_strip(&self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        let chip = |ui: &mut Ui, s: &Session, attention: Option<Attention>, shown: bool| {
+            let dot = match attention {
+                Some(Attention::Waiting) => theme::WARN(),
+                Some(Attention::Failed) => theme::ERROR(),
+                Some(Attention::Finished) => theme::TEXT_PRIMARY(),
+                None if s.thread.is_turn_running() => theme::ACCENT(),
+                None => theme::TEXT_MUTED(),
+            };
+            let mut title = thread_title(&s.thread.meta);
+            if title.chars().count() > 22 {
+                title = title.chars().take(21).collect::<String>() + "…";
+            }
+            let style = ChipStyle {
+                fill: if shown {
+                    theme::BG_PILL()
+                } else {
+                    Color32::TRANSPARENT
+                },
+                border: theme::LINE_STRONG(),
+                text: if shown {
+                    theme::TEXT_PRIMARY()
+                } else {
+                    theme::TEXT_SECONDARY()
+                },
+                hover_fill: (!shown).then(theme::BG_RAISED),
+            };
+            let sense = if shown {
+                Sense::hover()
+            } else {
+                Sense::click()
+            };
+            paint::chip(ui, 20.0, style, ChipGlyph::Dot(dot), &title, sense, None)
+        };
+        ScrollArea::horizontal()
+            .id_salt("agent-threads")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(s) = &self.session {
+                        chip(ui, s, None, true);
+                    }
+                    for (i, p) in self.parked.iter().enumerate() {
+                        let tip = match p.attention {
+                            Some(Attention::Waiting) => "Waiting for you",
+                            Some(Attention::Finished) => "Finished",
+                            Some(Attention::Failed) => "Stopped with an error",
+                            None if p.session.thread.is_turn_running() => "Working",
+                            None => "Idle",
+                        };
+                        if chip(ui, &p.session, p.attention, false)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            clicks.push(Click::SwitchThread(i));
+                        }
+                    }
+                });
+            });
     }
 
     // ------------------------------------------------------------------ drawing
@@ -679,6 +897,14 @@ impl AgentPanel {
             .show_separator_line(false)
             .frame(Frame::NONE)
             .show(ui, |ui| self.header(ui, &mut clicks));
+        if !self.parked.is_empty() {
+            egui::Panel::top("agent-threads")
+                .exact_size(30.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
+                .show(ui, |ui| self.thread_strip(ui, &mut clicks));
+        }
         if let Some(work) = self
             .session
             .as_ref()
@@ -776,6 +1002,7 @@ impl AgentPanel {
                     self.view.files_open.insert((i, f));
                 }
             }
+            Click::SwitchThread(i) => self.switch_to(i, out),
             Click::NewWorktreeThread(id) => self.new_worktree_thread(&id, out),
             Click::ApplyWorktree => self.apply_worktree(out),
             Click::RemoveWorktree => self.remove_worktree(out),
@@ -2544,6 +2771,96 @@ mod tests {
             e.text_of(&file).as_deref(),
             Some("local a = 2 -- by the agent\n")
         );
+    }
+
+    /// Roadmap M11: four live threads at once, each with its own agent and transcript; the
+    /// background ones get a badge when they finish; one agent killed leaves the others
+    /// running.
+    #[test]
+    fn four_parallel_threads_dont_cross_talk() {
+        let folder = temp_folder("panel-parallel");
+        let mut e = Editors::new();
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        let mut p = panel_with(&folder, s);
+        for _ in 0..3 {
+            let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+            let mut out = Vec::new();
+            p.park(&mut out);
+            p.session = Some(s);
+        }
+        assert_eq!(p.parked.len(), 3);
+        let all_done = |p: &AgentPanel| {
+            p.session
+                .iter()
+                .chain(p.parked.iter().map(|x| &x.session))
+                .all(|s| !s.thread.is_turn_running())
+        };
+        let run = |p: &mut AgentPanel, e: &mut Editors, round: &str| {
+            p.session
+                .as_mut()
+                .unwrap()
+                .prompt(&format!("stream {round} shown"), None);
+            for (i, x) in p.parked.iter_mut().enumerate() {
+                if x.session.is_live() {
+                    x.session.prompt(&format!("stream {round} {i}"), None);
+                }
+            }
+            let until = Instant::now() + Duration::from_secs(20);
+            while !all_done(p) {
+                assert!(Instant::now() < until, "the turns didn't end");
+                let _ = p.poll(e);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        run(&mut p, &mut e, "a");
+        // No cross-talk: each transcript has its own prompt and one reply.
+        let check = |s: &Session, want: &str| {
+            let users: Vec<&str> = s
+                .thread
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::User { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(users.last().copied(), Some(want));
+            let replies = s
+                .thread
+                .items
+                .iter()
+                .filter(|i| matches!(i, Item::Agent { .. }))
+                .count();
+            assert_eq!(replies, users.len());
+        };
+        check(p.session.as_ref().unwrap(), "stream a shown");
+        for (i, x) in p.parked.iter().enumerate() {
+            check(&x.session, &format!("stream a {i}"));
+            assert_eq!(x.attention, Some(Attention::Finished));
+        }
+        // One agent dies; the other three keep working.
+        p.parked[0].session.kill();
+        run(&mut p, &mut e, "b");
+        assert!(!p.parked[0].session.is_live());
+        check(p.session.as_ref().unwrap(), "stream b shown");
+        for (i, x) in p.parked.iter().enumerate().skip(1) {
+            check(&x.session, &format!("stream b {i}"));
+        }
+        // Showing a background thread parks the shown one.
+        let mut out = Vec::new();
+        p.switch_to(1, &mut out);
+        assert!(
+            p.session
+                .as_ref()
+                .unwrap()
+                .thread
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::User { text, .. } if text == "stream b 1"))
+        );
+        assert_eq!(p.parked.len(), 3);
+        let _ = p.shutdown();
+        assert!(p.session.is_none() && p.parked.is_empty());
     }
 
     /// ADR 0016: one hunk back, through the buffer as one undo step; when it was the last

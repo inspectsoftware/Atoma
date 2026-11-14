@@ -558,6 +558,12 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Installers:** the smoke test adds the `--mcp-stdio` handshake. It found that .NET's stdin starts with a byte-order mark, so the server now strips one.
     - **Tests:** 212 unit tests plus 2 integration tests (`tests/mcp_bridge.rs`, which runs the real binary offline and through a test listener). They cover the handshake, the version choice, the tool list, calls, errors and bad JSON; a wrong token dropped; and `mcpServers` carrying the bridge. Clippy and fmt are clean.
     - **Not run:** real agents calling the tools (needs the owner's logins).
+  - **M11b, parallel threads, 2026-11-14:**
+    - **Background threads:** a new or opened thread parks the shown one instead of stopping it, and every live thread is polled each frame through one `poll_session`.
+    - **Attention:** a background thread that starts waiting for permission, finishes, or fails gets a badge and a status message.
+    - **Strip:** a row of chips under the panel header, one per live thread, switches between them. Opening a thread that is live in the background shows that one.
+    - **Shutdown** stops them all. Removing a worktree stops only its own thread's agent.
+    - **Test:** four fake agents at once, with no cross-talk; the background ones marked finished; one killed while the other three finish their next turn; switching and shutdown.
   - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.
