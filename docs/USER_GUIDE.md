@@ -51,6 +51,25 @@ AtomaCode reads extensions in VS Code's format and uses their data: today, their
 
 Luau, JSON, Markdown, YAML and TOML are built in. A file of any other language is shown without colours until its extension is installed.
 
+### Completion and diagnostics in other languages
+
+AtomaCode knows 13 common language servers and starts one when you open a file of its language, if the program is already installed and on your `PATH`. It downloads nothing.
+
+| Language | Install this program |
+|---|---|
+| Rust | `rust-analyzer` (`rustup component add rust-analyzer`) |
+| Go | `gopls` |
+| C and C++ | `clangd` |
+| Python | `pyright-langserver` |
+| TypeScript and JavaScript | `typescript-language-server` |
+| JSON, HTML, CSS | `vscode-json-language-server`, `vscode-html-language-server`, `vscode-css-language-server` |
+| YAML, TOML | `yaml-language-server`, `taplo` |
+| Zig, Markdown, shell scripts | `zls`, `marksman`, `bash-language-server` |
+
+- To use another server, or other arguments, add `[lsp.<name>]` to the settings, as shown above. It replaces the known server of that name.
+- To turn a known server off: `[lsp.rust-analyzer]` with `enabled = false`.
+- An extension can also name a language server or a formatter. AtomaCode runs such a program only after you choose **Allow** under that extension in the Extensions view, where its whole command line is shown.
+
 Problems with an extension are listed in **Output › AtomaCode**. An extension marked `Has code that AtomaCode doesn't run` still gives its languages and grammars.
 
 Extensions live in the `extensions` folder of AtomaCode's state folder (see "Where things are kept"). `.luau` and `.lua` files always use AtomaCode's own Luau colouring. For completion and diagnostics in another language, add its language server under `[lsp.<name>]` in the settings, as above.

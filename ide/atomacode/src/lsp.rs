@@ -50,12 +50,32 @@ pub struct ServerSpec {
     /// What `workspace/configuration` returns for [`ServerSpec::section`].
     pub settings: Value,
     pub section: Option<String>,
+    /// The LSP language id of each extension, where it isn't the server's name: an
+    /// extension's server (ADR 0020) may serve several languages.
+    pub ids: Vec<(String, String)>,
+    /// From AtomaCode's list of known servers (ADR 0020 decision 4): when its program isn't
+    /// installed, nothing is started and nothing is said.
+    pub optional: bool,
+}
+
+impl ServerSpec {
+    /// The `languageId` a file is opened with.
+    fn language_id(&self, path: &Path) -> &str {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase());
+        let id = ext.and_then(|e| self.ids.iter().find(|(x, _)| *x == e));
+        id.map_or(self.name.as_str(), |(_, id)| id.as_str())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LspSettings {
     pub servers: Vec<ServerSpec>,
     pub max_lines: usize,
+    /// Servers turned off with `[lsp.<name>] enabled = false`: one of AtomaCode's known
+    /// servers or an extension's (ADR 0020) with that name is not added.
+    pub off: Vec<String>,
 }
 
 /// The lines a person counts: a final line break doesn't start another line.
@@ -143,6 +163,7 @@ fn bundled_in(exe_dir: &Path, program: &str) -> Option<PathBuf> {
 #[serde(deny_unknown_fields)]
 struct Entry {
     name: Option<String>,
+    enabled: Option<bool>,
     command: Option<String>,
     args: Option<Vec<String>>,
     extensions: Option<Vec<String>>,
@@ -182,8 +203,19 @@ pub fn from_settings(
             Err(e) => problems.push(format!("[lsp.{key}] {}", e.message().trim())),
         }
     }
-    let mut servers = vec![luau(entries.remove("luau").unwrap_or_default(), state)];
+    let mut servers = Vec::new();
+    let mut off = Vec::new();
+    let luau_entry = entries.remove("luau").unwrap_or_default();
+    if luau_entry.enabled == Some(false) {
+        off.push("luau".to_owned());
+    } else {
+        servers.push(luau(luau_entry, state));
+    }
     for (name, e) in entries {
+        if e.enabled == Some(false) {
+            off.push(name);
+            continue;
+        }
         let Some(command) = e.command else {
             problems.push(format!("[lsp.{name}] needs command = \"...\""));
             continue;
@@ -204,9 +236,16 @@ pub fn from_settings(
             comment: e.comment,
             settings: to_json(e.settings),
             section: e.settings_section,
+            ids: Vec::new(),
+            optional: false,
         });
     }
-    (LspSettings { servers, max_lines }, problems)
+    let settings = LspSettings {
+        servers,
+        max_lines,
+        off,
+    };
+    (settings, problems)
 }
 
 /// The built-in luau-lsp: the bundled copy, else `luau-lsp` on `PATH`; with the Roblox
@@ -240,6 +279,8 @@ fn luau(e: Entry, state: Option<&Path>) -> ServerSpec {
         comment: e.comment,
         settings: to_json(e.settings),
         section: Some(e.settings_section.unwrap_or_else(|| "luau-lsp".into())),
+        ids: Vec::new(),
+        optional: false,
     }
 }
 
@@ -412,6 +453,10 @@ struct Server {
     /// This server's diagnostics, by path.
     diagnostics: BTreeMap<PathBuf, Vec<Diagnostic>>,
     said_sourcemap: bool,
+    /// It answered `initialize` at least once.
+    ever_ready: bool,
+    /// A known server that turned out unusable: left off, with no chip.
+    quiet: bool,
 }
 
 impl Server {
@@ -434,6 +479,8 @@ impl Server {
             crashes: Vec::new(),
             diagnostics: BTreeMap::new(),
             said_sourcemap: false,
+            ever_ready: false,
+            quiet: false,
         }
     }
 
@@ -646,6 +693,7 @@ impl Server {
                     self.version = result.and_then(|r| r.server_info).and_then(|i| i.version);
                     self.notify("initialized", json!({}));
                     self.initialized = true;
+                    self.ever_ready = true;
                     self.state = ServerState::Ready;
                 }
             }
@@ -824,7 +872,7 @@ impl Server {
             self.notify(
                 "textDocument/didOpen",
                 json!({"textDocument": {
-                    "uri": uri, "languageId": self.spec.name, "version": 1, "text": doc.text()
+                    "uri": uri, "languageId": self.spec.language_id(path), "version": 1, "text": doc.text()
                 }}),
             );
             self.docs.insert(
@@ -942,6 +990,19 @@ impl Server {
             std::thread::spawn(move || c.stop(Duration::from_secs(1)));
         }
         self.diagnostics.clear();
+        // A known server (ADR 0020 decision 4) that never answered `initialize` is installed
+        // in name only: a rustup proxy without its component, say. One row in its channel,
+        // then it is left off, with no restarts, no error and no chip.
+        if self.spec.optional && !self.ever_ready {
+            self.state = ServerState::Stopped;
+            self.quiet = true;
+            let label = &self.spec.label;
+            out.push(self.log(
+                Level::Warn,
+                format!("{label} exited before it started ({status}), so it is left off."),
+            ));
+            return;
+        }
         let now = Instant::now();
         self.crashes
             .retain(|t| now.duration_since(*t) < CRASH_WINDOW);
@@ -1010,6 +1071,8 @@ pub struct Lsp {
     /// Paths already checked against the limits, and those that failed them.
     checked: HashSet<PathBuf>,
     skipped: HashSet<PathBuf>,
+    /// Optional servers whose program was looked for and not found, by name.
+    absent: HashSet<String>,
     connect: Connect,
     /// Changes to a document go out at most this often while typing ([`BATCH`]).
     batch: Duration,
@@ -1029,11 +1092,13 @@ impl Lsp {
             settings: LspSettings {
                 servers: Vec::new(),
                 max_lines: DEFAULT_MAX_LINES,
+                off: Vec::new(),
             },
             root: None,
             servers: Vec::new(),
             checked: HashSet::new(),
             skipped: HashSet::new(),
+            absent: HashSet::new(),
             connect,
             batch: BATCH,
             external: HashMap::new(),
@@ -1055,6 +1120,7 @@ impl Lsp {
         self.settings = settings;
         self.checked.clear();
         self.skipped.clear();
+        self.absent.clear();
     }
 
     /// Another folder (or none): every server stops.
@@ -1064,6 +1130,7 @@ impl Lsp {
         self.root = root;
         self.checked.clear();
         self.skipped.clear();
+        self.absent.clear();
     }
 
     pub fn shutdown(&mut self) {
@@ -1085,6 +1152,7 @@ impl Lsp {
         });
         self.checked.clear();
         self.skipped.clear();
+        self.absent.clear();
     }
 
     fn spec_for(&self, path: &Path) -> Option<usize> {
@@ -1101,6 +1169,12 @@ impl Lsp {
         let spec = &self.settings.servers[i];
         let at = match self.servers.iter().position(|s| s.spec.name == spec.name) {
             Some(at) => at,
+            // A known server that isn't installed: looked for once, then left alone.
+            None if spec.optional && self.absent.contains(&spec.name) => return None,
+            None if spec.optional && crate::proc::find(&spec.command).is_none() => {
+                self.absent.insert(spec.name.clone());
+                return None;
+            }
             None => {
                 let mut s = Server::new(spec.clone(), root);
                 s.start(&mut self.connect, out);
@@ -1260,6 +1334,7 @@ impl Lsp {
     pub fn chips(&self) -> Vec<Chip> {
         self.servers
             .iter()
+            .filter(|s| !s.quiet)
             .map(|s| Chip {
                 label: s.spec.label.clone(),
                 state: s.state.clone(),
@@ -1355,6 +1430,8 @@ pub(crate) mod tests {
     pub(crate) struct Seen {
         /// Each open document's text, as the server rebuilt it from the changes.
         pub(crate) texts: HashMap<String, String>,
+        /// The `languageId` of each `didOpen`.
+        pub(crate) language_ids: Vec<String>,
         pub(crate) methods: Vec<String>,
         /// Answers to the server's own requests, by method.
         answers: HashMap<String, Value>,
@@ -1488,6 +1565,8 @@ pub(crate) mod tests {
                     }
                     "textDocument/didOpen" => {
                         let doc = &msg["params"]["textDocument"];
+                        s.language_ids
+                            .push(doc["languageId"].as_str().unwrap().to_owned());
                         s.texts.insert(
                             doc["uri"].as_str().unwrap().to_owned(),
                             doc["text"].as_str().unwrap().to_owned(),
@@ -1736,8 +1815,11 @@ pub(crate) mod tests {
                 comment: None,
                 settings: json!({"answer": 42}),
                 section: Some("fake".into()),
+                ids: vec![("luau".into(), "luau-id".into())],
+                optional: false,
             }],
             max_lines: 1_000,
+            off: Vec::new(),
         });
         lsp.set_folder(Some(root.to_path_buf()));
         (lsp, seen, starts)
@@ -1853,6 +1935,8 @@ pub(crate) mod tests {
             seen.lock().unwrap().texts.values().next().unwrap(),
             "local ok = 1\nlocal fine = 2\n"
         );
+        // The file was opened with its extension's language id, not the server's name.
+        assert_eq!(seen.lock().unwrap().language_ids, ["luau-id"]);
         // Watched files.
         lsp.files_changed(&[root.join("sourcemap.json"), root.join("other.txt")]);
         pump(&mut lsp, &e, |_| !seen.lock().unwrap().watched.is_empty());
@@ -1969,6 +2053,78 @@ pub(crate) mod tests {
             out.iter()
                 .any(|ev| matches!(ev, LspEvent::Log { text, .. } if text.contains("Restarting")))
         );
+    }
+
+    #[test]
+    fn a_server_is_turned_off_by_name() {
+        let t: toml::Table = toml::from_str(
+            "[luau]\nenabled = false\n[rust-analyzer]\nenabled = false\n\
+             [json]\ncommand = 'x'\nextensions = ['json']\nenabled = true\n",
+        )
+        .unwrap();
+        let (s, problems) = from_settings(Some(&t), None);
+        assert!(problems.is_empty(), "{problems:?}");
+        // An entry that only turns a server off needs no command.
+        assert_eq!(s.off, ["luau", "rust-analyzer"]);
+        let names: Vec<&str> = s.servers.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["json"]);
+    }
+
+    /// A known server (ADR 0020 decision 4) is left alone when it isn't installed, and
+    /// left off quietly when it exits before it starts.
+    #[test]
+    fn a_known_server_that_is_missing_or_unusable_stays_quiet() {
+        let root = temp_folder("optional");
+        let (e, _) = open(&root, "C.luau", "x\n");
+        let starts: Arc<Mutex<usize>> = Arc::default();
+        let n = starts.clone();
+        let mut lsp = Lsp::new(None);
+        lsp.connect = Box::new(move |_, _| {
+            *n.lock().unwrap() += 1;
+            // A server that exits at once: its ends of both pipes are closed.
+            let (_, client_w) = std::io::pipe().unwrap();
+            let (client_r, _) = std::io::pipe().unwrap();
+            Ok(Connection::over(client_r, client_w, None))
+        });
+        let known = |command: &str| LspSettings {
+            servers: vec![ServerSpec {
+                name: "known".into(),
+                label: "Known".into(),
+                command: command.into(),
+                args: vec![],
+                extensions: vec!["luau".into()],
+                comment: None,
+                settings: Value::Null,
+                section: None,
+                ids: vec![],
+                optional: true,
+            }],
+            max_lines: 1_000,
+            off: Vec::new(),
+        };
+        // Not installed: nothing starts, and nothing is said.
+        lsp.set_settings(known("no-such-server-here"));
+        lsp.set_folder(Some(root.to_path_buf()));
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            lsp.poll(&mut out);
+            lsp.sync(&e, &mut out);
+        }
+        assert!(out.is_empty() && lsp.chips().is_empty(), "{out:?}");
+        assert_eq!(*starts.lock().unwrap(), 0);
+        // Installed in name only (`cargo` is on PATH here): it starts once, says so in its
+        // channel, and gets no chip, no error and no restart.
+        lsp.set_settings(known("cargo"));
+        let out = pump(&mut lsp, &e, |l| l.servers.iter().any(|s| s.quiet));
+        assert!(lsp.chips().is_empty());
+        assert!(out.iter().any(|ev| matches!(
+            ev,
+            LspEvent::Log { level: Level::Warn, text, .. } if text.contains("left off")
+        )));
+        assert!(!out.iter().any(|ev| matches!(ev, LspEvent::Status(_, true))));
+        let more = pump(&mut lsp, &e, |_| true);
+        assert!(more.is_empty(), "{more:?}");
+        assert_eq!(*starts.lock().unwrap(), 1);
     }
 
     #[test]

@@ -1,6 +1,14 @@
 # Built-in extensions
 
-These four extensions are compiled into AtomaCode (`src/ext.rs`, `BUILTIN`), so that JSON, Markdown, YAML and TOML files have colours without an install (ADR 0020 decision 11). Each `package.json` here is AtomaCode's own. The grammars and language configurations are third-party files, copied byte for byte: do not edit them. Their notices ship in `installer/third-party/grammars.txt`.
+These extensions are compiled into AtomaCode (`src/ext.rs`, `BUILTIN`).
+
+## Known language servers
+
+`servers/package.json` is AtomaCode's own data (ADR 0020 decision 4): 13 language servers that start when their program is already installed. Each command line was checked against Helix's `languages.toml` on 2026-11-14. It holds no third-party file.
+
+## Grammars
+
+Four extensions are compiled in (`src/ext.rs`, `BUILTIN`), so that JSON, Markdown, YAML and TOML files have colours without an install (ADR 0020 decision 11). Each `package.json` here is AtomaCode's own. The grammars and language configurations are third-party files, copied byte for byte: do not edit them. Their notices ship in `installer/third-party/grammars.txt`.
 
 | Folder | Files | From | Licence |
 |---|---|---|---|

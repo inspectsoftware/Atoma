@@ -153,6 +153,8 @@ pub struct App {
     installing: Option<std::sync::mpsc::Receiver<(String, Result<crate::vsix::Installed, String>)>>,
     /// The installed extensions, as last read.
     extensions: Vec<crate::ext::Extension>,
+    /// The programs the user let installed extensions start (`extension-programs.toml`).
+    allowed_programs: Vec<String>,
     /// The Extensions view's search state, and the Open VSX worker it asks.
     ext_view: crate::ext_ui::View,
     registry: crate::openvsx::Registry,
@@ -260,6 +262,7 @@ impl App {
             definitions: None,
             installing: None,
             extensions: Vec::new(),
+            allowed_programs: Vec::new(),
             ext_view: Default::default(),
             registry: crate::openvsx::Registry::new(&ctx),
             channel: 0,
@@ -316,7 +319,7 @@ impl App {
         app.session_writer = app.state.clone().map(session::Writer::start);
         let handle = app.mcp.as_ref().map(|s| s.handle.clone());
         app.agent.set_mcp(handle);
-        app.reload_settings();
+        // Reads the settings too, once the extensions are known.
         app.load_extensions();
         // Without a folder argument, the folder open at the last quit comes back if it still
         // exists.
@@ -390,8 +393,35 @@ impl App {
         self.agent_problems = problems;
         // The language servers and the formatter (ADR 0012): a changed server restarts when
         // next needed.
-        let (lsp, mut problems) =
+        let (mut lsp, mut problems) =
             crate::lsp::from_settings(self.settings.lsp.as_ref(), self.state.as_deref());
+        // Then the servers extensions name (ADR 0020 decisions 3 and 4). A server from the
+        // settings wins, by its name and for each file type it serves.
+        self.allowed_programs = self
+            .config
+            .as_deref()
+            .map(crate::ext::allowed)
+            .unwrap_or_default();
+        for (e, p) in self.startable(crate::ext::ProgramKind::Server) {
+            let mut files = crate::ext::files_of(p, &self.extensions);
+            files.retain(|(x, _)| !lsp.servers.iter().any(|s| s.extensions.contains(x)));
+            let named = lsp.off.contains(&p.name) || lsp.servers.iter().any(|s| s.name == p.name);
+            if files.is_empty() || named {
+                continue;
+            }
+            lsp.servers.push(crate::lsp::ServerSpec {
+                name: p.name.clone(),
+                label: p.name.clone(),
+                command: p.command.clone(),
+                args: p.args.clone(),
+                extensions: files.iter().map(|f| f.0.clone()).collect(),
+                comment: None,
+                settings: p.settings.clone(),
+                section: p.section.clone(),
+                ids: files,
+                optional: e.builtin,
+            });
+        }
         // The language registry's comment tokens (M12), by extension.
         let comments = lsp
             .servers
@@ -432,6 +462,70 @@ impl App {
         }
         self.editors.set_grammars(Some(Arc::new(grammars)));
         self.extensions = found;
+        // The language servers and formatters depend on the extensions too.
+        self.reload_settings();
+    }
+
+    /// The programs of `kind` that AtomaCode may start (ADR 0020 decision 3): every one of
+    /// a built-in extension, and those of an installed one that the user allowed.
+    fn startable(
+        &self,
+        kind: crate::ext::ProgramKind,
+    ) -> impl Iterator<Item = (&crate::ext::Extension, &crate::ext::Program)> {
+        self.extensions
+            .iter()
+            .flat_map(|e| e.programs.iter().map(move |p| (e, p)))
+            .filter(move |(e, p)| {
+                p.kind == kind
+                    && (e.builtin || self.allowed_programs.contains(&crate::ext::allow_key(e, p)))
+            })
+    }
+
+    /// What formats `path`: StyLua for Luau, else a formatter an extension names for its
+    /// file type. Its name for messages, its program and its arguments.
+    fn formatter_for(&self, path: &Path) -> Option<(String, String, Vec<String>)> {
+        let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+        if ext == "luau" || ext == "lua" {
+            let args = crate::format::STYLUA_ARGS.map(str::to_owned);
+            return Some(("StyLua".into(), self.format.stylua.clone(), args.into()));
+        }
+        self.startable(crate::ext::ProgramKind::Formatter)
+            .find(|(_, p)| {
+                crate::ext::files_of(p, &self.extensions)
+                    .iter()
+                    .any(|f| f.0 == ext)
+            })
+            .map(|(_, p)| (p.command.clone(), p.command.clone(), p.args.clone()))
+    }
+
+    /// Allows the programs of the extension `id`, or takes that back, and applies it.
+    fn allow_programs(&mut self, id: &str, on: bool) {
+        let (Some(config), Some(e)) = (
+            self.config.clone(),
+            self.extensions.iter().find(|e| e.id == id),
+        ) else {
+            return;
+        };
+        match crate::ext::set_allowed(&config, e, on) {
+            Ok(()) => self.reload_settings(),
+            Err(e) => self.set_status(format!("Couldn't save the choice: {e}"), true),
+        }
+    }
+
+    /// What follows `Installed {id} {version}.` in the status bar: what the user should
+    /// know about the extension that just arrived.
+    fn install_note(&self, id: &str) -> &'static str {
+        let found = self
+            .extensions
+            .iter()
+            .find(|e| !e.builtin && e.id.eq_ignore_ascii_case(id));
+        match found {
+            Some(e) if !e.programs.is_empty() => {
+                " It names programs to start: allow them in the Extensions view."
+            }
+            Some(e) if e.has_code => " AtomaCode uses its data; its code doesn't run.",
+            _ => "",
+        }
     }
 
     /// Removes an installed extension's folder and reads the extensions again.
@@ -559,10 +653,14 @@ impl App {
         // Open VSX's answers (ADR 0020): search results go to the view; a finished install
         // reads the extensions again.
         for reply in self.registry.poll() {
-            let installed = matches!(reply, crate::openvsx::Reply::Installed(_, Ok(_)));
-            if let Some((text, error)) = self.ext_view.reply(reply) {
-                if installed {
+            let installed = match &reply {
+                crate::openvsx::Reply::Installed(id, Ok(_)) => Some(id.clone()),
+                _ => None,
+            };
+            if let Some((mut text, error)) = self.ext_view.reply(reply) {
+                if let Some(id) = installed {
                     self.load_extensions();
+                    text.push_str(self.install_note(&id));
                 }
                 if error {
                     self.log_text(Level::Error, text.clone());
@@ -577,15 +675,7 @@ impl App {
             match result {
                 Ok(done) => {
                     self.load_extensions();
-                    let has_code = self
-                        .extensions
-                        .iter()
-                        .any(|e| e.id == done.id && e.has_code);
-                    let note = if has_code {
-                        " AtomaCode uses its data; its code doesn't run."
-                    } else {
-                        ""
-                    };
+                    let note = self.install_note(&done.id);
                     self.set_status(
                         format!("Installed {} {}.{note}", done.id, done.version),
                         false,
@@ -882,8 +972,9 @@ impl App {
         }
     }
 
-    /// `Format document` (ADR 0012 decision 10): StyLua's output goes into the active buffer
-    /// as one undo step. A failure leaves the buffer as it was and says why.
+    /// `Format document` (ADR 0012 decision 10, ADR 0020 decision 3): the formatter's output
+    /// goes into the active buffer as one undo step. A failure leaves the buffer as it was
+    /// and says why.
     fn format_active(&mut self) {
         let Some(b) = self.editors.active.and_then(|i| self.editors.bufs.get(i)) else {
             return;
@@ -894,17 +985,22 @@ impl App {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        match crate::format::stylua(&self.format.stylua, &b.path, &b.text.text()) {
+        let Some((tool, program, args)) = self.formatter_for(&b.path) else {
+            self.set_status(format!("There is no formatter for {name}."), true);
+            return;
+        };
+        match crate::format::run(&program, &args, &b.path, &b.text.text()) {
             Ok(text) => {
                 if let Some(i) = self.editors.active {
                     self.editors.replace_text(i, &text);
                 }
             }
-            Err(crate::format::Error::Missing) => {
-                self.set_status("StyLua isn't installed. Install it, then try again.", true)
-            }
+            Err(crate::format::Error::Missing) => self.set_status(
+                format!("{tool} isn't installed. Install it, then try again."),
+                true,
+            ),
             Err(crate::format::Error::Failed(m)) => {
-                self.set_status(format!("StyLua couldn't format {name}: {m}"), true)
+                self.set_status(format!("{tool} couldn't format {name}: {m}"), true)
             }
         }
     }
@@ -1308,6 +1404,7 @@ impl App {
                     settings::SETTINGS_FILE,
                     settings::KEYMAP_FILE,
                     "trusted-folders.toml",
+                    "extension-programs.toml",
                 ]
                 .iter()
                 .any(|f| n == *f)
@@ -1776,14 +1873,11 @@ impl App {
             }
             Command::OpenFolder => self.pick_folder(ctx),
             Command::Save => {
-                let luau = |b: &crate::editor::Buffer| {
-                    b.dirty
-                        && b.path.extension().is_some_and(|e| {
-                            e.eq_ignore_ascii_case("luau") || e.eq_ignore_ascii_case("lua")
-                        })
-                };
+                // Only a file that has a formatter: StyLua for Luau, or an extension's.
                 let active = self.editors.active.and_then(|i| self.editors.bufs.get(i));
-                if self.format.on_save && active.is_some_and(luau) {
+                let formats =
+                    active.is_some_and(|b| b.dirty && self.formatter_for(&b.path).is_some());
+                if self.format.on_save && formats {
                     // A failed format only reports; the save still happens.
                     self.format_active();
                 }
@@ -2485,7 +2579,9 @@ impl App {
         if self.side_tab == EXT_VIEW {
             use crate::ext_ui::Action;
             let busy = self.installing.is_some();
-            match self.ext_view.ui(ui, &self.extensions, busy) {
+            let view = &mut self.ext_view;
+            match view.ui(ui, &self.extensions, &self.allowed_programs, busy) {
+                Some(Action::Allow(id, on)) => self.allow_programs(&id, on),
                 Some(Action::InstallVsix) => self.install_vsix(ctx),
                 Some(Action::Uninstall(folder)) => self.uninstall_extension(&folder),
                 Some(Action::Search(query)) => self.registry.search(&query),

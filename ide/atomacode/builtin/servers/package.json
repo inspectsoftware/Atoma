@@ -1,0 +1,36 @@
+{
+  "name": "language-servers",
+  "publisher": "atomacode",
+  "version": "1.0.0",
+  "displayName": "Known language servers",
+  "description": "Starts a language server you already installed when a file of its language opens. Nothing is downloaded.",
+  "atomacode": {
+    "languageServers": [
+      { "name": "rust-analyzer", "command": "rust-analyzer", "extensions": { "rs": "rust" } },
+      { "name": "gopls", "command": "gopls", "extensions": { "go": "go" } },
+      {
+        "name": "clangd",
+        "command": "clangd",
+        "extensions": { "c": "c", "h": "c", "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "hpp": "cpp", "hh": "cpp", "hxx": "cpp" }
+      },
+      { "name": "pyright", "command": "pyright-langserver", "args": ["--stdio"], "extensions": { "py": "python", "pyi": "python" } },
+      {
+        "name": "typescript",
+        "command": "typescript-language-server",
+        "args": ["--stdio"],
+        "extensions": {
+          "ts": "typescript", "mts": "typescript", "cts": "typescript", "tsx": "typescriptreact",
+          "js": "javascript", "mjs": "javascript", "cjs": "javascript", "jsx": "javascriptreact"
+        }
+      },
+      { "name": "json", "command": "vscode-json-language-server", "args": ["--stdio"], "extensions": { "json": "json", "jsonc": "jsonc" } },
+      { "name": "html", "command": "vscode-html-language-server", "args": ["--stdio"], "extensions": { "html": "html", "htm": "html" } },
+      { "name": "css", "command": "vscode-css-language-server", "args": ["--stdio"], "extensions": { "css": "css", "scss": "scss", "less": "less" } },
+      { "name": "yaml", "command": "yaml-language-server", "args": ["--stdio"], "extensions": { "yaml": "yaml", "yml": "yaml" } },
+      { "name": "taplo", "command": "taplo", "args": ["lsp", "stdio"], "extensions": { "toml": "toml" } },
+      { "name": "zls", "command": "zls", "extensions": { "zig": "zig" } },
+      { "name": "marksman", "command": "marksman", "args": ["server"], "extensions": { "md": "markdown" } },
+      { "name": "bash", "command": "bash-language-server", "args": ["start"], "extensions": { "sh": "shellscript", "bash": "shellscript" } }
+    ]
+  }
+}

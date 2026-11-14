@@ -26,6 +26,46 @@ pub struct Extension {
     pub builtin: bool,
     pub languages: Vec<Language>,
     pub grammars: Vec<Grammar>,
+    /// AtomaCode's own entries (ADR 0020 decision 3): programs it may start.
+    pub programs: Vec<Program>,
+}
+
+/// What a program an extension names is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramKind {
+    /// A language server (`atomacode.languageServers`).
+    Server,
+    /// A formatter that reads the text on stdin and writes it to stdout
+    /// (`atomacode.formatters`).
+    Formatter,
+}
+
+/// A program an extension asks AtomaCode to start for some files. It is a program on `PATH`
+/// or an absolute path, never a file of the extension.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    pub kind: ProgramKind,
+    /// A server's name: its Output channel and its `[lsp.<name>]` key. Empty for a formatter.
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    /// File endings it is for (no dot, lower case), each with its LSP language id.
+    pub files: Vec<(String, String)>,
+    /// Language ids it is for: [`files_of`] adds the endings extensions give them.
+    pub languages: Vec<String>,
+    /// A server's `workspace/configuration` answer and the section it is given for.
+    pub settings: serde_json::Value,
+    pub section: Option<String>,
+}
+
+impl Program {
+    /// The command line as a person reads it, and as the allow list keeps it.
+    pub fn line(&self) -> String {
+        std::iter::once(self.command.as_str())
+            .chain(self.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 }
 
 /// A `contributes.languages` entry.
@@ -126,6 +166,14 @@ const BUILTIN: &[(&str, Files)] = &[
             ),
         ],
     ),
+    // The known language servers (decision 4): AtomaCode's own data, no third-party file.
+    (
+        "atomacode.language-servers",
+        &[(
+            "package.json",
+            include_str!("../builtin/servers/package.json"),
+        )],
+    ),
 ];
 
 /// The built-in extensions. They come after the installed ones, so an installed extension
@@ -160,6 +208,29 @@ struct Manifest {
     main: Option<serde_json::Value>,
     browser: Option<serde_json::Value>,
     contributes: Contributes,
+    atomacode: RawAtoma,
+}
+
+/// The top-level `atomacode` object: what VS Code extensions do in JavaScript, as data.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawAtoma {
+    language_servers: Vec<RawProgram>,
+    formatters: Vec<RawProgram>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawProgram {
+    name: String,
+    command: String,
+    args: Vec<String>,
+    /// Language ids: every file ending the installed extensions give them.
+    languages: Vec<String>,
+    /// File endings, each with the language id the server is told: `{ "rs": "rust" }`.
+    extensions: std::collections::BTreeMap<String, String>,
+    settings: serde_json::Value,
+    settings_section: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -327,6 +398,18 @@ fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<
         found.map(str::to_owned).unwrap_or(s)
     };
     let title = text(m.display_name);
+    let mut programs = Vec::new();
+    for (kind, list) in [
+        (ProgramKind::Server, m.atomacode.language_servers),
+        (ProgramKind::Formatter, m.atomacode.formatters),
+    ] {
+        for raw in list {
+            match program(kind, raw) {
+                Ok(p) => programs.push(p),
+                Err(e) => problems.push(format!("Extension {id}: {e}")),
+            }
+        }
+    }
     Ok(Extension {
         id,
         title: if title.is_empty() { m.name } else { title },
@@ -337,9 +420,104 @@ fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<
         builtin: false,
         languages,
         grammars,
+        programs,
     })
 }
 
+/// One `atomacode.languageServers` or `atomacode.formatters` entry, checked.
+fn program(kind: ProgramKind, raw: RawProgram) -> Result<Program, String> {
+    let what = match kind {
+        ProgramKind::Server => "a language server",
+        ProgramKind::Formatter => "a formatter",
+    };
+    let command = raw.command.trim();
+    // A program on PATH or an absolute path (ADR 0020 decision 3): a relative path would
+    // be a file of the extension, or of whatever folder is open.
+    let named = !command.is_empty() && !command.contains(['/', '\\']);
+    if !named && !Path::new(command).is_absolute() {
+        return Err(format!(
+            "{what} needs a command that is a program name or an absolute path, not {command:?}"
+        ));
+    }
+    if kind == ProgramKind::Server && raw.name.trim().is_empty() {
+        return Err(format!("{what} needs a name"));
+    }
+    if raw.languages.is_empty() && raw.extensions.is_empty() {
+        return Err(format!("{what} needs languages or extensions"));
+    }
+    Ok(Program {
+        kind,
+        name: raw.name.trim().to_owned(),
+        command: command.to_owned(),
+        args: raw.args,
+        files: raw
+            .extensions
+            .into_iter()
+            .map(|(ending, id)| (ending.trim_start_matches('.').to_lowercase(), id))
+            .collect(),
+        languages: raw.languages,
+        settings: raw.settings,
+        section: raw.settings_section,
+    })
+}
+
+/// The file in the config folder that lists the programs the user let extensions start.
+const ALLOW_FILE: &str = "extension-programs.toml";
+
+#[derive(serde::Serialize, Deserialize, Default)]
+struct AllowFile {
+    #[serde(default)]
+    allowed: Vec<String>,
+}
+
+/// How a program is kept in the allow list: by its extension and its whole command line, so
+/// an update that changes the command asks again.
+pub fn allow_key(e: &Extension, p: &Program) -> String {
+    format!("{}|{}", e.id, p.line())
+}
+
+/// The programs the user allowed (ADR 0020 decision 3). A missing or broken file allows
+/// none.
+pub fn allowed(config: &Path) -> Vec<String> {
+    std::fs::read_to_string(config.join(ALLOW_FILE))
+        .ok()
+        .and_then(|t| toml::from_str::<AllowFile>(&t).ok())
+        .unwrap_or_default()
+        .allowed
+}
+
+/// Allows every program of `e`, or takes them all back.
+pub fn set_allowed(config: &Path, e: &Extension, on: bool) -> std::io::Result<()> {
+    let mut list = allowed(config);
+    let keys: Vec<String> = e.programs.iter().map(|p| allow_key(e, p)).collect();
+    list.retain(|k| !keys.contains(k));
+    if on {
+        list.extend(keys);
+    }
+    std::fs::create_dir_all(config)?;
+    let text = toml::to_string(&AllowFile { allowed: list }).map_err(std::io::Error::other)?;
+    crate::files::write_atomic(&config.join(ALLOW_FILE), text.as_bytes())
+}
+
+/// The files `p` is for: its own endings, and for each of its languages the simple endings
+/// (`rs`, not `d.ts`) that any of `extensions` gives that language. Each ending once, as
+/// (ending, LSP language id).
+pub fn files_of(p: &Program, extensions: &[Extension]) -> Vec<(String, String)> {
+    let mut files = p.files.clone();
+    for id in &p.languages {
+        let endings = extensions
+            .iter()
+            .flat_map(|e| &e.languages)
+            .filter(|l| &l.id == id)
+            .flat_map(|l| &l.extensions)
+            .filter_map(|e| e.strip_prefix('.'))
+            .filter(|e| !e.is_empty() && !e.contains('.'));
+        files.extend(endings.map(|e| (e.to_owned(), id.clone())));
+    }
+    files.sort();
+    files.dedup_by(|a, b| a.0 == b.0);
+    files
+}
 /// `comments.lineComment` of a language configuration: a string, or `{ "comment": … }`.
 fn line_comment(text: &str) -> Result<Option<String>, String> {
     let v: serde_json::Value =
@@ -552,6 +730,132 @@ pub mod tests {
             problems
                 .iter()
                 .any(|p| p.contains("points outside the extension"))
+        );
+    }
+
+    /// Writes `acme.tools`: a server for the toy language and `.x` files, a formatter, and
+    /// four entries that must be refused.
+    pub fn write_tools(root: &Path) -> PathBuf {
+        let dir = root.join("acme.tools-1.0.0");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("package.json"),
+            r#"{ "name": "tools", "publisher": "acme", "version": "1.0.0", "atomacode": {
+                "languageServers": [
+                    { "name": "toy-ls", "command": " toy-ls ", "args": ["--stdio"],
+                      "languages": ["toy"], "extensions": { ".X": "ex" },
+                      "settings": { "lint": true }, "settingsSection": "toy" },
+                    { "name": "inside", "command": "./bin/server", "languages": ["toy"] },
+                    { "name": "inside-too", "command": "bin\\server.exe", "languages": ["toy"] },
+                    { "command": "nameless", "languages": ["toy"] },
+                    { "name": "no-files", "command": "x" }
+                ],
+                "formatters": [
+                    { "command": "toyfmt", "args": ["-"], "languages": ["toy"] }
+                ] } }"#,
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_atomacode_entries_name_programs_on_path_only() {
+        let t = Temp::new("programs");
+        write_toy(&t.0);
+        write_tools(&t.0);
+        let (found, problems) = scan(&t.0);
+        assert_eq!(problems.len(), 4, "{problems:#?}");
+        for (i, part) in [
+            "program name or an absolute path, not \"./bin/server\"",
+            "program name or an absolute path, not \"bin\\\\server.exe\"",
+            "a language server needs a name",
+            "needs languages or extensions",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                problems[i].starts_with("Extension acme.tools: "),
+                "{}",
+                problems[i]
+            );
+            assert!(problems[i].contains(part), "{}", problems[i]);
+        }
+        let tools = found.iter().find(|e| e.id == "acme.tools").unwrap();
+        assert_eq!(tools.programs.len(), 2);
+        let (server, fmt) = (&tools.programs[0], &tools.programs[1]);
+        assert_eq!(
+            (server.kind, server.name.as_str()),
+            (ProgramKind::Server, "toy-ls")
+        );
+        assert_eq!(server.line(), "toy-ls --stdio");
+        assert_eq!(server.section.as_deref(), Some("toy"));
+        assert_eq!(server.settings["lint"], true);
+        // Its own endings, and the simple endings of its languages across all extensions:
+        // `.toy` is from acme.toy; `.d.toy` is not a simple ending.
+        assert_eq!(
+            files_of(server, &found),
+            [
+                ("toy".to_owned(), "toy".to_owned()),
+                ("x".to_owned(), "ex".to_owned())
+            ]
+        );
+        assert_eq!(
+            (fmt.kind, fmt.line().as_str()),
+            (ProgramKind::Formatter, "toyfmt -")
+        );
+        assert_eq!(
+            files_of(fmt, &found),
+            [("toy".to_owned(), "toy".to_owned())]
+        );
+        assert_eq!(files_of(fmt, &[]), [], "its language's extension is gone");
+
+        // The allow list: nothing at first; then both programs; a changed command line
+        // would have another key.
+        let config = t.0.join("config");
+        assert_eq!(allowed(&config), Vec::<String>::new());
+        set_allowed(&config, tools, true).unwrap();
+        set_allowed(&config, tools, true).unwrap();
+        assert_eq!(
+            allowed(&config),
+            ["acme.tools|toy-ls --stdio", "acme.tools|toyfmt -"]
+        );
+        assert_eq!(allow_key(tools, server), "acme.tools|toy-ls --stdio");
+        set_allowed(&config, tools, false).unwrap();
+        assert_eq!(allowed(&config), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_built_in_server_list_is_well_formed() {
+        let all = builtin();
+        let list = all
+            .iter()
+            .find(|e| e.id == "atomacode.language-servers")
+            .unwrap();
+        let servers = &list.programs;
+        assert_eq!(servers.len(), 13);
+        let mut seen = std::collections::HashSet::new();
+        for s in servers {
+            assert_eq!(s.kind, ProgramKind::Server);
+            // A plain program name: found on PATH, or left alone.
+            assert!(
+                !s.command.is_empty() && !s.command.contains(['/', '\\', ' ']),
+                "{}",
+                s.command
+            );
+            assert!(!s.files.is_empty() && s.languages.is_empty(), "{}", s.name);
+            for (ending, id) in &s.files {
+                assert!(!ending.is_empty() && !id.is_empty() && !ending.starts_with('.'));
+                assert!(seen.insert(ending.clone()), "{ending} is served twice");
+            }
+            // Luau stays with luau-lsp.
+            assert!(!s.files.iter().any(|f| f.0 == "lua" || f.0 == "luau"));
+        }
+        let ts = servers.iter().find(|s| s.name == "typescript").unwrap();
+        assert_eq!(ts.line(), "typescript-language-server --stdio");
+        assert!(
+            ts.files
+                .contains(&("tsx".to_owned(), "typescriptreact".to_owned()))
         );
     }
 

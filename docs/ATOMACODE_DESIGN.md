@@ -1457,6 +1457,15 @@ A result row is laid out as an installed row:
 | Code note | `Has code that AtomaCode doesn't run.`, only for an extension with `main` or `browser` | small, warn |
 | Action | outlined inline pill `UNINSTALL`, 4px below | |
 
+**Programs (ADR 0020 decision 3).** An installed extension that names language servers or formatters has, above its `UNINSTALL` pill, one small line for each program with its whole command line, and one pill for all of them:
+
+| State | Lines | Pill |
+|---|---|---|
+| Not allowed yet | `Wants to start: {command line}`, warn | `ALLOW` |
+| Allowed | `May start: {command line}`, text.secondary | `STOP ALLOWING` |
+
+For such an extension the "what is used" line reads `Language servers: {names}` or `Formatters: {n}` when it has no languages or grammars. After its install the status bar adds ` It names programs to start: allow them in the Extensions view.`
+
 A built-in extension (ADR 0020 decision 11) comes after the installed ones. In place of the pill it has `Built into AtomaCode.` in small text.muted. `INSTALLED · {n}` counts the installed ones only, and the empty text shows while only built-in ones are listed.
 
 The list scrolls. Nothing in a row is clickable except its pill.

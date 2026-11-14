@@ -588,6 +588,20 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M14c, language servers and formatters from extensions, 2026-11-14** (ADR 0020 decisions 3 and 4):
+    - **The `atomacode` entry** (`ext.rs`): an extension's `package.json` may name `languageServers` and `formatters`. Each has a command, arguments, and the files it is for, as `languages` (language ids) or `extensions` (file endings with their LSP language ids).
+      - A command must be a program name or an absolute path. A relative path is refused and reported.
+    - **The user allows an installed extension's programs first** (`extension-programs.toml` in the config folder, keyed by extension id and command line). The Extensions view lists them as `Wants to start: …` with **Allow**, then `May start: …` with **Stop allowing**. The status bar points there after an install.
+    - **Known language servers** (`builtin/servers/package.json`): a built-in extension with 13 servers, each command line checked against Helix's `languages.toml`: rust-analyzer, gopls, clangd, pyright, typescript-language-server, the JSON, HTML and CSS servers, yaml-language-server, taplo, zls, marksman and bash-language-server.
+      - They are added after the servers from the settings, which keep their names and file types.
+      - A known server never complains: a missing program is looked for once and then left alone; one that exits before `initialize` gets one Output row and no restart, error or chip (`ServerSpec.optional`).
+    - **`[lsp.<name>] enabled = false`** turns off a server by name, built-in luau included.
+    - **`languageId`:** a file is opened with its ending's language id (`typescriptreact` for `.tsx`), where it was the server's name.
+    - **Formatters:** `format::run` runs any stdin-to-stdout formatter. **Format document** uses StyLua for Luau and an allowed extension's formatter for its file types. On any other file it now says `There is no formatter for {name}.`; it used to run StyLua on it. `[format] on_save` applies to every file that has a formatter.
+    - **Tests:** 261 pass (5 new), 21 ignored, plus 2 integration tests. Clippy and fmt are clean. They cover the manifest entry and its four refusals, the allow list, the built-in list (13 servers, no file type twice, none for Lua), the language id on `didOpen`, the quiet missing and unusable server, `enabled = false`, and a formatter run through `git stripspace`.
+    - **Checked in the running app:** on this machine `rust-analyzer` is a rustup stub without its component. Opening a `.rs` file showed no error and no server chip (a `--screenshot` capture).
+    - **Not checked:** a known server that really runs. None of the 13 is installed here.
+    - **Not built:** formatting through a language server; tasks from extensions (M14d).
   - **M14b part 3, built-in grammars for JSON, Markdown, YAML and TOML, 2026-11-14** (ADR 0020 decision 11, at the owner's request):
     - **Owner decisions (2026-11-14):** bundle these grammars after a licence check; and, for M14c, AtomaCode's own manifest entries with programs on `PATH` only, plus a built-in list of known language servers that start when found. ADR 0020 is now accepted in full.
     - **Licence check** [verified from primary sources, listed in `ide/atomacode/builtin/README.md`]: all four allow redistribution.

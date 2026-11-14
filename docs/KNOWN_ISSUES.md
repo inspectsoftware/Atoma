@@ -41,6 +41,13 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - A result has no page of its own: no readme, licence, rating or icon.
   - Results are not filtered to extensions AtomaCode can use. Most extensions on Open VSX are code, which AtomaCode doesn't run; such an extension installs and gives only its data.
 - **An extension's code never runs** (by design, ADR 0020). Its commands, views and its own language client do nothing. Only its languages and grammars are used so far.
+- **Language servers and formatters from extensions (ADR 0020 decisions 3 and 4):**
+  - No known server was run for real: none of the 13 is installed on the development machine. The path up to starting one is tested with a fake server.
+  - A known server gets no settings of its own. A server that needs configuration is set up under `[lsp.<name>]`, which replaces the built-in entry of that name.
+  - **Format document** does not ask the language server. A language needs StyLua (Luau) or an extension that names a formatter; there is no built-in formatter list.
+  - An entry's `languages` reach only simple file endings: a language known only by a whole file name or a compound ending (`.d.ts`) gets no server from them.
+  - The programs of an extension are allowed all together, in the Extensions view. Nothing asks at the moment a file opens.
+  - A missing known server is looked for again only after the settings or the extensions change, a folder opens, or **Restart language server**.
 - **Installing (`vsix.rs`):**
   - A download is not checked against Open VSX's signature or hash (ADR 0020 decision 5).
   - Archives over 4 GB (zip64) and archives with more than 20,000 entries or 512 MB unpacked are refused.

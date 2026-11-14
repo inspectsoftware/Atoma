@@ -41,27 +41,53 @@
    ```json
    "atomacode": {
      "languageServers": [
-       { "name": "rust-analyzer", "languages": ["rust"], "command": "rust-analyzer", "args": [],
+       { "name": "rust-analyzer", "command": "rust-analyzer", "args": [],
+         "languages": ["rust"], "extensions": { "rs": "rust" },
          "settings": {}, "settingsSection": "rust-analyzer" }
      ],
      "formatters": [
-       { "languages": ["rust"], "command": "rustfmt", "args": ["--emit", "stdout"] }
-     ],
-     "tasks": [
-       { "name": "cargo build", "command": "cargo build", "group": "build", "matcher": "$rustc" }
+       { "command": "toyfmt", "args": ["-"], "languages": ["toy"] }
      ]
    }
    ```
 
-   - The fields are those of `[lsp.<name>]` (ADR 0012) and of `tasks.toml` (ADR 0018), with `languages` (language ids) in place of file extensions.
-   - **A command is a program found on `PATH`, or an absolute path.** A program inside the extension's folder is not run. So an extension points at tools the user installed; it cannot bring its own executable. This is the rule agents and StyLua already follow.
-   - **AtomaCode asks before the first run** of each program an installed extension names, showing the extension and the whole command line: `Start` or `Don't start`. The answer is kept in `extension-programs.toml` in the config folder.
-   - User settings win: `[lsp.<name>]` and `[format]` override an extension's entry of the same name.
+   - **Which files an entry is for:**
+     - `languages`: language ids. The entry serves the simple file endings (`.rs`, not `.d.ts`) that any installed extension gives those languages.
+     - `extensions`: file endings, each with the language id the server is told in `didOpen`. This works without any language extension.
+     - An entry needs at least one of the two.
+   - **A language server** also has a `name` (its Output channel and its `[lsp.<name>]` key), and may have `settings` with a `settingsSection`, as `[lsp.<name>]` does (ADR 0012).
+   - **A formatter** reads the text on stdin and writes the result to stdout, as StyLua does (ADR 0012 decision 10).
+   - **A command is a program found on `PATH`, or an absolute path.** A command with `/` or `\` that is not absolute is refused, so a program inside the extension's folder is never run. An extension points at tools the user installed; it cannot bring its own executable. This is the rule agents and StyLua already follow.
+   - **The user allows an installed extension's programs before any of them runs.**
+     - The Extensions view lists each one's whole command line under the extension, as `Wants to start: …`, with **Allow**. After that it reads `May start: …`, with **Stop allowing**.
+     - After an install the status bar says: `It names programs to start: allow them in the Extensions view.`
+     - The choice is kept in `extension-programs.toml` in the config folder, by extension id and command line. An update that changes a command line asks again.
+   - **Settings win.** A server from `[lsp.<name>]` keeps its name and every file type it serves. `[lsp.<name>] enabled = false` turns off an extension's server of that name; it needs no other key.
+   - **Tasks** are M14d.
 
 4. **A built-in extension lists well-known language servers.**
-   - It is one manifest compiled into AtomaCode, in the same format: about a dozen servers by language id (rust-analyzer, gopls, clangd, pyright, typescript-language-server, and so on).
-   - A server starts only when its program is on `PATH` and a file of its language opens. Nothing is downloaded.
+   - It is one manifest compiled into AtomaCode, in the same format (`builtin/servers/package.json`): 13 servers. Each command line was checked against Helix's `languages.toml` [V, 2026-11-14]:
+
+     | Name | Command | Files |
+     |---|---|---|
+     | `rust-analyzer` | `rust-analyzer` | `.rs` |
+     | `gopls` | `gopls` | `.go` |
+     | `clangd` | `clangd` | `.c .h .cpp .cc .cxx .hpp .hh .hxx` |
+     | `pyright` | `pyright-langserver --stdio` | `.py .pyi` |
+     | `typescript` | `typescript-language-server --stdio` | `.ts .mts .cts .tsx .js .mjs .cjs .jsx` |
+     | `json` | `vscode-json-language-server --stdio` | `.json .jsonc` |
+     | `html` | `vscode-html-language-server --stdio` | `.html .htm` |
+     | `css` | `vscode-css-language-server --stdio` | `.css .scss .less` |
+     | `yaml` | `yaml-language-server --stdio` | `.yaml .yml` |
+     | `taplo` | `taplo lsp stdio` | `.toml` |
+     | `zls` | `zls` | `.zig` |
+     | `marksman` | `marksman server` | `.md` |
+     | `bash` | `bash-language-server start` | `.sh .bash` |
+
+   - A server starts only when a file of its language opens and its program is on `PATH`. Nothing is downloaded.
+   - **A known server never complains.** When its program is not installed, nothing is started and nothing is said. When it exits before it answered `initialize` (a rustup stub without its component, for example), it gets one row in its Output channel and is left off: no restart, no error and no chip in the status bar.
    - It needs no confirmation, because it ships with AtomaCode.
+   - `.lua` and `.luau` stay with luau-lsp (ADR 0012).
    - Without it, the language-server entry would have no provider until someone publishes an AtomaCode extension.
 
 5. **Extensions come from Open VSX, or from a `.vsix` file.**

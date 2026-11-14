@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Frame, Id, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
-use crate::ext::Extension;
+use crate::ext::{Extension, ProgramKind};
 use crate::openvsx::{Found, Reply, Results};
 use crate::paint::{self, PillKind, PillSize};
 use crate::theme;
@@ -26,6 +26,8 @@ pub enum Action {
     Search(String),
     /// Download and install this search result.
     Install(Found),
+    /// Let the extension with this id start the programs it names, or take that back.
+    Allow(String, bool),
 }
 
 /// The view's own state: the search box, and what the registry answered.
@@ -46,10 +48,18 @@ pub struct View {
 pub fn summary(e: &Extension) -> String {
     let mut ids: Vec<&str> = e.languages.iter().map(|l| l.id.as_str()).collect();
     ids.dedup();
-    match (ids.is_empty(), e.grammars.is_empty()) {
-        (true, true) => "Nothing AtomaCode uses yet.".to_owned(),
-        (true, false) => format!("Grammars: {}", e.grammars.len()),
-        (false, _) => format!("Languages: {}", ids.join(", ")),
+    let servers: Vec<&str> = e
+        .programs
+        .iter()
+        .filter(|p| p.kind == ProgramKind::Server)
+        .map(|p| p.name.as_str())
+        .collect();
+    match (ids.is_empty(), e.grammars.is_empty(), servers.is_empty()) {
+        (true, true, true) if e.programs.is_empty() => "Nothing AtomaCode uses yet.".to_owned(),
+        (true, true, true) => format!("Formatters: {}", e.programs.len()),
+        (true, true, false) => format!("Language servers: {}", servers.join(", ")),
+        (true, false, _) => format!("Grammars: {}", e.grammars.len()),
+        (false, _, _) => format!("Languages: {}", ids.join(", ")),
     }
 }
 
@@ -110,8 +120,15 @@ impl View {
         })
     }
 
-    /// Draws the view. `busy` is a `.vsix` file being installed.
-    pub fn ui(&mut self, ui: &mut Ui, extensions: &[Extension], busy: bool) -> Option<Action> {
+    /// Draws the view. `allowed` are the programs the user let extensions start
+    /// (`ext::allow_key`); `busy` is a `.vsix` file being installed.
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        extensions: &[Extension],
+        allowed: &[String],
+        busy: bool,
+    ) -> Option<Action> {
         let mut action = None;
         let pad = Margin::symmetric(12, 8);
         Frame::NONE.inner_margin(pad).show(ui, |ui| {
@@ -142,7 +159,7 @@ impl View {
         if self.query.trim().chars().count() >= MIN_QUERY {
             self.results_ui(ui, extensions, &mut action);
         } else {
-            Self::installed_ui(ui, extensions, busy, &mut action);
+            Self::installed_ui(ui, extensions, allowed, busy, &mut action);
         }
         action
     }
@@ -223,6 +240,7 @@ impl View {
     fn installed_ui(
         ui: &mut Ui,
         extensions: &[Extension],
+        allowed: &[String],
         busy: bool,
         action: &mut Option<Action>,
     ) {
@@ -278,6 +296,27 @@ impl View {
                         if e.builtin {
                             ui.label(small("Built into AtomaCode.", theme::TEXT_MUTED()));
                             return;
+                        }
+                        // The programs it names run only once the user allows them (ADR
+                        // 0020 decision 3): the whole command line is shown first.
+                        if !e.programs.is_empty() {
+                            let may = e
+                                .programs
+                                .iter()
+                                .all(|p| allowed.contains(&crate::ext::allow_key(e, p)));
+                            let (lead, colour, pill) = if may {
+                                ("May start", theme::TEXT_SECONDARY(), "Stop allowing")
+                            } else {
+                                ("Wants to start", theme::WARN(), "Allow")
+                            };
+                            for p in &e.programs {
+                                ui.label(small(format!("{lead}: {}", p.line()), colour));
+                            }
+                            ui.add_space(4.0);
+                            if paint::pill(ui, pill, PillKind::Outlined, PillSize::Inline).clicked()
+                            {
+                                *action = Some(Action::Allow(e.id.clone(), !may));
+                            }
                         }
                         ui.add_space(4.0);
                         if paint::pill(ui, "Uninstall", PillKind::Outlined, PillSize::Inline)
@@ -373,6 +412,31 @@ mod tests {
         let results = crate::openvsx::parse_search(SEARCH).unwrap();
         let ctx = egui::Context::default();
         theme::choose(&ctx, false);
+        crate::ext::tests::write_tools(&t.0);
+        let (with_tools, _) = crate::ext::scan(&t.0);
+        let tools = with_tools.iter().find(|e| e.id == "acme.tools").unwrap();
+        assert_eq!(summary(tools), "Language servers: toy-ls");
+        let keys: Vec<String> = tools
+            .programs
+            .iter()
+            .map(|p| crate::ext::allow_key(tools, p))
+            .collect();
+        for allowed in [&[][..], &keys[..]] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(260.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut asked = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                asked = View::default().ui(ui, &with_tools, allowed, false)
+            });
+            out.textures_delta.clear();
+            assert_eq!(asked, None, "programs listed, {} allowed", allowed.len());
+        }
+        let allowed: &[String] = &[];
         let draw = |v: &mut View, list: &[Extension], busy: bool| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -382,7 +446,7 @@ mod tests {
                 ..Default::default()
             };
             let mut asked = None;
-            let mut out = ctx.run_ui(input, |ui| asked = v.ui(ui, list, busy));
+            let mut out = ctx.run_ui(input, |ui| asked = v.ui(ui, list, allowed, busy));
             out.textures_delta.clear();
             asked
         };

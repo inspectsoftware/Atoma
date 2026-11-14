@@ -451,7 +451,8 @@ mod tests {
                 "atomacode.json",
                 "atomacode.markdown",
                 "atomacode.toml",
-                "atomacode.yaml"
+                "atomacode.yaml",
+                "atomacode.language-servers"
             ]
         );
         assert!(

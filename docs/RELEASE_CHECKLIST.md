@@ -55,6 +55,11 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - install an extension that has code (for example a language-server extension): the view says its code doesn't run;
   - choose a file that is not a `.vsix`: the status bar says why, and nothing is installed;
   - **Uninstall** removes it, and the `.rs` file loses its Rust colours.
+- [ ] Known language servers (ADR 0020 decision 4). None was run during development, so this is their first real test:
+  - with `rust-analyzer` installed (`rustup component add rust-analyzer`), open a `.rs` file in a Cargo project: a `rust-analyzer` chip appears, then diagnostics and completion;
+  - without it (or with only rustup's stub), the same file shows no error and no chip;
+  - `[lsp.rust-analyzer]` with `enabled = false` in the settings: the server does not start;
+  - one more server of your choice, for example `typescript-language-server` on a `.ts` file.
 
 ## 5. Accessibility
 
