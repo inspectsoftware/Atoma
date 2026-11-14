@@ -93,6 +93,30 @@ pub fn append_log(state: &std::path::Path, level: Level, text: &str) -> std::io:
     writeln!(f, "{} {level} {text}", utc(now))
 }
 
+/// The local wall-clock time as `hh:mm:ss`, for Output rows; empty if the OS can't say.
+/// std has no time zones, so this asks the OS (owner-approved `unsafe`, M13).
+pub fn local_hms() -> String {
+    #[cfg(windows)]
+    let hms = {
+        let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+        // SAFETY: GetLocalTime only writes the SYSTEMTIME behind the valid pointer it gets.
+        unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+        Some((t.wHour, t.wMinute, t.wSecond))
+    };
+    #[cfg(unix)]
+    let hms = {
+        // SAFETY: `tm` is plain data (a null `tm_zone` is valid); time() and localtime_r()
+        // write only through the valid pointers they get, and localtime_r is thread-safe.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        let now = unsafe { libc::time(std::ptr::null_mut()) };
+        let ok = !unsafe { libc::localtime_r(&now, &mut tm) }.is_null();
+        ok.then_some((tm.tm_hour, tm.tm_min, tm.tm_sec))
+    };
+    #[cfg(not(any(windows, unix)))]
+    let hms: Option<(u8, u8, u8)> = None;
+    hms.map_or_else(String::new, |(h, m, s)| format!("{h:02}:{m:02}:{s:02}"))
+}
+
 /// `YYYY-MM-DDTHH:MM:SSZ` for seconds since 1970 (std has no calendar; the date is Howard
 /// Hinnant's days-to-civil algorithm).
 fn utc(secs: u64) -> String {
@@ -1025,6 +1049,14 @@ mod tests {
         o2.push(line(Level::Error, file(1)));
         o2.push(line(Level::Error, file(2)));
         assert_eq!(o2.step(-1), jump(2), "Shift+F8 first: the last row");
+    }
+
+    #[test]
+    fn local_time_is_hh_mm_ss() {
+        let t = local_hms();
+        let parts: Vec<u32> = t.split(':').map(|p| p.parse().unwrap()).collect();
+        assert_eq!((t.len(), parts.len()), (8, 3), "{t}");
+        assert!(parts[0] < 24 && parts[1] < 60 && parts[2] < 61, "{t}");
     }
 
     #[test]

@@ -404,7 +404,7 @@ impl App {
         };
         self.program_logs[i].push(output::Line {
             level,
-            at: String::new(),
+            at: output::local_hms(),
             text,
             span: None,
             target: None,
@@ -860,7 +860,7 @@ impl App {
     fn log_text(&mut self, level: Level, text: String) {
         self.log(output::Line {
             level,
-            at: String::new(),
+            at: output::local_hms(),
             text,
             span: None,
             target: None,
@@ -878,7 +878,7 @@ impl App {
         let location = format!("{}:{}", shown.display(), p.line);
         output::Line {
             level: if p.error { Level::Error } else { Level::Warn },
-            at: String::new(),
+            at: output::local_hms(),
             span: Some(0..location.len()),
             text: format!("{location}: {}", p.message),
             target: Some(Target::File(p.file.clone(), p.line)),
@@ -1491,14 +1491,15 @@ impl App {
                     self.retrying = false;
                 }
                 LinkEvent::Connected { project, name } => {
-                    self.output.push_separator(Some(&name), "");
+                    self.output
+                        .push_separator(Some(&name), &output::local_hms());
                     let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
                     self.connected_at = focused.then(Instant::now);
                     self.hello = Some(Hello { project, name });
                 }
                 LinkEvent::Disconnected => {
                     if self.hello.take().is_some() {
-                        self.output.push_separator(None, "");
+                        self.output.push_separator(None, &output::local_hms());
                     }
                     self.connected_at = None;
                 }

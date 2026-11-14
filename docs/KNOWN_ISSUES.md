@@ -25,9 +25,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Every edit maps every closed fold and rebuilds the row map: with 7,693 folds in 100k lines that costs about 2.5 ms per keystroke [measured].
 - **The status bar works out the indentation each frame** from the first 2,000 lines (`app.rs`).
 - **The horizontal scroll width** is the widest visible line after each edit. A longer line off screen widens it again when it shows.
-- **The Output separator rows have no time.**
-  - `app.rs` passes an empty `at`, because std has no local time and no date crate is in the build.
-  - The rows read `RUSTUDIO CONNECTED · {PROJECT}` without `· hh:mm:ss`.
 - **Sourcemaps nest at most 256 instances deep** (`rustudio.rs`, `MAX_DEPTH`). A deeper one shows the Sourcemap error state.
 - **Clicking a file in the Files tree keeps keyboard focus in the tree.** Press Esc or click the code to type (§7 does not say which should happen).
 - **Find (§4.21) is limited:**
@@ -98,7 +95,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **The redesign's header command field opens the command palette only.** Ctrl+P (files) and the other modes are reached by their keys.
 - **Light or dark is chosen once per run** (ADR 0015 decision 3). Changing `[editor] theme` or the OS theme applies on the next start, because the Output, Markdown, Search and code-view caches bake colours into their layouts.
 - **`atomacode.exe` has no icon resource,** so Explorer shows a generic icon for the file itself. The window, taskbar, shortcuts, uninstall entry and setup show the mark. Embedding it needs a resource step in the build (a build dependency or `rc.exe`), which is not added yet.
-- **The shown Output channel is not remembered across restarts.** AtomaCode channel rows have no time in the panel; the log file has UTC times.
+- **The shown Output channel is not remembered across restarts.** The panel shows local times; the log file keeps UTC times.
 - **The edit journal and `rpc.rs` are used by the LSP client since M6.** `proc.rs`, `diff.rs` and `markdown.rs` are used by the agent harness since M5.
 - **Undo is limited:**
   - The history has no size limit.
@@ -128,9 +125,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Symbols are mentioned by place,** as `@path:line` (Go to symbol, Ctrl+Shift+O, shows the line); there is no `@symbol` lookup.
 - **Images are taken by drag and drop only;** pasting an image from the clipboard isn't supported.
 - **Attention badges are per window.** A background thread that waits or finishes shows on its chip and in the status bar, with no OS notification.
-- **Agent Output channels:**
-  - They appear on an agent's first line and are not remembered across restarts.
-  - Their rows have no time, like the AtomaCode channel's.
+- **Agent Output channels** appear on an agent's first line and are not remembered across restarts.
 
 ## AtomaCode language servers (ADR 0012)
 
@@ -168,7 +163,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Widget keys (tree, Output, banner, sheet, editor editing keys) can't be rebound.
 - **Opening another folder still needs dirty files saved or closed first,** even with hot exit on (`app.rs`, `open_folder`).
 - **`after_delay` auto-save leaves a restored unsaved buffer alone until it is edited again** (`editor.rs`, `auto_save`).
-- **Settings problem rows stay in Output after the file is fixed,** since Output is a log. They have no time, like the separator rows.
+- **Settings problem rows stay in Output after the file is fixed,** since Output is a log.
 - **Each session write copies the full text of every unsaved buffer on the UI thread.**
   - The file write itself runs on a background thread. A write happens at most every 2 s while something changes.
   - Not measured. A very large unsaved file could cost a few milliseconds per write.

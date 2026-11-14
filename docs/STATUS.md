@@ -588,6 +588,11 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M13d, local times in Output, 2026-11-14:**
+    - **What:** `output::local_hms()` asks the OS for the local `hh:mm:ss`: `GetLocalTime` on Windows (windows-sys gains the `Win32_System_SystemInformation` feature), `localtime_r` on macOS and Linux (libc). It uses two small `unsafe` blocks, which the owner approved in place of a time crate.
+    - **Where:** rustudio's connected and disconnected separator rows, AtomaCode channel rows, settings problems and program channels now show it. The log file keeps UTC.
+    - **Tests:** 232 pass (1 new, checking the format), 17 ignored, plus 2 integration tests. A one-off run matched the OS clock (15:52:17 both). Clippy and fmt are clean.
+    - **M13's remaining known issues are fixed.** What is left of M13 needs the owner: billing for CI, the certificates, the checklists and the soak.
   - **M13c, accessibility basics, 2026-11-14:**
     - **Code view:** an AccessKit `MultilineTextInput` node named after the file. The rows on screen are its text runs (through egui's `update_accesskit_for_text_widget`), with the primary selection on them. It is built only while a screen reader has turned AccessKit on.
     - **Names:**
