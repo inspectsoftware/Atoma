@@ -588,6 +588,12 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **Security fix, 2026-11-14: a `conpty.dll` in the start folder was loaded.** Found while testing M15d; the fault is as old as the terminal (M8).
+    - **The fault** [measured with a marker library]: `alacritty_terminal` asks Windows for `conpty.dll` by name, and Windows also looks in the process's current folder. AtomaCode kept the folder it was started in, so `cd project; atomacode .` ran a `conpty.dll` from that project when the first terminal started. The trust gate did not apply.
+    - **The fix:** on Windows `main` moves the process into the program's own folder (`leave_start_folder`), after which relative command-line paths are made whole from the start folder (`Args::rooted`). No `unsafe` code and no new dependency. A terminal with no folder open starts in the home folder (`App::terminal_dir`).
+    - **Checked on the real program** [measured]: started in a folder with no arguments, that folder can be renamed while the program runs (a control process that stays in its folder blocks the rename); started with a relative folder argument, it opens that folder.
+    - **Tests:** 278 pass (the arguments test grew), 23 ignored, plus 2 integration tests. Clippy and fmt are clean.
+    - **Still true:** a `conpty.dll` in a `PATH` folder is loaded. macOS and Linux are not affected and keep their start folder.
   - **M15d, terminal links after `cd` and the mouse, 2026-11-14** (ADR 0021 decision 5; gap 7):
     - **Links:** a Ctrl+Click on a relative `path:line` that isn't a file from the terminal's start folder is looked for in the open folder by its end (`index::ending_with`). One match opens; several are named in the status bar.
     - **Mouse:** a program that asks for the mouse gets presses, releases, drags, moves and the wheel in xterm's protocol (`terminal::mouse_report`; SGR and the old encoding). Shift keeps the terminal's own selection and links.

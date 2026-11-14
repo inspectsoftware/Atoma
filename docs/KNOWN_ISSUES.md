@@ -148,6 +148,10 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - While a program has the mouse, selecting text needs Shift+drag, and a link needs Ctrl+Shift+Click.
   - The old encoding can't report past column or row 223; such a click is not sent. Programs that ask for the SGR encoding (most do) have no limit.
   - The `urxvt` and UTF-8 encodings (1015, 1005) are not sent.
+- **`conpty.dll` is looked for by name on Windows** (`alacritty_terminal` does this, to use a newer ConPTY when one is installed). Windows searches the program's folder, the system folders, the current folder and then `PATH`.
+  - Fixed 2026-11-14: AtomaCode now leaves the folder it was started in, so a `conpty.dll` inside a project is not loaded. Before, `cd project; atomacode .` loaded and ran a `conpty.dll` from that project with the first terminal, whatever the trust gate said [measured with a marker library].
+  - Still true: a `conpty.dll` in a folder on `PATH` is loaded. `PATH` is the user's own, like every program AtomaCode starts by name.
+  - A terminal opened with no folder open now starts in the home folder.
 - **Not built:** OSC 52 clipboard; search in the scrollback.
 - **Links** open on Ctrl+Click only; nothing underlines on hover.
   - The shell's current folder is not tracked. A relative path that isn't a file from the terminal's start folder is looked for in the open folder by its end; when several files end that way, none opens and the status bar says so.

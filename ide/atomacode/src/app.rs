@@ -982,7 +982,7 @@ impl App {
             if yes {
                 self.show_output = true;
                 self.tabs.selected = output::TAB_TERMINAL;
-                let cwd = self.folder.as_ref().map(|f| f.root.clone());
+                let cwd = self.terminal_dir();
                 match self.terminals.run_line(cwd.as_deref(), &cmd) {
                     Ok(()) => self.terminals.focus(),
                     Err(e) => self.set_status(e, true),
@@ -1126,7 +1126,7 @@ impl App {
                 PanelEvent::RunInTerminal(line) => {
                     self.show_output = true;
                     self.tabs.selected = output::TAB_TERMINAL;
-                    let cwd = self.folder.as_ref().map(|f| f.root.clone());
+                    let cwd = self.terminal_dir();
                     match self.terminals.run_line(cwd.as_deref(), &line) {
                         Ok(()) => self.terminals.focus(),
                         Err(e) => self.set_status(e, true),
@@ -1508,6 +1508,13 @@ impl App {
         if reload {
             self.reload_settings();
         }
+    }
+
+    /// Where a new terminal starts: the open folder, else the user's home folder. Not the
+    /// process's own folder: on Windows that is the program's (`main::leave_start_folder`).
+    fn terminal_dir(&self) -> Option<PathBuf> {
+        let folder = self.folder.as_ref().map(|f| f.root.clone());
+        folder.or_else(std::env::home_dir)
     }
 
     /// Opens the one file in the folder whose path ends with `tail`, a relative path a tool
@@ -2090,7 +2097,7 @@ impl App {
                 self.show_output = true;
                 self.tabs.selected = output::TAB_TERMINAL;
                 if command == Command::NewTerminal || self.terminals.list.is_empty() {
-                    let cwd = self.folder.as_ref().map(|f| f.root.clone());
+                    let cwd = self.terminal_dir();
                     if let Err(e) = self.terminals.open(cwd.as_deref(), ctx) {
                         self.set_status(e, true);
                     }
@@ -3760,7 +3767,7 @@ impl eframe::App for App {
                 .frame(Frame::NONE.fill(theme::BG_CODE()))
                 .show(ui, |ui| {
                     if self.tabs.selected == output::TAB_TERMINAL {
-                        let cwd = self.folder.as_ref().map(|f| f.root.clone());
+                        let cwd = self.terminal_dir();
                         match self.terminals.ui(ui, &mut self.tabs, cwd.as_deref()) {
                             Some(crate::terminal::TermAction::Status(t, e)) => {
                                 self.set_status(t, e)

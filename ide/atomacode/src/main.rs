@@ -53,7 +53,7 @@ mod thread;
 mod vsix;
 mod worktree;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: atomacode [FOLDER] [--port N] [--screenshot OUT.ppm] | --mcp-stdio";
 
@@ -98,6 +98,34 @@ impl Args {
         }
         Ok(out)
     }
+
+    /// The paths as given on the command line, made whole from `start`, the folder the
+    /// program was started in: the program leaves that folder ([`leave_start_folder`]).
+    fn rooted(mut self, start: &Path) -> Self {
+        self.folder = self.folder.map(|f| start.join(f));
+        self.screenshot = self.screenshot.map(|f| start.join(f));
+        self
+    }
+}
+
+/// On Windows, moves the process into the program's own folder and returns the folder it
+/// was started in.
+///
+/// Windows looks for a library asked for by name in the current folder too, and the
+/// terminal's crate asks for `conpty.dll` by name. Started in a downloaded project (`cd
+/// project; atomacode .`), a `conpty.dll` in that project was loaded, and so run, with the
+/// first terminal, whatever the trust gate said [measured with a marker library,
+/// 2026-11-14]. The program's own folder is the first place Windows looks in any case, so
+/// being there adds nothing to the search.
+fn leave_start_folder() -> PathBuf {
+    let start = std::env::current_dir().unwrap_or_default();
+    if cfg!(windows)
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let _ = std::env::set_current_dir(dir);
+    }
+    start
 }
 
 fn main() -> eframe::Result {
@@ -106,8 +134,9 @@ fn main() -> eframe::Result {
         mcp::bridge();
         return Ok(());
     }
+    let start = leave_start_folder();
     let args = match Args::parse(std::env::args().skip(1)) {
-        Ok(a) => a,
+        Ok(a) => a.rooted(&start),
         Err(e) => {
             if !e.is_empty() {
                 eprintln!("atomacode: {e}");
@@ -196,6 +225,18 @@ mod tests {
         assert!(parse(&["--port"]).is_err());
         assert!(parse(&["a", "b"]).is_err());
         assert!(parse(&["--nope"]).is_err());
+        // Relative paths are made whole from the start folder; whole ones stay.
+        let start = std::env::temp_dir();
+        let a = parse(&["game", "--screenshot", "out.ppm"])
+            .unwrap()
+            .rooted(&start);
+        assert_eq!(a.folder, Some(start.join("game")));
+        assert_eq!(a.screenshot, Some(start.join("out.ppm")));
+        let whole = start.join("elsewhere");
+        let a = parse(&[&whole.to_string_lossy()])
+            .unwrap()
+            .rooted(Path::new("/x"));
+        assert_eq!(a.folder, Some(whole));
     }
 
     #[test]
