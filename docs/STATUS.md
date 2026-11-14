@@ -588,6 +588,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M15b, Format document through the language server, 2026-11-14** (ADR 0021 decision 3; gap 6):
+    - With no formatter named for the file, **Format document** asks the file's language server (`textDocument/formatting`), when the server offers it. A named formatter still comes first.
+    - `Intel::format` sends the file's own indentation as the options. The answer's edits go in as one undo step through `IntelEvent::Edit`.
+    - An answer for text that changed since the request is dropped, with a status message.
+    - **Tests:** 273 pass (1 new), 21 ignored, plus 2 integration tests. Clippy and fmt are clean. The new one drives the fake server: no server ready, a formatted file with the options checked, one undo step, and a stale answer.
+    - **Not checked:** a real language server. None of the 13 known ones is on this machine.
+    - **Not built:** format on save through the server, and format selection.
   - **M15a, detected tasks and Run, 2026-11-14** (ADR 0021 decisions 1 and 2; roadmap M15, gaps 1 and 3 of the owner's seven):
     - **`tasks::detect`:** a folder's `Cargo.toml`, `package.json` scripts, `go.mod`, `CMakeLists.txt`, .NET project or solution, or Makefile gives tasks with no `tasks.toml`. They follow the folder's own and the extensions' in **Run task**. Package scripts run through the shell (on Windows `npm` is a script).
     - **Matchers:** `rustc`, `tsc` and `go` are new names for `problem_matcher`; `generic` also takes a `[code]`.

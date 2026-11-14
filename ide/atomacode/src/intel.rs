@@ -442,6 +442,8 @@ pub struct Intel {
     rename: Option<RenameField>,
     /// The rename asked, with the old and new names.
     rename_asked: Option<(ReqId, String, String)>,
+    /// The formatting asked of the server: the file, and the revision it was asked about.
+    format_asked: Option<(ReqId, PathBuf, u64)>,
     actions: Option<Actions>,
     actions_asked: Option<ReqId>,
     /// A picked action being resolved, and whether a resolved one is being run.
@@ -734,6 +736,35 @@ impl Intel {
             fresh: true,
         });
         None
+    }
+
+    /// `Format document` through the file's language server (ADR 0021 decision 3), for a
+    /// file with no formatter of its own. `false` when no ready server formats it. The edits
+    /// come out of [`Intel::frame`] with the answer.
+    pub fn format(&mut self, lsp: &mut Lsp, editors: &Editors) -> bool {
+        let Some(b) = Self::active(editors) else {
+            return false;
+        };
+        let offered = lsp
+            .capabilities(&b.path)
+            .and_then(|c| c.document_formatting_provider.as_ref())
+            .is_some_and(|p| !matches!(p, OneOf::Left(false)));
+        if !offered {
+            return false;
+        }
+        // The file's own indentation, so a server with no style file keeps it.
+        let unit = crate::editing::indent_unit(b.text.rope());
+        let params = json!({
+            "textDocument": {"uri": path_to_uri(&b.path)},
+            "options": {
+                "tabSize": if unit == "\t" { 4 } else { unit.len() },
+                "insertSpaces": unit != "\t",
+            },
+        });
+        self.format_asked = lsp
+            .request(b, "textDocument/formatting", params)
+            .map(|id| (id, b.path.clone(), b.text.revision()));
+        self.format_asked.is_some()
     }
 
     /// Ctrl+.: asks for the code actions at the caret; the menu opens with the answer.
@@ -1543,6 +1574,47 @@ impl Intel {
                             confirm: format!("Rename {old} to {new} in {f}?"),
                             done: format!("Renamed {old} to {new} in {f}"),
                             files,
+                            then: None,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some((id, path, rev)) = self.format_asked.clone()
+            && let Some(answer) = lsp.answer(&id)
+        {
+            self.format_asked = None;
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let now = editors
+                .bufs
+                .iter()
+                .find(|b| b.path == path)
+                .map(|b| b.text.revision());
+            match answer {
+                Err(m) => out.push(IntelEvent::Status(
+                    format!("Couldn't format {name}: {m}"),
+                    true,
+                )),
+                // The edits are for the text that was sent: on other text they would land in
+                // the wrong places.
+                Ok(_) if now != Some(rev) => out.push(IntelEvent::Status(
+                    format!("{name} changed while it was being formatted. Format it again."),
+                    false,
+                )),
+                Ok(v) => {
+                    let edits = serde_json::from_value::<Option<Vec<lsp_types::TextEdit>>>(v)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
+                    if !edits.is_empty() {
+                        out.push(IntelEvent::Edit {
+                            confirm: String::new(),
+                            done: String::new(),
+                            files: vec![FileEdits { path, edits }],
                             then: None,
                         });
                     }
@@ -2531,6 +2603,50 @@ mod tests {
             &files[0].hits[1].preview[files[0].hits[1].hl.clone()],
             "Util"
         );
+    }
+
+    /// Format document through the server (ADR 0021 decision 3): its edits are one undo
+    /// step, and an answer for text that changed since is dropped.
+    #[test]
+    fn the_server_formats_a_document() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-format");
+        let (mut e, _) = open(&root, "F.luau", "local  x = 1\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        let mut intel = Intel::default();
+        // No ready server yet: nothing is asked.
+        assert!(!intel.format(&mut lsp, &e));
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            !seen.lock().unwrap().texts.is_empty()
+        });
+        assert!(intel.format(&mut lsp, &e));
+        let mut events = Vec::new();
+        until(|| {
+            events.extend(frame(&ctx, &mut intel, &mut lsp, &mut e));
+            !events.is_empty()
+        });
+        let IntelEvent::Edit { confirm, files, .. } = events.remove(0) else {
+            panic!("not an edit")
+        };
+        assert!(confirm.is_empty());
+        assert!(apply_edits(&mut e, &files).is_empty());
+        // The file has no indentation yet, so the options say a tab, 4 wide.
+        assert_eq!(e.bufs[0].text.text(), "-- 4 false\nlocal x = 1\n");
+        assert!(e.bufs[0].text.undo().is_some());
+        assert_eq!(e.bufs[0].text.text(), "local  x = 1\n", "one undo step");
+        // An edit made before the answer comes: the answer is for other text.
+        assert!(intel.format(&mut lsp, &e));
+        e.replace_text(0, "local  x = 1\nlocal y = 2\n");
+        let mut events = Vec::new();
+        until(|| {
+            events.extend(frame(&ctx, &mut intel, &mut lsp, &mut e));
+            !events.is_empty()
+        });
+        assert!(
+            matches!(&events[0], IntelEvent::Status(t, false) if t.starts_with("F.luau changed")),
+        );
+        assert_eq!(e.bufs[0].text.text(), "local  x = 1\nlocal y = 2\n");
     }
 
     #[test]

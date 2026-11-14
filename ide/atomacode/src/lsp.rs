@@ -597,6 +597,7 @@ impl Server {
                         "multilineTokenSupport": false
                     },
                     "rename": {},
+                    "formatting": {},
                     "codeAction": {
                         "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
                             "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
@@ -1515,6 +1516,7 @@ pub(crate) mod tests {
                                     "documentSymbolProvider": true,
                                     "workspaceSymbolProvider": true,
                                     "renameProvider": true,
+                                    "documentFormattingProvider": true,
                                     "foldingRangeProvider": true,
                                     "semanticTokensProvider": {
                                         "legend": {
@@ -1619,6 +1621,19 @@ pub(crate) mod tests {
                                 uri: [{"range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 10}}, "newText": name}],
                                 other: [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 4}}, "newText": name}]
                             }}}),
+                        );
+                    }
+                    // A first line naming the options it was given, and line 0's chars 5..7
+                    // made one space.
+                    "textDocument/formatting" => {
+                        let o = &msg["params"]["options"];
+                        let note = format!("-- {} {}\n", o["tabSize"], o["insertSpaces"]);
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                                {"range": {"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 7}}, "newText": " "},
+                                {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": note}
+                            ]}),
                         );
                     }
                     // A quick fix with an edit, and a preferred command-only action.

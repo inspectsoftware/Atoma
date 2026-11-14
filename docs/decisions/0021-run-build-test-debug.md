@@ -42,6 +42,12 @@
      3. otherwise says in the status bar that there is nothing to run, and how to name a run task.
    - **A lone file runs with no folder open.** The user opened that file and pressed Run, which is the same act as running it in a terminal; the trust gate guards what a folder brings with it (ADR 0007), and no folder is open [choice].
    - **`BUILD` and `RUN` buttons** sit in the header, left of `AGENT`, with their keys in the tooltips.
+3. **Format document falls back to the language server** (M15b).
+   - **Order:** a formatter named for the file wins: StyLua for Luau (ADR 0012 decision 10), or an extension's formatter (ADR 0020 decision 3). With none, AtomaCode asks the file's language server (`textDocument/formatting`), when the server says it formats [choice: a named formatter is the user's explicit pick, so it comes first].
+   - **Options sent:** the file's own indentation, as `editing::indent_unit` reads it: `insertSpaces` and `tabSize` (2 or 4 spaces; 4 for a tab). A server with its own style file (rustfmt, gofmt, prettier) ignores them.
+   - **The edits** go in as one undo step, like a rename in one open file.
+   - **A stale answer is dropped.** The server's edits are positions in the text it was sent. If the buffer changed before the answer came, nothing is applied and the status bar says to format again.
+   - **Not built:** format on save, and formatting a selection (`textDocument/rangeFormatting`).
 
 ## Consequences
 

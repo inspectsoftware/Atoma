@@ -79,6 +79,7 @@ AtomaCode knows 13 common language servers and starts one when you open a file o
 - To use another server, or other arguments, add `[lsp.<name>]` to the settings, as shown above. It replaces the known server of that name.
 - To turn a known server off: `[lsp.rust-analyzer]` with `enabled = false`.
 - An extension can also name a language server or a formatter. AtomaCode runs such a program only after you choose **Allow** under that extension in the Extensions view, where its whole command line is shown.
+- **Format document** (Edit menu) uses the language server's own formatting when no formatter is named for the file: for example rustfmt through `rust-analyzer`, or gofmt through `gopls`.
 
 Problems with an extension are listed in **Output › AtomaCode**. An extension marked `Has code that AtomaCode doesn't run` still gives its languages and grammars.
 

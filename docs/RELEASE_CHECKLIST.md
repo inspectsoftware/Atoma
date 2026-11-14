@@ -75,6 +75,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - without it (or with only rustup's stub), the same file shows no error and no chip;
   - `[lsp.rust-analyzer]` with `enabled = false` in the settings: the server does not start;
   - one more server of your choice, for example `typescript-language-server` on a `.ts` file.
+- [ ] Format through a language server (ADR 0021 decision 3), with `rust-analyzer` running: **Format document** on a badly spaced `.rs` file formats it, and one Ctrl+Z brings the old text back. No real server answered this request during development.
 
 ## 5. Accessibility
 

@@ -1044,7 +1044,10 @@ impl App {
             .to_string_lossy()
             .into_owned();
         let Some((tool, program, args)) = self.formatter_for(&b.path) else {
-            self.set_status(format!("There is no formatter for {name}."), true);
+            // No formatter is named for it: its language server's own (ADR 0021 decision 3).
+            if !self.intel.format(&mut self.lsp, &self.editors) {
+                self.set_status(format!("There is no formatter for {name}."), true);
+            }
             return;
         };
         match crate::format::run(&program, &args, &b.path, &b.text.text()) {
