@@ -142,7 +142,7 @@ x=0                 x=248                                                       
 
 | Region | Placement | Size | Contents |
 |---|---|---|---|
-| Side panel | Left, full height above the status bar | As today: 248px, 180–420px, Ctrl+B | Header 36px: the icon switch (§4.5). Then the label row with the view's micro label, then the view. |
+| Side panel | Left, full height above the status bar | As today: 248px, 180–420px, Ctrl+B | The label row with the view's micro label, then the view. Its icon switch is in the header band above it (§4.5, since 2026-11-14); until then the panel had a 36px header for it. |
 | Agent panel | Right, full height above the status bar | 400px default, 320–720px, Ctrl+Alt+B. Hidden until M5. | §4.26 (M5). M2b reserves only the slot. |
 | Bottom panel | Bottom, editor column only (between the docks) | As Output today: 180px, 96px to 60% of the client height. Ctrl+J. | Header 28px with tabs (§4.13), then the selected tab's body. |
 | Central panel | The rest | — | Tab strip, banner slot, find bar, code view, as today |
@@ -514,6 +514,14 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 - Tooltip on each segment: the view name and its shortcut, for example `Search (Ctrl+Shift+F)`.
 - The view's name shows in the label row under the switch, as a micro label: `FILES`, `INSTANCES`, `SEARCH`. In Files the folder name follows it, after ` · `; in Instances, the sourcemap's root name.
 - `paint::segmented` takes a slice of N segments instead of `[&str; 2]`. The stretch math is unchanged, with the step width being `track / N`.
+
+**In the header band (owner request, 2026-11-14).** The icon switch replaces the `AtomaCode` wordmark in the header's left slot, which is as wide as the side panel (220px while the panel is hidden). The side panel has no header row of its own any more: it starts with the label row, and its view gains 36px.
+- **Slot:** the 26px mark at 12px from the left; then the track, 26px tall, from 12px after the mark to 10px before the slot's right edge, centred on the mark.
+- **Segments:** Files, Instances, Search, Source control, Extensions.
+- **A click on the icon of the view on screen hides the side panel.** Any other click shows the panel with that view. So the switch also opens a hidden panel, as an activity bar does.
+- **While the panel is hidden,** no segment has the selected pill or the primary colour; hover still lights a glyph.
+- **Left and Right** on the focused track switch the view and show the panel.
+- The name stays in the window title and on the "No folder" hero.
 
 ### 4.6 Micro label
 

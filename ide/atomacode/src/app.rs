@@ -2657,22 +2657,9 @@ impl App {
         });
     }
 
+    /// The side view that `side_tab` names. Its icon switch is in the header band (§4.5),
+    /// so the panel starts with the view itself.
     fn side_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        // The 36px header: the switch inset 8px on each side (§4.5). An explicit rect, because
-        // egui 0.36's `horizontal` centres its items and would ignore a leading space.
-        let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-        let track = egui::Rect::from_min_max(
-            egui::pos2(header.left() + 8.0, header.top() + 5.0),
-            egui::pos2(header.right() - 8.0, header.top() + 31.0),
-        );
-        ui.scope_builder(egui::UiBuilder::new().max_rect(track), |ui| {
-            paint::segmented(
-                ui,
-                Id::unique("side-switch"),
-                &SIDE_VIEWS,
-                &mut self.side_tab,
-            );
-        });
         if self.side_tab == EXT_VIEW {
             use crate::ext_ui::Action;
             let busy = self.installing.is_some();
@@ -3058,13 +3045,30 @@ impl App {
             vec2(m, m),
         );
         paint::paint_mark(ui, mark);
-        p.text(
-            pos2(mark.right() + 9.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            "AtomaCode",
-            theme::display(21.0),
-            theme::TEXT_PRIMARY(),
+        // The side views' icon switch (§4.5), where the wordmark was (owner, 2026-11-14): it
+        // is in reach with the side panel hidden too.
+        let track = Rect::from_min_max(
+            pos2(mark.right() + 12.0, rect.center().y - 13.0),
+            pos2(x0 - 10.0, rect.center().y + 13.0),
         );
+        let before = self.side_tab;
+        let switch = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(track), |ui| {
+                paint::segmented(
+                    ui,
+                    Id::unique("side-switch"),
+                    &SIDE_VIEWS,
+                    &mut self.side_tab,
+                    self.show_side,
+                )
+            })
+            .inner;
+        if switch.clicked() {
+            // The icon of the view on screen hides the panel; any other click shows it.
+            self.show_side = !(self.show_side && self.side_tab == before);
+        } else if switch.changed() {
+            self.show_side = true;
+        }
 
         let band = Rect::from_min_max(
             pos2(x0 + NOTCH + 12.0, rect.top() + NOTCH + 1.0),

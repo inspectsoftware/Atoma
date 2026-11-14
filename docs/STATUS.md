@@ -588,6 +588,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **The view switch in the header, 2026-11-14, at the owner's request** (§4.5):
+    - The owner wanted the `AtomaCode` wordmark in the header's left slot replaced by something useful, and chose this of three proposals.
+    - The five view icons (Files, Instances, Search, Source control, Extensions) moved from the side panel's own 36px row into that slot, after the mark. The side panel starts with its label row and its view gains 36px.
+    - A click on the icon of the view on screen hides the side panel; any other click shows it. While the panel is hidden no icon is drawn selected (`paint::segmented` gained `active`).
+    - **Tests:** 268 pass, 21 ignored, plus 2 integration tests; none is new, the change is layout and one condition. Clippy and fmt are clean.
+    - **Checked in the running app** (`--screenshot` captures): the panel shown with Files and with Extensions selected, and the panel hidden with no icon selected.
+    - **Not checked by hand:** clicking the icons, and the slot at the side panel's narrowest width (180px).
   - **M14d, snippets, problem matchers and tasks from extensions, 2026-11-14** (ADR 0020 decisions 9 and 10). **M14 is complete.**
     - **Snippets:** `ext::snippets` reads each extension's snippet files (comments allowed; one or several prefixes; a body as text or lines) and maps them to file endings through the language they are for. Lua and Luau share theirs.
       - `Intel::set_snippets` turns them into completion items. They join a language server's answer; in a file with no server they are the whole list, opened by the first letter of a word or by Ctrl+Space.

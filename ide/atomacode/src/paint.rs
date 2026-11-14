@@ -403,12 +403,14 @@ pub fn view_glyph(p: &Painter, c: Pos2, g: ViewGlyph, colour: Color32) {
 /// `TEXT_SECONDARY`) with its text as the tooltip. The pill slides over 160 ms cubic-out and
 /// its trailing edge lags by `6 * sin(pi * p)` px. Left/Right keys switch while focused.
 /// Fills the available width. Writes the new index into `selected` and returns the track
-/// response (`changed()` is set when it switched).
+/// response (`changed()` is set when it switched). With `active` false no segment is drawn
+/// as selected: what the switch chooses between is hidden.
 pub fn segmented(
     ui: &mut Ui,
     id: Id,
     segments: &[(ViewGlyph, &str)],
     selected: &mut usize,
+    active: bool,
 ) -> Response {
     let n = segments.len().max(1);
     let width = (ui.max_rect().right() - ui.cursor().min.x).max(0.0);
@@ -482,24 +484,26 @@ pub fn segmented(
         target > from,
     );
     let pill_rect = Rect::from_x_y_ranges(x0..=x1, rect.top() + 2.0..=rect.bottom() - 2.0);
-    p.rect_filled(pill_rect, 0.0, theme::BG_PILL());
-    p.rect_stroke(
-        pill_rect,
-        0.0,
-        Stroke::new(1.0, theme::LINE_STRONG()),
-        StrokeKind::Inside,
-    );
-    // The registration mark on the selected cell's corner (ADR 0015).
-    p.rect_filled(
-        Rect::from_min_size(pill_rect.min - vec2(2.0, 2.0), vec2(4.0, 4.0)),
-        0.0,
-        theme::TEXT_PRIMARY(),
-    );
+    if active {
+        p.rect_filled(pill_rect, 0.0, theme::BG_PILL());
+        p.rect_stroke(
+            pill_rect,
+            0.0,
+            Stroke::new(1.0, theme::LINE_STRONG()),
+            StrokeKind::Inside,
+        );
+        // The registration mark on the selected cell's corner (ADR 0015).
+        p.rect_filled(
+            Rect::from_min_size(pill_rect.min - vec2(2.0, 2.0), vec2(4.0, 4.0)),
+            0.0,
+            theme::TEXT_PRIMARY(),
+        );
+    }
     let hover_i = resp.hover_pos().map(|h| index_at(h.x));
     let seg_w = rect.width() / n as f32;
     for (i, (glyph, _)) in segments.iter().enumerate() {
         let c = pos2(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
-        let colour = if i == *selected || hover_i == Some(i) {
+        let colour = if (active && i == *selected) || hover_i == Some(i) {
             theme::TEXT_PRIMARY()
         } else {
             theme::TEXT_SECONDARY()
@@ -1166,6 +1170,7 @@ mod tests {
                         (ViewGlyph::Search, "Search"),
                     ],
                     sel,
+                    true,
                 );
                 clicks.0 |= pill(ui, "Off", PillKind::Disabled, PillSize::Inline).clicked();
                 hero_pill(ui, Id::unique("hero"), "Open folder");
