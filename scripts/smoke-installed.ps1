@@ -47,6 +47,30 @@ foreach ($c in $checks) {
     Write-Host "smoke: $($c.Args) ok"
 }
 
+# The MCP bridge (ADR 0017): with no window to reach it answers the handshake itself.
+$psi = New-Object System.Diagnostics.ProcessStartInfo
+$psi.FileName = $Exe
+$psi.Arguments = '--mcp-stdio'
+$psi.UseShellExecute = $false
+$psi.RedirectStandardInput = $true
+$psi.RedirectStandardOutput = $true
+$psi.EnvironmentVariables.Remove('ATOMACODE_MCP_PORT')
+$psi.EnvironmentVariables.Remove('ATOMACODE_MCP_TOKEN')
+$p = [System.Diagnostics.Process]::Start($psi)
+$out = $p.StandardOutput.ReadToEndAsync()
+$p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}')
+$p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":2,"method":"tools/list"}')
+$p.StandardInput.Close()
+if (-not $p.WaitForExit(30000)) {
+    $p.Kill()
+    throw "smoke: '$Exe --mcp-stdio' did not exit within 30 s"
+}
+$text = $out.Result
+if ($p.ExitCode -ne 0 -or $text -notmatch '"serverInfo"' -or $text -notmatch '"get_diagnostics"') {
+    throw "smoke: '--mcp-stdio' exited $($p.ExitCode) with: $text"
+}
+Write-Host "smoke: --mcp-stdio handshake ok"
+
 # The bundled luau-lsp (ADR 0012): where AtomaCode looks for it, at the pinned version.
 $pinned = (Get-Content (Join-Path $PSScriptRoot '..\installer\luau-lsp.txt') | Where-Object { $_ -like 'version=*' }) -replace '^version=', ''
 $dir = Split-Path -Parent $Exe

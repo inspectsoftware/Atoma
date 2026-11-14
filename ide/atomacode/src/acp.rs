@@ -154,6 +154,25 @@ pub struct Start {
     pub mode: Option<String>,
     /// The thread id to keep per-turn checkpoints under (ADR 0016); `None` for none.
     pub checkpoint: Option<String>,
+    /// AtomaCode's MCP server for this session (ADR 0017), passed in `mcpServers`.
+    pub mcp: Option<crate::mcp::Link>,
+}
+
+/// `mcpServers` for `session/new` and `session/load`: AtomaCode's bridge, when there is one.
+fn mcp_servers(link: Option<&crate::mcp::Link>) -> Vec<acp::v1::schema::McpServer> {
+    use acp::v1::schema::{EnvVariable, McpServer, McpServerStdio};
+    link.map(|l| {
+        McpServer::Stdio(
+            McpServerStdio::new("atomacode", l.command.clone())
+                .args(vec!["--mcp-stdio".to_owned()])
+                .env(vec![
+                    EnvVariable::new(crate::mcp::PORT_ENV, l.port.to_string()),
+                    EnvVariable::new(crate::mcp::TOKEN_ENV, l.token.clone()),
+                ]),
+        )
+    })
+    .into_iter()
+    .collect()
 }
 
 /// What the agent said about itself in `initialize`.
@@ -581,14 +600,17 @@ async fn session(
         ev.send(Event::CantLoad(info));
         return Ok(());
     }
+    let servers = mcp_servers(start.mcp.as_ref());
     let opened = match start.load.clone() {
         Some(id) => cx
-            .send_request(LoadSessionRequest::new(id.clone(), start.folder.clone()))
+            .send_request(
+                LoadSessionRequest::new(id.clone(), start.folder.clone()).mcp_servers(servers),
+            )
             .block_task()
             .await
             .map(|r| (id, r.modes)),
         None => cx
-            .send_request(NewSessionRequest::new(start.folder.clone()))
+            .send_request(NewSessionRequest::new(start.folder.clone()).mcp_servers(servers))
             .block_task()
             .await
             .map(|r| (r.session_id.0.to_string(), r.modes)),
@@ -1660,6 +1682,7 @@ pub(crate) mod tests {
             load: None,
             mode: None,
             checkpoint: None,
+            mcp: None,
         }
     }
 
@@ -1718,6 +1741,27 @@ pub(crate) mod tests {
                 stop: Some(StopReason::EndTurn)
             }
         );
+    }
+
+    /// ADR 0017: the session offers AtomaCode's bridge as a stdio MCP server, with its
+    /// port and token in the environment; no link, no servers.
+    #[test]
+    fn the_mcp_bridge_goes_in_mcp_servers() {
+        let link = crate::mcp::Link {
+            command: "C:/apps/atomacode.exe".into(),
+            port: 4242,
+            token: "tok".into(),
+        };
+        let json = serde_json::to_string(&mcp_servers(Some(&link))).unwrap();
+        for want in [
+            r#""name":"atomacode""#,
+            r#""args":["--mcp-stdio"]"#,
+            r#""name":"ATOMACODE_MCP_PORT","value":"4242""#,
+            r#""name":"ATOMACODE_MCP_TOKEN","value":"tok""#,
+        ] {
+            assert!(json.contains(want), "{want} in {json}");
+        }
+        assert!(mcp_servers(None).is_empty());
     }
 
     /// Roadmap M10: an agent writing straight to disk still gets a Changes card, from the

@@ -30,6 +30,7 @@ mod link;
 mod lsp;
 mod luau;
 mod markdown;
+mod mcp;
 mod output;
 mod paint;
 mod problems;
@@ -47,7 +48,7 @@ mod worktree;
 
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: atomacode [FOLDER] [--port N] [--screenshot OUT.ppm]";
+const USAGE: &str = "usage: atomacode [FOLDER] [--port N] [--screenshot OUT.ppm] | --mcp-stdio";
 
 /// The window and taskbar icon: the chrome mark (assets/).
 const ICON: &[u8] = include_bytes!("../assets/mark-256.png");
@@ -93,6 +94,11 @@ impl Args {
 }
 
 fn main() -> eframe::Result {
+    // An agent runs this as its MCP server (ADR 0017): no window.
+    if std::env::args().nth(1).as_deref() == Some("--mcp-stdio") {
+        mcp::bridge();
+        return Ok(());
+    }
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a,
         Err(e) => {

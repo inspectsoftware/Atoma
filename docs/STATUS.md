@@ -551,6 +551,13 @@ Record each decision as an ADR in `docs/decisions/`.
       - Reject hunk through the panel as one undo step, and refused once the text changed.
     - Clippy and fmt are clean.
     - **M10's roadmap checks:** user state untouched, byte-exact restore and the fake agent's disk writes are all covered by tests. **Not run:** the harness checklist with real agents (it needs the owner's logins).
+  - **M11a, AtomaCode as an MCP server (ADR 0017), 2026-11-14:**
+    - **`mcp.rs`:** the protocol subset, the loopback server with per-session `getrandom` tokens, the `--mcp-stdio` bridge, and offline mode.
+    - **`acp.rs`:** passes the bridge in `mcpServers` for `session/new` and `session/load`.
+    - **`app.rs`:** answers `get_diagnostics`, `get_open_editors`, `get_selection` and `reveal` on the UI thread, with paths confined to the folder.
+    - **Installers:** the smoke test adds the `--mcp-stdio` handshake. It found that .NET's stdin starts with a byte-order mark, so the server now strips one.
+    - **Tests:** 212 unit tests plus 2 integration tests (`tests/mcp_bridge.rs`, which runs the real binary offline and through a test listener). They cover the handshake, the version choice, the tool list, calls, errors and bad JSON; a wrong token dropped; and `mcpServers` carrying the bridge. Clippy and fmt are clean.
+    - **Not run:** real agents calling the tools (needs the owner's logins).
   - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.

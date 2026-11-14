@@ -203,11 +203,19 @@ pub struct AgentPanel {
     history: Vec<(PathBuf, Meta)>,
     /// Focus the composer on the next frame.
     focus: bool,
+    /// AtomaCode's MCP server, offered to every new session (ADR 0017).
+    mcp: Option<crate::mcp::Handle>,
 }
 
 impl AgentPanel {
+    /// Offers AtomaCode's MCP server to the sessions started from now on.
+    pub fn set_mcp(&mut self, mcp: Option<crate::mcp::Handle>) {
+        self.mcp = mcp;
+    }
+
     pub fn new() -> Self {
         let mut panel = AgentPanel {
+            mcp: None,
             agents: Agents::default(),
             ready: Vec::new(),
             current: String::new(),
@@ -528,6 +536,7 @@ impl AgentPanel {
             load: load.clone(),
             mode,
             checkpoint: Some(meta.id.clone()),
+            mcp: self.mcp.as_ref().and_then(crate::mcp::Handle::link),
         };
         let wire = self
             .agents

@@ -28,6 +28,8 @@ lsp-types = "=0.97.0"
 globset = "0.4.21"
 unicode-segmentation = "1.13.3"
 alacritty_terminal = { version = "=0.26.0", default-features = false }
+# ADR 0017: the MCP session tokens. Already in the tree (0.3.4) through egui's deps.
+getrandom = "0.3"
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }

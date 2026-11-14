@@ -145,6 +145,8 @@ pub struct App {
     agent_w: f32,
     /// The `[agents]` settings problems last shown, so a reload adds no repeated rows.
     agent_problems: Vec<String>,
+    /// AtomaCode's MCP server for the agents (ADR 0017); `None` if it couldn't listen.
+    mcp: Option<crate::mcp::Server>,
     side_tab: usize,
     show_side: bool,
     show_output: bool,
@@ -228,6 +230,7 @@ impl App {
             show_agent: false,
             agent_w: 400.0,
             agent_problems: Vec::new(),
+            mcp: crate::mcp::Server::start(Some(ctx.clone())).ok(),
             side_tab: 0,
             show_side: true,
             show_output: true,
@@ -269,6 +272,8 @@ impl App {
                 .and_then(|()| Watcher::start(config, ctx.clone()).ok());
         }
         app.session_writer = app.state.clone().map(session::Writer::start);
+        let handle = app.mcp.as_ref().map(|s| s.handle.clone());
+        app.agent.set_mcp(handle);
         app.reload_settings();
         // Without a folder argument, the folder open at the last quit comes back if it still
         // exists.
@@ -1173,6 +1178,118 @@ impl App {
         }
         if reload {
             self.reload_settings();
+        }
+    }
+
+    /// Answers the agents' MCP tool calls (ADR 0017), on the frame after they arrive.
+    fn answer_mcp(&mut self) {
+        let Some(server) = &self.mcp else { return };
+        let queries: Vec<crate::mcp::Query> = server.queries().collect();
+        for q in queries {
+            let answer = self.mcp_tool(&q.tool, &q.args);
+            let _ = q.reply.send(answer);
+        }
+    }
+
+    fn mcp_tool(&mut self, tool: &str, args: &serde_json::Value) -> Result<String, String> {
+        use lsp_types::DiagnosticSeverity as S;
+        let root = self.folder.as_ref().map(|f| f.root.clone());
+        // Paths are the folder's only: relative ones from its root, absolute ones confined.
+        let resolve = |p: &str| -> Result<PathBuf, String> {
+            let root = root.as_deref().ok_or("No folder is open in AtomaCode")?;
+            let p = Path::new(p);
+            let abs = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            };
+            crate::acp::confine(root, &abs)
+        };
+        let key = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+        let show = |p: &Path| match root.as_deref().and_then(|r| p.strip_prefix(r).ok()) {
+            Some(rel) => rel.to_string_lossy().replace('\\', "/"),
+            None => p.display().to_string(),
+        };
+        match tool {
+            "get_diagnostics" => {
+                let only = match args.get("path").and_then(|v| v.as_str()) {
+                    Some(p) => Some(key(&resolve(p)?)),
+                    None => None,
+                };
+                let mut out = String::new();
+                for (path, diags) in self.lsp.all_diagnostics() {
+                    if only.as_ref().is_some_and(|o| *o != key(path)) {
+                        continue;
+                    }
+                    for d in diags {
+                        let severity = match d.severity {
+                            Some(S::WARNING) => "warning",
+                            Some(S::INFORMATION) => "info",
+                            Some(S::HINT) => "hint",
+                            _ => "error",
+                        };
+                        let source = d
+                            .source
+                            .as_ref()
+                            .map_or(String::new(), |s| format!(" [{s}]"));
+                        out += &format!(
+                            "{}:{}:{}: {severity} {}{source}\n",
+                            show(path),
+                            d.range.start.line + 1,
+                            d.range.start.character + 1,
+                            d.message.replace('\n', " ")
+                        );
+                    }
+                }
+                Ok(if out.is_empty() {
+                    "No diagnostics.".into()
+                } else {
+                    out
+                })
+            }
+            "get_open_editors" => {
+                let active = self.editors.active;
+                let lines: Vec<String> = self
+                    .editors
+                    .bufs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| {
+                        let mut l = show(&b.path);
+                        if active == Some(i) {
+                            l += " (active)";
+                        }
+                        if b.dirty {
+                            l += " (unsaved)";
+                        }
+                        l
+                    })
+                    .collect();
+                Ok(if lines.is_empty() {
+                    "No files are open.".into()
+                } else {
+                    lines.join("\n")
+                })
+            }
+            "get_selection" => Ok(match self.editors.selection_lines() {
+                Some((p, a, b)) => format!(
+                    "{}:{a}-{b}\n{}",
+                    show(p),
+                    self.editors.selected_text().unwrap_or_default()
+                ),
+                None => "No selection.".into(),
+            }),
+            "reveal" => {
+                let p = args["path"].as_str().ok_or("reveal needs a path")?;
+                let path = resolve(p)?;
+                if !path.is_file() {
+                    return Err(format!("{p} isn't a file in the folder"));
+                }
+                let line = args["line"].as_u64().unwrap_or(1).max(1) as usize;
+                self.jump(&path, line, 1);
+                Ok(format!("Opened {} at line {line}", show(&path)))
+            }
+            other => Err(format!("Unknown tool {other}")),
         }
     }
 
@@ -2508,6 +2625,7 @@ impl eframe::App for App {
         self.handle_close_request(&ctx);
         self.poll_watcher(&ctx);
         self.poll_link(&ctx);
+        self.answer_mcp();
         self.terminals.poll(&ctx);
         self.tick_git(&ctx);
         self.tick_lsp(&ctx);

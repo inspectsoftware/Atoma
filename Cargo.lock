@@ -498,6 +498,7 @@ dependencies = [
  "eframe",
  "egui",
  "futures",
+ "getrandom 0.3.4",
  "globset",
  "ignore",
  "imara-diff",
