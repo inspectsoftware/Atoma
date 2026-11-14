@@ -199,7 +199,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Output is decoded per read, so a character split between two reads shows as `�`.
   - The panel repaints every 100 ms while one runs.
 - **On Windows the shell joins its Job Object right after it starts.** Anything it starts in that instant escapes (ADR 0013 decision 3).
-- **The bottom panel's default height leaves about two rows** for the terminal. Drag it taller.
+- **The bottom panel was stuck at its smallest height (96px) until 2026-11-15:** a drag of its top edge snapped back, and the height saved with the session was never used. Its tabs paint into the panel without taking layout space, and egui sizes a panel by what its content takes. Fixed: the panel now claims its whole rect. It opens 180px tall, or as tall as it was left.
 - **A changed `[terminal] shell`** applies to terminals started after the change.
 - **Windows PowerShell can lose a resize sent before it attaches,** and then wraps at 80 columns [measured]. The size is sent again on the shell's first output.
 

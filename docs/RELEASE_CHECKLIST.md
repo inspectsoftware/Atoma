@@ -36,6 +36,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
 ## 4. IDE checklist (a rustudio sample project)
 
 - [ ] LSP: diagnostics, go to definition, completion after `game:`, hover, rename, code actions, format.
+- [ ] Bottom panel: drag its top edge up and down on each of its four tabs; it stays where you leave it, also after a restart.
 - [ ] Terminal: a shell, a command and a link.
 - [ ] Test runner (ADR 0021 decision 6). None of this was run from the app during development:
   - in a Cargo project with a passing and a failing test: F6 in the failing one runs it; a cross appears beside it, the failure is in Problems at the assertion's line, and the status bar says `Tests: 1 failed`;

@@ -4340,62 +4340,55 @@ impl eframe::App for App {
 
         if self.show_output {
             let max = (ctx.content_rect().height() * 0.6).max(120.0);
-            let r = egui::Panel::bottom("output")
-                .resizable(true)
-                .default_size(self.bottom_h)
-                .size_range(96.0..=max)
-                .show_separator_line(false)
-                .frame(Frame::NONE.fill(theme::BG_CODE()))
-                .show(ui, |ui| {
-                    if self.tabs.selected == output::TAB_TERMINAL {
-                        let cwd = self.terminal_dir();
-                        match self.terminals.ui(ui, &mut self.tabs, cwd.as_deref()) {
-                            Some(crate::terminal::TermAction::Status(t, e)) => {
-                                self.set_status(t, e)
-                            }
-                            Some(crate::terminal::TermAction::Open(path, line, col)) => {
-                                self.open_file(&path);
-                                self.jump(&path, line, col);
-                            }
-                            Some(crate::terminal::TermAction::Find(tail, line, col)) => {
-                                self.open_path_ending(&tail, line, col);
-                            }
-                            None => {}
+            let r = bottom_panel(self.bottom_h, max).show(ui, |ui| {
+                fill_panel(ui);
+                if self.tabs.selected == output::TAB_TERMINAL {
+                    let cwd = self.terminal_dir();
+                    match self.terminals.ui(ui, &mut self.tabs, cwd.as_deref()) {
+                        Some(crate::terminal::TermAction::Status(t, e)) => self.set_status(t, e),
+                        Some(crate::terminal::TermAction::Open(path, line, col)) => {
+                            self.open_file(&path);
+                            self.jump(&path, line, col);
                         }
-                        return;
-                    }
-                    if self.tabs.selected == output::TAB_DEBUG {
-                        let actions = self.debugger.ui(ui, &mut self.tabs);
-                        self.debug_actions(actions);
-                        return;
-                    }
-                    if self.tabs.selected == TAB_PROBLEMS {
-                        let root = self.folder.as_ref().map(|f| f.root.clone());
-                        let jump =
-                            self.problems_view
-                                .ui(ui, &self.lsp, root.as_deref(), &mut self.tabs);
-                        if let Some(j) = jump {
-                            self.jump(&j.path, j.line, j.col);
+                        Some(crate::terminal::TermAction::Find(tail, line, col)) => {
+                            self.open_path_ending(&tail, line, col);
                         }
-                        return;
+                        None => {}
                     }
-                    let status = self.link_status();
-                    let port = self.link.port();
-                    let mut names = vec![self.app_log.name.clone(), self.output.name.clone()];
-                    names.extend(self.program_logs.iter().map(|o| o.name.clone()));
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    let mut channel = self.channel.min(names.len() - 1);
-                    let shown = match channel {
-                        0 => &mut self.app_log,
-                        1 => &mut self.output,
-                        n => &mut self.program_logs[n - 2],
-                    };
-                    let action = shown.ui(ui, &status, port, &names, &mut channel, &mut self.tabs);
-                    self.channel = channel;
-                    if let Some(a) = action {
-                        self.act(a);
+                    return;
+                }
+                if self.tabs.selected == output::TAB_DEBUG {
+                    let actions = self.debugger.ui(ui, &mut self.tabs);
+                    self.debug_actions(actions);
+                    return;
+                }
+                if self.tabs.selected == TAB_PROBLEMS {
+                    let root = self.folder.as_ref().map(|f| f.root.clone());
+                    let jump =
+                        self.problems_view
+                            .ui(ui, &self.lsp, root.as_deref(), &mut self.tabs);
+                    if let Some(j) = jump {
+                        self.jump(&j.path, j.line, j.col);
                     }
-                });
+                    return;
+                }
+                let status = self.link_status();
+                let port = self.link.port();
+                let mut names = vec![self.app_log.name.clone(), self.output.name.clone()];
+                names.extend(self.program_logs.iter().map(|o| o.name.clone()));
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let mut channel = self.channel.min(names.len() - 1);
+                let shown = match channel {
+                    0 => &mut self.app_log,
+                    1 => &mut self.output,
+                    n => &mut self.program_logs[n - 2],
+                };
+                let action = shown.ui(ui, &status, port, &names, &mut channel, &mut self.tabs);
+                self.channel = channel;
+                if let Some(a) = action {
+                    self.act(a);
+                }
+            });
             self.bottom_h = r.response.rect.height();
         }
 
@@ -4523,6 +4516,25 @@ impl eframe::App for App {
         self.tick_session(&ctx);
         self.screenshot(&ctx);
     }
+}
+
+/// The bottom panel (§4.13): `height` tall until the user drags its top edge, between 96px
+/// and `max`.
+fn bottom_panel(height: f32, max: f32) -> egui::Panel {
+    egui::Panel::bottom("output")
+        .resizable(true)
+        .default_size(height)
+        .size_range(96.0..=max)
+        .show_separator_line(false)
+        .frame(Frame::NONE.fill(theme::BG_CODE()))
+}
+
+/// Makes a panel as large as the rect it was given. egui keeps a resizable panel at the size
+/// its content took, and the bottom panel's tabs paint into the rect without taking layout
+/// space: without this the panel fell back to its smallest size when a drag ended, and
+/// never had its saved height (owner, 2026-11-15).
+fn fill_panel(ui: &mut Ui) {
+    ui.expand_to_include_rect(ui.max_rect());
 }
 
 /// A confirmation in the unsaved-changes sheet's frame (§4.19): a warn micro label, a title,
@@ -4750,6 +4762,80 @@ mod tests {
         assert_eq!(defaults, ["all"]);
         // The detected run task was the one left out, so nothing is the run task.
         assert!(tasks.iter().all(|t| !t.run));
+    }
+
+    /// The bottom panel keeps the height it is dragged to, and starts at the height it is
+    /// given (owner, 2026-11-15). The control shows what happened before: a panel whose
+    /// content takes no layout space falls to its smallest size.
+    #[test]
+    fn the_bottom_panel_keeps_the_height_it_is_dragged_to() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 800.0));
+        let run = |fill: bool| {
+            let ctx = egui::Context::default();
+            theme::choose(&ctx, false);
+            move |events: Vec<egui::Event>| -> f32 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                let mut height = 0.0;
+                let mut out = ctx.run_ui(input, |ui| {
+                    let r = bottom_panel(180.0, 480.0).show(ui, |ui| {
+                        // A tab: it paints, and takes no space.
+                        if fill {
+                            fill_panel(ui);
+                        }
+                        ui.painter()
+                            .rect_filled(ui.max_rect(), 0.0, theme::BG_PANEL());
+                    });
+                    height = r.response.rect.height();
+                });
+                out.textures_delta.clear();
+                height
+            }
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // Drags the panel's top edge 120px up, and gives the height three frames later.
+        let drag = |frame: &dyn Fn(Vec<egui::Event>) -> f32, from: f32| {
+            let edge = egui::pos2(500.0, 800.0 - from);
+            let up = edge - vec2(0.0, 120.0);
+            frame(vec![egui::Event::PointerMoved(edge)]);
+            frame(vec![button(edge, true)]);
+            frame(vec![egui::Event::PointerMoved(edge - vec2(0.0, 60.0))]);
+            frame(vec![egui::Event::PointerMoved(up)]);
+            frame(vec![button(up, false)]);
+            frame(vec![]);
+            frame(vec![]);
+            frame(vec![])
+        };
+        let frame = run(true);
+        assert_eq!(frame(vec![]), 180.0, "the height it is given");
+        assert_eq!(frame(vec![]), 180.0);
+        let dragged = drag(&frame, 180.0);
+        assert!(
+            (dragged - 300.0).abs() <= 1.0,
+            "it stays where it was dragged: {dragged}"
+        );
+        // And down again, freely.
+        let edge = egui::pos2(500.0, 800.0 - dragged);
+        frame(vec![egui::Event::PointerMoved(edge)]);
+        frame(vec![button(edge, true)]);
+        let down = edge + vec2(0.0, 80.0);
+        frame(vec![egui::Event::PointerMoved(down)]);
+        frame(vec![button(down, false)]);
+        let lower = frame(vec![]);
+        assert!((lower - (dragged - 80.0)).abs() <= 1.0, "{lower}");
+        // The control: the same panel without the fill.
+        let frame = run(false);
+        frame(vec![]);
+        assert_eq!(frame(vec![]), 96.0, "it never had its height");
+        assert_eq!(drag(&frame, 96.0), 96.0, "and it snapped back after a drag");
     }
 
     /// The trust question is not answered by Enter; other confirmations are (§4.22).
