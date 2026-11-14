@@ -218,6 +218,11 @@ pub struct App {
     /// since when that has been the state, so marks wait for the text to rest.
     test_marks_for: Option<(PathBuf, u64, u64)>,
     test_marks_seen: Option<((PathBuf, u64, u64), Instant)>,
+    /// The debugger (ADR 0021 decision 7): its breakpoints, session and tab.
+    debugger: crate::debug::Debugger,
+    /// A session that starts when this build chain ends well, and one whose build did.
+    debug_after: Option<(String, crate::dap::Adapter, crate::dap::Target)>,
+    debug_ready: Option<(crate::dap::Adapter, crate::dap::Target)>,
     side_tab: usize,
     show_side: bool,
     show_output: bool,
@@ -327,6 +332,9 @@ impl App {
             test_gen: 0,
             test_marks_for: None,
             test_marks_seen: None,
+            debugger: Default::default(),
+            debug_after: None,
+            debug_ready: None,
             side_tab: 0,
             show_side: true,
             show_output: true,
@@ -1790,12 +1798,128 @@ impl App {
         for (text, error) in tick.status {
             self.set_status(text, error);
         }
+        for (name, ok) in tick.finished {
+            if self
+                .debug_after
+                .as_ref()
+                .is_some_and(|(n, _, _)| *n == name)
+                && let Some((_, adapter, target)) = self.debug_after.take()
+            {
+                if ok {
+                    self.debug_ready = Some((adapter, target));
+                } else {
+                    self.set_status("The build failed: nothing to debug.", true);
+                }
+            }
+        }
         self.read_test_results();
         tick.waiting
     }
 
-    /// `Test: …` (ADR 0021 decision 6): runs the tests of `scope` as a task, whose output
-    /// gives each test's result.
+    /// `Debug: Start debugging` (ADR 0021 decision 7): works out what to debug and with
+    /// which adapter, builds it first when that is known how, then starts the session.
+    fn debug_start(&mut self, ctx: &egui::Context) {
+        if self.debugger.running() {
+            self.set_status(
+                "A program is already being debugged. Stop it first (Shift+F5).",
+                true,
+            );
+            return;
+        }
+        if self.folder.is_some() && !self.trusted {
+            self.set_status(
+                "Debugging runs programs: trust this folder first (command palette: Trust this folder)",
+                true,
+            );
+            return;
+        }
+        let root = self.folder.as_ref().map(|f| f.root.clone());
+        let active = self.editors.active_path().map(Path::to_path_buf);
+        let planned = crate::debug::plan(root.as_deref(), active.as_deref());
+        let found = planned.and_then(|(target, build, adapter)| {
+            let adapter = match adapter {
+                Some(a) => a,
+                None => crate::dap::find_adapter(&target)?,
+            };
+            Ok((target, build, adapter))
+        });
+        let (target, build, adapter) = match found {
+            Ok(f) => f,
+            Err(e) => {
+                self.set_status(e, true);
+                return;
+            }
+        };
+        // What is on screen is what gets debugged.
+        if let Some(p) = &active
+            && self.editors.is_dirty(p)
+            && let Some(s) = self.editors.save_active()
+        {
+            self.post(s);
+        }
+        match build {
+            Some(task) => {
+                if self.task_runner.running(&task) {
+                    self.set_status(format!("Task {task} is already running"), true);
+                    return;
+                }
+                self.debug_after = Some((task.clone(), adapter, target));
+                self.run_task(&task);
+                // No such task, or its file has a mistake: `run_task` said so.
+                if !self.task_runner.running(&task) && self.task_input.is_none() {
+                    self.debug_after = None;
+                }
+            }
+            None => self.debug_launch(adapter, target, ctx),
+        }
+    }
+
+    /// Starts the debug session and shows the Debug tab.
+    fn debug_launch(
+        &mut self,
+        adapter: crate::dap::Adapter,
+        target: crate::dap::Target,
+        ctx: &egui::Context,
+    ) {
+        if !target.program.is_file() {
+            let text = format!(
+                "{} doesn't exist. Build it first, or name the program in .atomacode/launch.toml.",
+                target.program.display()
+            );
+            self.set_status(text, true);
+            return;
+        }
+        let name = file_name(&target.program);
+        match self.debugger.start(adapter, target, ctx) {
+            Ok(()) => {
+                self.show_output = true;
+                self.tabs.selected = output::TAB_DEBUG;
+                self.set_status(format!("Debugging {name}"), false);
+            }
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
+    /// Does what the debugger asked: shows a place, or says something.
+    fn debug_actions(&mut self, actions: Vec<crate::debug::DebugAction>) {
+        for a in actions {
+            match a {
+                crate::debug::DebugAction::Show(path, line) => {
+                    // The adapter may spell an open file's path its own way.
+                    let mut open = self.editors.bufs.iter().map(|b| &b.path);
+                    let known = open.find(|p| crate::debug::same_file(p, &path)).cloned();
+                    let path = known.unwrap_or(path);
+                    if path.is_file() {
+                        self.open_file(&path);
+                        self.jump(&path, line, 1);
+                    }
+                }
+                crate::debug::DebugAction::Status(text, error) => self.set_status(text, error),
+            }
+        }
+    }
+
+    /// `Test: …` (ADR 0021 decision 6): runs the tests of `scope` as a task, whose output    /// gives each test's result.
     fn run_tests(&mut self, scope: TestScope) {
         use crate::testrun::Scope;
         if self.folder.is_some() && !self.trusted {
@@ -2410,7 +2534,33 @@ impl App {
                     self.palette.show(Mode::Tasks);
                 }
             }
+            // F5 continues a stopped program; else it runs.
+            Command::Run if self.debugger.stopped() => {
+                let actions = self.debugger.resume();
+                self.debug_actions(actions);
+            }
             Command::Run => self.run_default(),
+            Command::DebugStart => self.debug_start(ctx),
+            Command::DebugStop => self.debugger.stop(),
+            Command::DebugStepOver => {
+                let actions = self.debugger.step_over();
+                self.debug_actions(actions);
+            }
+            Command::DebugStepIn => {
+                let actions = self.debugger.step_in();
+                self.debug_actions(actions);
+            }
+            Command::DebugStepOut => {
+                let actions = self.debugger.step_out();
+                self.debug_actions(actions);
+            }
+            Command::ToggleBreakpoint => {
+                if let Some(b) = self.editors.active.and_then(|i| self.editors.bufs.get(i)) {
+                    let caret = b.text.selections().primary().head;
+                    let line = b.text.rope().char_to_line(caret);
+                    self.debugger.toggle(&b.path, line);
+                }
+            }
             Command::TestAtCaret => self.run_tests(TestScope::Caret),
             Command::TestFile => self.run_tests(TestScope::File),
             Command::TestAll => self.run_tests(TestScope::All),
@@ -3944,6 +4094,11 @@ impl eframe::App for App {
         if self.tick_tasks() {
             ctx.request_repaint_after(crate::tasks::PROBLEMS_EVERY);
         }
+        if let Some((adapter, target)) = self.debug_ready.take() {
+            self.debug_launch(adapter, target, &ctx);
+        }
+        let actions = self.debugger.poll();
+        self.debug_actions(actions);
         self.tick_git(&ctx);
         self.tick_lsp(&ctx);
         // The agent runs whether or not its panel is shown.
@@ -4023,6 +4178,11 @@ impl eframe::App for App {
                         }
                         return;
                     }
+                    if self.tabs.selected == output::TAB_DEBUG {
+                        let actions = self.debugger.ui(ui, &mut self.tabs);
+                        self.debug_actions(actions);
+                        return;
+                    }
                     if self.tabs.selected == TAB_PROBLEMS {
                         let root = self.folder.as_ref().map(|f| f.root.clone());
                         let jump =
@@ -4078,6 +4238,12 @@ impl eframe::App for App {
         {
             let bulb = self.intel.bulb.as_ref().filter(|(p, _)| *p == b.path);
             b.view.decorations.bulb = bulb.map(|(_, line)| *line);
+            // A click in the strip left of the numbers sets or clears a breakpoint.
+            if let Some(line) = b.view.gutter_click.take() {
+                self.debugger.toggle(&b.path, line);
+            }
+            b.view.decorations.breakpoints = self.debugger.lines(&b.path);
+            b.view.decorations.stopped = self.debugger.stopped_at(&b.path);
         }
         self.test_marks(&ctx);
 

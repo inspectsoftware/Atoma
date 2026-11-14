@@ -43,6 +43,14 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - type in the file: the marks leave, and come back after a pause;
   - a Go, a pytest and a vitest or jest project, one run each: this is their first real run;
   - an untrusted folder: the status bar says how to trust it, and nothing runs.
+- [ ] Debugger (ADR 0021 decision 7). The protocol ran against a real debugpy in a test; nothing was clicked in the app:
+  - with `debugpy` installed, open a `.py` file, press F9 on a line and Ctrl+F5: the program stops there, with the arrow, the band, the call stack and the locals;
+  - F10, F11 and Shift+F11 move as named; F5 continues; Shift+F5 stops;
+  - click a frame in the call stack, and a list or an object in the variables;
+  - type an expression under the console;
+  - click in the strip left of the line numbers: a breakpoint appears and goes;
+  - a Cargo project with `lldb-dap` or `gdb` installed: Ctrl+F5 builds, then stops at a breakpoint. **This is the first real native session;**
+  - with no debugger installed: the status bar says what to install.
 - [ ] Terminal mouse and links (ADR 0021 decision 5). None of this was clicked during development:
   - `cd` into a sub-folder, run a build that prints a relative `path:line`, and Ctrl+Click it: the file opens at the line;
   - in a program that uses the mouse (vim with `:set mouse=a`, htop, `less --mouse`): a click moves the cursor, a drag selects in the program, the wheel scrolls it;

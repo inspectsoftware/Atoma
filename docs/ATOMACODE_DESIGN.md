@@ -1490,6 +1490,40 @@ The list scrolls. Nothing in a row is clickable except its pill.
 
 **Commands:** `Show extensions` (Ctrl+Shift+X, View menu), `Install extension from VSIX…` (File menu).
 
+### 4.34 Run, test and debug marks, and the Debug tab (ADR 0021, owner request, 2026-11-14)
+
+This is a first cut built to work, not a designed one: the Debug tab uses egui's stock rows and the header's pills. It needs a design pass.
+
+**The strip left of the line numbers** (8px, from x = 4 to 12 of the gutter) holds one mark per line, 8px from the gutter's left edge. When several apply, the first in this list is drawn:
+
+| Mark | Shape | Colour | Meaning |
+|---|---|---|---|
+| Stopped line | a right-pointing arrow, 7 × 8px | accent | The debugged program is stopped here. The whole line also has an accent band at 18% strength, over the gutter too. |
+| Breakpoint | a filled circle, 4px radius | error | Set with F9 or a click in the strip. |
+| Light bulb | a filled dot, 3px radius | warn | Code actions (§4.28). |
+| Test passed | a tick | accent | From the last test run. |
+| Test failed | a cross, 6px, 1.6px stroke | error | From the last test run. |
+| Test skipped | a ring, 2.5px radius, 1px stroke | text.gutter | From the last test run. |
+
+Each mark has its own shape, so colour is never the only sign. A click in the strip sets or clears a breakpoint on that line; it also places the caret there, as a click in the gutter always did.
+
+**The Debug tab** is the bottom panel's fourth tab, after `TERMINAL`.
+
+- **Header,** after the tab labels: the state in small text.secondary, then five inline pills. A pill that doesn't apply is drawn disabled.
+  - State: `Nothing is being debugged`, `Starting {program}`, `Running {program}`, `Stopped: {reason}`, `{program} ended with code {n}`, `{program} ended`.
+  - Pills: `CONTINUE` (reads `PAUSE` while the program runs), `STEP OVER`, `STEP IN`, `STEP OUT`, `STOP`. Tooltips name the keys.
+- **Body,** 12px side padding, three columns at 26%, 34% and 40% of the width:
+  1. **Call stack:** a micro label, then a row per frame, `{function}   {file}:{line}`. The shown frame is selected. A click shows that frame's place in the editor and its variables.
+  2. **Variables:** a group per scope with its name in small semibold text.muted and a `⌄` or `›` mark. Under it, a row per variable: `{name} = {value}   {type}`, the name in text.secondary, the value in text.primary, the type in text.muted. A variable with parts has a `›` mark and opens on a click; its parts are indented 12px a level. A group that is costly to read opens on a click.
+  3. **Console:** what the program and the debugger printed, in the code font one size down, errors in the error colour; it follows the newest line. Under it, a one-line field with the hint `Evaluate an expression`. Enter sends it; the console shows `> {expression}` and then the value.
+- **Empty,** with no session: `Start debugging with Ctrl+F5. F9 sets a breakpoint on the caret's line.` centred, in body text.secondary.
+
+**Status messages:** `Debugging {program}`; `The program ended.` or `The program ended with code {n}.` (an error for a code other than 0); `{program} doesn't exist. Build it first, or name the program in .atomacode/launch.toml.`; `The build failed: nothing to debug.`; `No debugger was found on PATH. Install lldb-dap (it comes with LLVM) or gdb 14 or newer.`; `A program is already being debugged. Stop it first (Shift+F5).`; for tests, `Tests: {n} passed, {n} failed, {n} skipped` (an error when one failed).
+
+**Header pills.** `BUILD` and `RUN` are in §4.32.
+
+**Commands,** all in the Run menu: `Run` (F5), `Run build task` (Ctrl+Shift+B), `Run task`; `Test: Run the test at the caret` (F6), `Test: Run the tests in this file` (Shift+F6), `Test: Run all tests` (Ctrl+Shift+F6); `Debug: Start debugging` (Ctrl+F5), `Debug: Stop` (Shift+F5), `Debug: Step over` (F10), `Debug: Step in` (F11), `Debug: Step out` (Shift+F11), `Debug: Toggle breakpoint` (F9).
+
 ---
 
 ## 5. States

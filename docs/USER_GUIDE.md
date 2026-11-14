@@ -97,8 +97,37 @@ Extensions live in the `extensions` folder of AtomaCode's state folder (see "Whe
 
 - **Test: Run the test at the caret** (F6) runs the test the caret is in. **Test: Run the tests in this file** (Shift+F6) and **Test: Run all tests** (Ctrl+Shift+F6) do what they say. All three are in the Run menu.
 - AtomaCode knows Cargo, Go, pytest and Node (its own `node --test`, and vitest, jest or mocha when the package names one).
-- The run shows in a terminal tab. Afterwards each test in the open file has a mark in the gutter: a dot when it passed, a cross when it failed, a ring when it was skipped. Failures are also in the Problems tab, and the status bar sums the run up.
+- The run shows in a terminal tab. Afterwards each test in the open file has a mark in the gutter: a tick when it passed, a cross when it failed, a ring when it was skipped. Failures are also in the Problems tab, and the status bar sums the run up.
 - The marks are those of the last run. They leave while you type and come back when you pause.
+
+## Debugging
+
+AtomaCode debugs through a debugger you already have on your `PATH`. It downloads none.
+
+| To debug | Install |
+|---|---|
+| Python | `debugpy` in the Python on your `PATH` (`python -m pip install debugpy`) |
+| C, C++, Rust, Zig | `lldb-dap` (it comes with LLVM), or `gdb` 14 or newer |
+
+- **Set a breakpoint:** F9 on the caret's line, or click in the strip left of the line numbers. A filled circle marks it.
+- **Start:** **Debug: Start debugging** (Ctrl+F5, Run menu).
+  - With a Python file open, that file is debugged.
+  - In a Cargo project, AtomaCode runs `cargo build` first, then debugs the package's program.
+  - For anything else, say what to debug in `.atomacode/launch.toml`:
+
+    ```toml
+    program = "build/tool"        # from the folder; an executable or a .py file
+    args = ["--fast"]
+    cwd = "."
+    build = "make"                # a task to run first (optional)
+    adapter = "gdb"               # lldb-dap, gdb or debugpy (optional)
+    [env]
+    MODE = "debug"
+    ```
+- **When the program stops,** its line has an arrow and a tinted band, and the **Debug** tab of the bottom panel shows the call stack, the variables and what the program printed. Click a frame to see its place and its variables; click a variable with parts to open it.
+- **Keys:** F5 continues, F10 steps over, F11 steps in, Shift+F11 steps out, Shift+F5 stops.
+- **Expressions:** type one in the line under the console and press Enter.
+- Luau has no debugger (rustudio has no debug adapter). Go is not supported yet.
 
 ## Tasks
 

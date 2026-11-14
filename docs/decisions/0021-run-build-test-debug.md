@@ -86,7 +86,7 @@
 
    - **The tests of a file** are found by reading its text: `fn` after a `#[test]`-like attribute; `func Test…(`; `def test…` at the top level or in a `class Test…`; `it('…')` and `test('…')`.
    - **Results** are read from the run's output while it runs, with the task's readings (decision 4): each test's outcome, and for a failure the place and the first line of the message when the tool prints them.
-     - **Gutter:** a mark beside each test the last run named, on the line of its declaration: a dot (passed), a cross (failed), a ring (skipped). The shapes differ, so colour is not the only sign.
+     - **Gutter:** a mark beside each test the last run named, on the line of its declaration: a tick (passed), a cross (failed), a ring (skipped). The shapes differ, so colour is not the only sign.
      - **Problems:** each failure with a place, under the source `tests`.
      - **Status bar:** `Tests: 5 passed, 2 failed, 1 skipped` when the run ends.
    - **A result is matched to a file's test by name:** the same name, or a longer one that ends with `::name`; for Rust, results under the file's own module path come first.
@@ -94,6 +94,23 @@
    - **Verified end to end** [V]: an ignored test runs real `cargo test` (all, and one test in a `tests/` target) and real `node --test` (a file, and one test) through the tasks runner in a real terminal 80 columns wide, and reads the results back. Its first runs found two faults in reading a task's output, both older than this decision and both fixed with it:
      - **Windows' ConPTY wraps long lines and doesn't mark the wrap,** so every long line reached the matchers cut in two. On Windows the reader now takes a row filled to its last cell, or to one short of it, to go on in the next row (`terminal::grid_text`). It is a guess: KNOWN_ISSUES has its limits.
      - **A task that ended within a frame was read before its last output was in the grid:** the exit is reported before the pipe is read to its end. The runner now waits for the terminal's own end signal (`Terminal::ended`).
+
+7. **The debugger** (M15f; research 0011). This changes ADR 0018 decision 1 for the languages that have a debug adapter. Luau in rustudio still has none, and stays without a debugger.
+   - **A DAP client** (`dap.rs`) speaks to one adapter over the adapter's standard streams, with `rpc::Connection`'s framing. The first cut is the smallest useful one: launch (no attach); line breakpoints; continue, step over, step in, step out, pause, stop; the call stack, scopes and variables of the stopped thread; the program's output; expressions in the shown frame.
+   - **Adapters are programs found on `PATH`, as language servers are** (ADR 0020 decision 4). Nothing is downloaded or bundled:
+     - a native program: `lldb-dap`, else `gdb --interpreter=dap`;
+     - a Python file: `python -m debugpy.adapter`, with the Python on `PATH`.
+   - **What gets debugged** (`debug::plan`), the first that applies:
+     1. `.atomacode/launch.toml`: `program` (required), `args`, `cwd`, `env`, `build` (a task to run first) and `adapter` (`lldb-dap`, `gdb` or `debugpy`);
+     2. the open file, when it is a `.py` file;
+     3. a Cargo package: `target/debug/<package name>`, after the detected `cargo build` task (decision 1) ended well.
+   - **The trust gate applies,** as for tasks: the adapter runs the folder's program.
+   - **Keys** [choice]: Start debugging Ctrl+F5 (F5 stays Run, decision 2, and continues a stopped program); Stop Shift+F5; Step over F10; Step in F11; Step out Shift+F11; Toggle breakpoint F9.
+   - **Breakpoints** are set with F9, or with a click in the strip left of the line numbers. The gutter shows a filled circle; the line the program is stopped at has an arrow and a tinted band. They live for the run of AtomaCode and are kept by line number.
+   - **The Debug tab** is the bottom panel's fourth tab (ADR 0008 decision 4 planned it): the state and the controls in its header, then the call stack, the variables as a tree that fetches a variable's parts when it is opened, and a console with a line for expressions.
+   - **No `runInTerminal`:** the adapter starts the program, and its output comes to the console. A program that reads standard input can't be debugged yet.
+   - **Delve (Go) is left out:** it speaks over TCP only (research 0011), and the connection here is the adapter's standard streams.
+   - **Verified** [V]: a real session with debugpy 1.8.22 on Python 3.15 (an ignored test): a breakpoint is hit, the call stack and the locals are read, a step moves one line, an expression is evaluated, a list opens to its items, and the program ends with its exit code. `lldb-dap` and `gdb` were not run: neither is on the development machine [U].
 
 ## Consequences
 

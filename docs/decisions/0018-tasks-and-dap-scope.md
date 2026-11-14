@@ -17,7 +17,7 @@
 
 ## Decision
 
-1. **DAP is out of v1.** The owner's rule was "only if a working adapter exists", and none does. Building one is rustudio work, outside this repository and outside v1. DAP moves to the post-v1 list, and research 0009 keeps the design (park with `lua_break`; Lute as the reference) for when it starts.
+1. **DAP is out of v1.** *Changed by ADR 0021 decision 7 (2026-11-14): the owner asked for a debugger, and AtomaCode now has a DAP client for the languages that have an adapter. What follows still holds for Luau in rustudio.* The owner's rule was "only if a working adapter exists", and none does. Building one is rustudio work, outside this repository and outside v1. DAP moves to the post-v1 list, and research 0009 keeps the design (park with `lua_break`; Lute as the reference) for when it starts.
 2. **Tasks live in `.atomacode/tasks.toml`,** as `[[task]]` tables:
    - **What runs:** `name`, and exactly one of `command` (a line for the user's shell) or `program` with `args`;
    - **Options:** `cwd`, relative to the folder; `depends_on`; `background`; `default`, the task Ctrl+Shift+B runs;

@@ -96,6 +96,9 @@ pub struct CodeView {
     pub hovered: Option<(usize, Pos2)>,
     /// A Ctrl+Click (Cmd on macOS) this frame, at this char: go to definition.
     pub ctrl_click: Option<usize>,
+    /// A click this frame in the strip left of the line numbers, at this 0-based line: it
+    /// sets or clears a breakpoint (ADR 0021 decision 7).
+    pub gutter_click: Option<usize>,
     /// Scroll the primary caret into view on the next frame (find, reload).
     reveal: bool,
     /// The vertical scroll offset last shown, for session restore.
@@ -138,6 +141,10 @@ pub struct Decorations {
     /// The last test run's outcome for the tests declared in this file (ADR 0021 decision 6):
     /// the 0-based line of each declaration.
     pub tests: Vec<(usize, crate::testrun::Outcome)>,
+    /// The 0-based lines with a breakpoint, in order, and the line the debugged program is
+    /// stopped at (ADR 0021 decision 7).
+    pub breakpoints: Vec<usize>,
+    pub stopped: Option<usize>,
 }
 
 /// A fold chevron centred at `c`: pointing right when folded, down when open (§4.29).
@@ -200,6 +207,7 @@ impl CodeView {
             caret_screen: None,
             hovered: None,
             ctrl_click: None,
+            gutter_click: None,
             reveal: false,
             top: 0.0,
             comment: "--".into(),
@@ -592,6 +600,13 @@ impl CodeView {
             self.ctrl_click = response
                 .interact_pointer_pos()
                 .map(|p| self.char_at(ui, doc.rope(), p, origin, &m.font));
+        }
+        self.gutter_click = None;
+        if response.clicked()
+            && let Some(p) = response.interact_pointer_pos()
+            && p.x < ui.clip_rect().left() + LANE + 8.0
+        {
+            self.gutter_click = Some(self.line_at_y(doc.rope(), p.y - origin.y));
         }
 
         let mut follow = self.mouse(ui, doc, &response, origin, &m.font);
@@ -1103,7 +1118,11 @@ impl CodeView {
         for row in first..end {
             let l = self.folds.line_of(row);
             let y = rect.min.y + MARGIN + row as f32 * LINE_H;
-            if jump_line == Some(l) {
+            if self.decorations.stopped == Some(l) {
+                // Where the debugged program is stopped.
+                let tint = theme::ACCENT().gamma_multiply(0.18);
+                painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, tint);
+            } else if jump_line == Some(l) {
                 painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_JUMP());
             } else if focused && l == primary_line {
                 painter.rect_filled(
@@ -1243,7 +1262,15 @@ impl CodeView {
         for row in first..end {
             let l = self.folds.line_of(row);
             let y = rect.min.y + MARGIN + row as f32 * LINE_H;
-            let colour = if jump_line == Some(l) {
+            if self.decorations.stopped == Some(l) {
+                let tint = theme::ACCENT().gamma_multiply(0.18);
+                painter.rect_filled(
+                    band(y, gutter.x_range().min..gutter.x_range().max),
+                    0.0,
+                    tint,
+                );
+            }
+            let colour = if jump_line == Some(l) && self.decorations.stopped != Some(l) {
                 painter.rect_filled(
                     band(y, gutter.x_range().min..gutter.x_range().max),
                     0.0,
@@ -1302,7 +1329,23 @@ impl CodeView {
                     );
                 }
             }
-            if self.decorations.bulb == Some(l) {
+            // The debugger's marks cover the others in that place: a filled circle for a
+            // breakpoint, an arrow for the line the program is stopped at.
+            let lane = pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0);
+            let stopped = self.decorations.stopped == Some(l);
+            if stopped {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        lane + vec2(-3.0, -4.0),
+                        lane + vec2(4.0, 0.0),
+                        lane + vec2(-3.0, 4.0),
+                    ],
+                    theme::ACCENT(),
+                    egui::Stroke::NONE,
+                ));
+            } else if self.decorations.breakpoints.binary_search(&l).is_ok() {
+                painter.circle_filled(lane, 4.0, theme::ERROR());
+            } else if self.decorations.bulb == Some(l) {
                 // A 6px warn dot in the lane left of the numbers.
                 painter.circle_filled(
                     pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0),
@@ -1312,13 +1355,11 @@ impl CodeView {
             } else if let Some((_, outcome)) = self.decorations.tests.iter().find(|(t, _)| *t == l)
             {
                 // A test's last outcome, in the bulb's place. Each has its own shape, so the
-                // colour is not the only sign: a dot passed, a cross failed, a ring skipped.
+                // colour is not the only sign: a tick passed, a cross failed, a ring skipped.
                 use crate::testrun::Outcome;
                 let c = pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0);
                 match outcome {
-                    Outcome::Passed => {
-                        painter.circle_filled(c, 3.0, theme::ACCENT());
-                    }
+                    Outcome::Passed => crate::paint::check(&painter, c, theme::ACCENT(), 1.0),
                     Outcome::Failed => {
                         let s = egui::Stroke::new(1.6, theme::ERROR());
                         painter.line_segment([c + vec2(-3.0, -3.0), c + vec2(3.0, 3.0)], s);

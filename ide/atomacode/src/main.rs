@@ -16,6 +16,8 @@ mod buffer;
 mod checkpoint;
 mod code_view;
 mod commands;
+mod dap;
+mod debug;
 mod diff;
 mod editing;
 mod editor;

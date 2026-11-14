@@ -567,6 +567,9 @@ pub struct Tick {
     pub status: Vec<(String, bool)>,
     /// A task's output changed and waits to be read: tick again in [`PROBLEMS_EVERY`].
     pub waiting: bool,
+    /// The chains that ended in this tick, by the name they were started as, and whether
+    /// every step ended well. What waits for a build (the debugger) reads it.
+    pub finished: Vec<(String, bool)>,
 }
 
 /// Where a task's readings go: the task's name, the output read (empty when the task is
@@ -617,8 +620,15 @@ impl Runner {
             ..Default::default()
         };
         for run in std::mem::take(&mut self.runs) {
-            if let Some(run) = self.advance(run, terminals, &mut *sink, &mut tick.status) {
-                self.runs.push(run);
+            let name = run.name.clone();
+            let before = tick.status.len();
+            match self.advance(run, terminals, &mut *sink, &mut tick.status) {
+                Some(run) => self.runs.push(run),
+                // Its last message is an error unless every step ended well.
+                None => {
+                    let failed = tick.status[before..].last().is_some_and(|(_, e)| *e);
+                    tick.finished.push((name, !failed));
+                }
             }
         }
         tick
@@ -1480,6 +1490,7 @@ depends_on = ["serve"]
         // The number of problems last reported per task.
         let mut found: HashMap<String, usize> = HashMap::new();
         let mut status: Vec<String> = Vec::new();
+        let mut finished: Vec<(String, bool)> = Vec::new();
         let mut read_while_running = false;
         let until = Instant::now() + Duration::from_secs(60);
         while ["slow", "quick", "broken"]
@@ -1491,6 +1502,7 @@ depends_on = ["serve"]
                 found.insert(name.to_owned(), p.values().map(Vec::len).sum());
             });
             status.extend(tick.status.into_iter().map(|(s, _)| s));
+            finished.extend(tick.finished);
             read_while_running |= found.get("slow") == Some(&1) && runner.running("slow");
             assert!(Instant::now() < until, "{status:?} {found:?}");
             std::thread::sleep(Duration::from_millis(20));
@@ -1503,6 +1515,16 @@ depends_on = ["serve"]
         ] {
             assert!(status.iter().any(|s| s == want), "{want}: {status:?}");
         }
+        // Each chain's end is reported once, with how it went.
+        finished.sort();
+        assert_eq!(
+            finished,
+            [
+                ("broken".to_owned(), false),
+                ("quick".to_owned(), true),
+                ("slow".to_owned(), true)
+            ]
+        );
         assert_eq!(found["slow"], 1);
         assert_eq!(found["quick"], 1);
         assert_eq!(found["first"], 0);

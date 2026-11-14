@@ -105,7 +105,22 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Replace all refuses when the results hit the 10,000 cap,** and asks you to narrow the search.
 - **Files that aren't open have no undo after Replace all** (ADR 0008, by design); the confirmation says so.
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
-- **The bottom panel has three of its four tabs:** Output, Problems (M6) and Terminal (M8). Debug (M12) comes later (ADR 0008 decision 4). The agent panel on the right dock is built (M5b).
+- **The bottom panel has its four tabs:** Output, Problems (M6), Terminal (M8) and Debug (ADR 0021 decision 7). The agent panel on the right dock is built (M5b).
+
+## AtomaCode debugger (ADR 0021 decision 7)
+
+- **Only debugpy was run for real.** `lldb-dap` and `gdb` follow the protocol and their documentation; neither is on the development machine. Expect faults with the first real native session.
+- **Rust on Windows (MSVC) writes PDB debug information,** which `gdb` can't read and `lldb-dap` reads only in part [not measured]. The GNU toolchain's programs are the safer target there.
+- **The program can't read standard input,** and its output comes to the Debug tab's console, not to a terminal.
+- **Launch only:** no attaching to a running program, and no remote targets.
+- **Line breakpoints only:** no conditions, hit counts, log points, function or exception breakpoints. A debugger's own default for uncaught exceptions applies.
+- **Breakpoints are kept by line number and for one run of AtomaCode.** Editing above a breakpoint leaves it on the old line number; restarting AtomaCode clears them all.
+- **One session at a time, and one thread shown:** the thread that stopped. There is no thread list.
+- **No watch list, no hover values, no editing a variable.** The console evaluates expressions.
+- **Go is not supported:** Delve speaks over TCP only.
+- **A Cargo workspace with no package of its own, and every other build system,** needs `.atomacode/launch.toml`.
+- **The Python used is the one on `PATH`.** A project's virtual environment is not looked for; start AtomaCode from the activated environment, or name its Python first on `PATH`.
+- **The Debug tab's console can't be selected or copied from.**
 
 ## AtomaCode tasks and the language registry (ADR 0018, M12)
 
