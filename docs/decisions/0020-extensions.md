@@ -88,6 +88,15 @@
    - **A known server never complains.** When its program is not installed, nothing is started and nothing is said. When it exits before it answered `initialize` (a rustup stub without its component, for example), it gets one row in its Output channel and is left off: no restart, no error and no chip in the status bar.
    - It needs no confirmation, because it ships with AtomaCode.
    - `.lua` and `.luau` stay with luau-lsp (ADR 0012).
+   - **Changed 2026-11-15 (owner): a missing known server is said, and its install is offered.**
+     - **Why:** the owner asked for tooltips that explain functions. They exist (ADR 0012), from the language server, and the owner had none for Python. Nothing in the window said so.
+     - **The chip:** for the file on screen, a status-bar chip reads `{name} not installed`.
+     - **The offer:** a click opens a sheet with the server's install command, from this list's new `install` entry. **Run in terminal** types it into a terminal tab. AtomaCode itself still downloads nothing: the user's own package manager does, on the user's click, with the command in view.
+     - The command's first word (`npm`, `cargo`, `go`, `rustup`) must be on `PATH`; otherwise the sheet says which tool is missing. A server with no one-line install (clangd, zls, marksman) has an `installHelp` sentence with where to get it.
+     - While the install runs, AtomaCode looks for the missing programs every 3 seconds, for up to 20 minutes, and starts a server when its program has arrived.
+     - **Only this list's `install` entries are used.** An installed extension's are ignored: a command suggested by a download is not offered to run.
+     - A server that exits before it answers `initialize` is still left off quietly.
+     - **Verified** [V, 2026-11-15]: `pyright` 1.1.414 from npm, started through this list's entry on Windows (npm's `.cmd` shim), gives hover, completion and diagnostics to AtomaCode's client (the ignored test `real_pyright_hovers_completes_and_reports`). The npm packages' program names were read with `npm view <package> bin`. The `rustup`, `go` and `cargo` commands are from those tools' documentation and were not run [U].
    - Without it, the language-server entry would have no provider until someone publishes an AtomaCode extension.
 
 5. **Extensions come from Open VSX, or from a `.vsix` file.**
@@ -164,6 +173,14 @@
       - **Licences** [V, 2026-11-15]: each extension's `cgmanifest.json` in microsoft/vscode at tag 1.95.3 names where its grammar comes from and under which licence. All are MIT or the TextMate bundle licence. Where the manifest gave no copyright line, the licence file was fetched from the grammar's repository at the named commit. `builtin/README.md` lists each one; the notices ship in `third-party/grammars.txt`.
       - **Size:** about 3.0 MB of text in the program, of which C and C++ are 1.8 MB.
       - **Inside one extension, the last grammar that names a language is that language's grammar,** as in VS Code. Its C++ extension names `cpp` twice: a grammar for macros, then the language's own. Before, the first one won, so C++ files would have had the wrong grammar. Across extensions the first one still wins (decision 6).
+
+12. **AtomaCode's own notes on keywords** (owner, 2026-11-15).
+    - **Why:** a language server explains names, and says nothing on `async`, `def` or `await` [V: measured with pyright]. The owner wanted those explained too.
+    - **What:** `keywords.rs` holds one or two sentences per keyword for Luau, Python, JavaScript, TypeScript, Rust, Go, C, C++, C#, Java and shell: 459 notes. They are AtomaCode's own text.
+    - **When:** a hover shows the note when the file has no language server, or when the server has nothing on that word. A server's answer always comes first.
+    - **The language** is the file's ending. TypeScript adds to JavaScript's notes, and C++ to C's.
+    - **Not in a string or a comment:** the code view's token class at the word decides (`CodeView::tok_at`).
+    - HTML and CSS have no keywords in this sense and have no notes.
 
 ## Build order
 

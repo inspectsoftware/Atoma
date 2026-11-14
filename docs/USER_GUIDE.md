@@ -66,7 +66,11 @@ The theme applies to the code at once. The panels around the code keep AtomaCode
 
 ### Completion and diagnostics in other languages
 
-AtomaCode knows 13 common language servers and starts one when you open a file of its language, if the program is already installed and on your `PATH`. It downloads nothing.
+**Tooltips.** Rest the mouse on a name and AtomaCode shows what it is: a function's signature and its documentation, a variable's type. This comes from the language's *language server*, a program you install once per language. On a keyword (`async`, `def`, `await`, `local`...) AtomaCode shows its own short note, with or without a server.
+
+AtomaCode knows 13 common language servers and starts one when you open a file of its language, if the program is installed and on your `PATH`.
+
+**When the server is missing,** the status bar shows `{name} not installed`, for example `pyright not installed` on a Python file. Click it: AtomaCode shows the install command and, when you choose **Run in terminal**, types it into a terminal tab. When the install is done the server starts by itself. AtomaCode itself downloads nothing.
 
 | Language | Install this program |
 |---|---|

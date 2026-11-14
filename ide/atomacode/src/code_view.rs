@@ -253,6 +253,21 @@ impl CodeView {
         }
     }
 
+    /// The colour class of the token at char `at`, once its line has been lexed. It tells a
+    /// keyword from the same word inside a string or a comment.
+    pub fn tok_at(&self, rope: &Rope, at: usize) -> Option<Tok> {
+        let at = at.min(rope.len_chars());
+        let l = rope.char_to_line(at);
+        if l >= self.valid {
+            return None;
+        }
+        let line = rope.line(l);
+        let col = (at - rope.line_to_char(l)).min(line.len_chars());
+        let byte = line.char_to_byte(col) as u32;
+        let spans = &self.lines.get(l)?.spans;
+        spans.iter().find(|(end, _)| byte < *end).map(|(_, t)| *t)
+    }
+
     /// Whether line `l` starts a fold range: the server's, else the next non-blank line is
     /// indented deeper.
     fn starts_fold(&self, rope: &Rope, l: usize) -> bool {
@@ -1688,6 +1703,21 @@ mod tests {
         doc: Document,
         t: f64,
         copied: Vec<String>,
+    }
+
+    /// The class of the token at a char tells a keyword from the same word in a string or
+    /// a comment (the keyword notes of a hover ask this).
+    #[test]
+    fn the_class_at_a_char_is_known_once_its_line_is_lexed() {
+        let mut h = Harness::new("local s = \"for\" -- for\nfor i = 1, 2 do end\n");
+        h.frame(vec![]);
+        let at = |h: &Harness, i: usize| h.view.tok_at(h.doc.rope(), i);
+        assert_eq!(at(&h, 0), Some(Tok::Keyword));
+        assert_eq!(at(&h, 11), Some(Tok::Str), "`for` inside the string");
+        assert_eq!(at(&h, 19), Some(Tok::Comment), "`for` inside the comment");
+        assert_eq!(at(&h, 23), Some(Tok::Keyword), "the loop's `for`");
+        // Past the text's end: the last line, which has no token there.
+        assert_eq!(at(&h, 10_000), None);
     }
 
     #[test]

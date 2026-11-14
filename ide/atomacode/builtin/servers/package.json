@@ -3,17 +3,18 @@
   "publisher": "atomacode",
   "version": "1.0.0",
   "displayName": "Known language servers",
-  "description": "Starts a language server you already installed when a file of its language opens. Nothing is downloaded.",
+  "description": "Starts a language server you already installed when a file of its language opens. When one is missing, AtomaCode says so and offers to run its install command in a terminal.",
   "atomacode": {
     "languageServers": [
-      { "name": "rust-analyzer", "command": "rust-analyzer", "extensions": { "rs": "rust" } },
-      { "name": "gopls", "command": "gopls", "extensions": { "go": "go" } },
+      { "name": "rust-analyzer", "command": "rust-analyzer", "extensions": { "rs": "rust" }, "install": "rustup component add rust-analyzer" },
+      { "name": "gopls", "command": "gopls", "extensions": { "go": "go" }, "install": "go install golang.org/x/tools/gopls@latest" },
       {
         "name": "clangd",
         "command": "clangd",
-        "extensions": { "c": "c", "h": "c", "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "hpp": "cpp", "hh": "cpp", "hxx": "cpp" }
+        "extensions": { "c": "c", "h": "c", "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "hpp": "cpp", "hh": "cpp", "hxx": "cpp" },
+        "installHelp": "clangd comes with LLVM. Install LLVM for your system, then start AtomaCode again: https://clangd.llvm.org/installation"
       },
-      { "name": "pyright", "command": "pyright-langserver", "args": ["--stdio"], "extensions": { "py": "python", "pyi": "python" } },
+      { "name": "pyright", "command": "pyright-langserver", "args": ["--stdio"], "extensions": { "py": "python", "pyi": "python" }, "install": "npm install -g pyright" },
       {
         "name": "typescript",
         "command": "typescript-language-server",
@@ -21,16 +22,17 @@
         "extensions": {
           "ts": "typescript", "mts": "typescript", "cts": "typescript", "tsx": "typescriptreact",
           "js": "javascript", "mjs": "javascript", "cjs": "javascript", "jsx": "javascriptreact"
-        }
+        },
+        "install": "npm install -g typescript-language-server typescript"
       },
-      { "name": "json", "command": "vscode-json-language-server", "args": ["--stdio"], "extensions": { "json": "json", "jsonc": "jsonc" } },
-      { "name": "html", "command": "vscode-html-language-server", "args": ["--stdio"], "extensions": { "html": "html", "htm": "html" } },
-      { "name": "css", "command": "vscode-css-language-server", "args": ["--stdio"], "extensions": { "css": "css", "scss": "scss", "less": "less" } },
-      { "name": "yaml", "command": "yaml-language-server", "args": ["--stdio"], "extensions": { "yaml": "yaml", "yml": "yaml" } },
-      { "name": "taplo", "command": "taplo", "args": ["lsp", "stdio"], "extensions": { "toml": "toml" } },
-      { "name": "zls", "command": "zls", "extensions": { "zig": "zig" } },
-      { "name": "marksman", "command": "marksman", "args": ["server"], "extensions": { "md": "markdown" } },
-      { "name": "bash", "command": "bash-language-server", "args": ["start"], "extensions": { "sh": "shellscript", "bash": "shellscript" } }
+      { "name": "json", "command": "vscode-json-language-server", "args": ["--stdio"], "extensions": { "json": "json", "jsonc": "jsonc" }, "install": "npm install -g vscode-langservers-extracted" },
+      { "name": "html", "command": "vscode-html-language-server", "args": ["--stdio"], "extensions": { "html": "html", "htm": "html" }, "install": "npm install -g vscode-langservers-extracted" },
+      { "name": "css", "command": "vscode-css-language-server", "args": ["--stdio"], "extensions": { "css": "css", "scss": "scss", "less": "less" }, "install": "npm install -g vscode-langservers-extracted" },
+      { "name": "yaml", "command": "yaml-language-server", "args": ["--stdio"], "extensions": { "yaml": "yaml", "yml": "yaml" }, "install": "npm install -g yaml-language-server" },
+      { "name": "taplo", "command": "taplo", "args": ["lsp", "stdio"], "extensions": { "toml": "toml" }, "install": "cargo install --features lsp --locked taplo-cli" },
+      { "name": "zls", "command": "zls", "extensions": { "zig": "zig" }, "installHelp": "zls is the Zig language server. Download the build that matches your Zig version, put it on your PATH, then start AtomaCode again: https://zigtools.org/zls/install/" },
+      { "name": "marksman", "command": "marksman", "args": ["server"], "extensions": { "md": "markdown" }, "installHelp": "marksman is a language server for Markdown. Download it for your system, put it on your PATH, then start AtomaCode again: https://github.com/artempyanykh/marksman" },
+      { "name": "bash", "command": "bash-language-server", "args": ["start"], "extensions": { "sh": "shellscript", "bash": "shellscript" }, "install": "npm install -g bash-language-server" }
     ]
   }
 }

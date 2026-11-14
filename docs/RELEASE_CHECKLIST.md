@@ -94,6 +94,12 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - install an extension that has code (for example a language-server extension): the view says its code doesn't run;
   - choose a file that is not a `.vsix`: the status bar says why, and nothing is installed;
   - **Uninstall** removes it, and the `.rs` file loses its Rust colours.
+- [ ] Tooltips and the install offer (ADR 0020 decisions 4 and 12). None of this was done by hand:
+  - with no Python server installed, open a `.py` file in a folder: the status bar shows `pyright not installed`;
+  - rest the mouse on `def` or `await`: a card with AtomaCode's note; on the same word inside a string or a comment: no card;
+  - click the chip, then **Run in terminal**: `npm install -g pyright` runs in a terminal tab; when it is done the status bar says pyright is starting and the chip becomes `pyright`;
+  - now rest the mouse on a function's name: its signature and documentation; on `await`: still AtomaCode's note;
+  - a `.c` file with no clangd: the sheet says where to get LLVM and has no Run button.
 - [ ] Built-in colours (ADR 0020 decision 11), with no extension installed: open a `.py`, `.js`, `.ts`, `.rs`, `.go`, `.c`, `.cpp`, `.cs`, `.java`, `.html`, `.css` and `.sh` file; each has coloured keywords, strings and comments. An HTML file with a `<style>` and a `<script>` block colours those too.
 - [ ] Snippets (ADR 0020 decision 9): with `vscode.markdown` installed, type `link` in a `.md` file and accept the snippet; in a `.ts` file with `vscode.typescript` installed, type `for` inside an indented block: the snippet's lines follow the indentation.
 - [ ] Colour themes (ADR 0020 decision 8):

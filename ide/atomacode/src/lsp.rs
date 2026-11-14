@@ -1331,6 +1331,30 @@ impl Lsp {
         }
     }
 
+    /// The known server for `path` that was looked for and is not installed, by name (ADR
+    /// 0020 decision 4): the status bar says so and offers its install.
+    pub fn missing(&self, path: &Path) -> Option<&str> {
+        let spec = &self.settings.servers[self.spec_for(path)?];
+        (spec.optional && self.absent.contains(&spec.name)).then_some(spec.name.as_str())
+    }
+
+    /// Looks again for the known servers that were missing, after an install. Returns the
+    /// names found now; their files get their server at the next sync.
+    pub fn look_again(&mut self) -> Vec<String> {
+        let found: Vec<String> = self
+            .settings
+            .servers
+            .iter()
+            .filter(|s| self.absent.contains(&s.name) && crate::proc::find(&s.command).is_some())
+            .map(|s| s.name.clone())
+            .collect();
+        if !found.is_empty() {
+            self.absent.retain(|n| !found.contains(n));
+            self.checked.clear();
+        }
+        found
+    }
+
     /// The servers for the status bar.
     pub fn chips(&self) -> Vec<Chip> {
         self.servers
@@ -2127,6 +2151,13 @@ pub(crate) mod tests {
         }
         assert!(out.is_empty() && lsp.chips().is_empty(), "{out:?}");
         assert_eq!(*starts.lock().unwrap(), 0);
+        // It is named as missing for its files, so the status bar can offer its install; a
+        // look that still doesn't find it changes nothing.
+        let file = root.join("C.luau");
+        assert_eq!(lsp.missing(&file), Some("known"));
+        assert_eq!(lsp.missing(&root.join("notes.txt")), None);
+        assert!(lsp.look_again().is_empty());
+        assert_eq!(lsp.missing(&file), Some("known"));
         // Installed in name only (`cargo` is on PATH here): it starts once, says so in its
         // channel, and gets no chip, no error and no restart.
         lsp.set_settings(known("cargo"));
@@ -2140,6 +2171,18 @@ pub(crate) mod tests {
         let more = pump(&mut lsp, &e, |_| true);
         assert!(more.is_empty(), "{more:?}");
         assert_eq!(*starts.lock().unwrap(), 1);
+        // After an install the program is there: a look finds it, and it is missing no more.
+        // (`cargo` stands in for a server that has just been installed.)
+        assert_eq!(
+            lsp.missing(&file),
+            None,
+            "a program that is found is not missing"
+        );
+        lsp.absent.insert("known".into());
+        assert_eq!(lsp.missing(&file), Some("known"));
+        assert_eq!(lsp.look_again(), ["known"]);
+        assert_eq!(lsp.missing(&file), None);
+        assert!(lsp.look_again().is_empty());
     }
 
     #[test]
@@ -2257,6 +2300,123 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         };
         assert!(labels.contains("\"GetService\""), "{labels:.400}");
+        lsp.shutdown();
+    }
+
+    /// The known server for Python (ADR 0020 decision 4), run for real through the entry of
+    /// the built-in list: what a hover says about a method, a parameter, a module's function,
+    /// a keyword and a string; completion; a diagnostic. Set `ATOMACODE_TEST_PYRIGHT` to
+    /// `pyright-langserver` (on Windows, npm's `pyright-langserver.cmd`).
+    #[test]
+    #[ignore = "needs pyright: set ATOMACODE_TEST_PYRIGHT to pyright-langserver"]
+    fn real_pyright_hovers_completes_and_reports() {
+        let exe = std::env::var("ATOMACODE_TEST_PYRIGHT").expect("ATOMACODE_TEST_PYRIGHT");
+        let root = temp_folder("real-pyright");
+        let main = root.join("bot.py");
+        let text = "\"\"\"Entry point.\"\"\"\nimport json\n\n\nclass Bot:\n    \"\"\"A small bot.\"\"\"\n\n    async def setup_hook(self, name: str) -> None:\n        \"\"\"Loads the cogs before the bot connects.\"\"\"\n        await self.load_extension(\"cogs.tracker\")\n        print(json.dumps({\"name\": name}))\n\n    async def load_extension(self, name: str) -> None:\n        \"\"\"Loads one extension by its dotted name.\"\"\"\n        undefined_name\n";
+        std::fs::write(&main, text).unwrap();
+        let mut e = Editors::new();
+        e.open(&main).unwrap();
+        // The spec as the app makes it from the built-in list, with the program's own path.
+        let builtin = crate::ext::builtin();
+        let mut programs = builtin.iter().flat_map(|e| &e.programs);
+        let p = programs.find(|p| p.name == "pyright").expect("in the list");
+        let files = crate::ext::files_of(p, &builtin);
+        let (mut s, _) = from_settings(None, None);
+        s.servers.push(ServerSpec {
+            name: p.name.clone(),
+            label: p.name.clone(),
+            command: exe,
+            args: p.args.clone(),
+            extensions: files.iter().map(|f| f.0.clone()).collect(),
+            comment: None,
+            settings: p.settings.clone(),
+            section: p.section.clone(),
+            ids: files,
+            optional: true,
+        });
+        let mut lsp = Lsp::new(None);
+        lsp.set_settings(s);
+        lsp.set_folder(Some(root.clone()));
+        let mut out = Vec::new();
+        let until = Instant::now() + Duration::from_secs(90);
+        // The name that is not defined is reported.
+        while !lsp
+            .diagnostics_for(&main)
+            .any(|d| d.message.contains("undefined_name"))
+        {
+            assert!(Instant::now() < until, "no diagnostic: {out:?}");
+            lsp.poll(&mut out);
+            lsp.sync(&e, &mut out);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ask = |lsp: &mut Lsp, method, params: Value, out: &mut Vec<LspEvent>| {
+            let id = lsp
+                .request(&e.bufs[0], method, params)
+                .expect("a ready server");
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                lsp.poll(out);
+                if let Some(a) = lsp.answer(&id) {
+                    return a.expect("an answer");
+                }
+                assert!(Instant::now() < until, "no answer to {method}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // The position `skip` chars into the first `find` in the text.
+        let at = |find: &str, skip: usize| {
+            let chars = text[..text.find(find).unwrap()].chars().count() + skip;
+            let (line, character) = e.bufs[0].text.position_utf16(chars);
+            json!({"textDocument": {"uri": path_to_uri(&main)},
+                "position": {"line": line, "character": character}})
+        };
+        let mut hover = |what: &str, find: &str, skip: usize| -> String {
+            let v = ask(&mut lsp, "textDocument/hover", at(find, skip), &mut out);
+            let text = v["contents"]["value"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            println!(
+                "--- hover on {what}:\n{}",
+                if v.is_null() { "(nothing)" } else { &text }
+            );
+            text
+        };
+        let method = hover("the method setup_hook", "setup_hook", 2);
+        assert!(method.contains("setup_hook"), "{method}");
+        assert!(
+            method.contains("Loads the cogs before the bot connects"),
+            "{method}"
+        );
+        let param = hover("the parameter self", "self, name", 1);
+        assert!(param.contains("self"), "{param}");
+        let call = hover("the call load_extension", "load_extension(\"cogs", 3);
+        assert!(
+            call.contains("Loads one extension by its dotted name"),
+            "{call}"
+        );
+        let dumps = hover("json.dumps", "dumps", 2);
+        assert!(dumps.contains("dumps"), "{dumps}");
+        // What it says, or doesn't, about a keyword and a string: printed, not required.
+        hover("the keyword await", "await self", 2);
+        hover("the keyword async", "async def setup_hook", 2);
+        hover("the string \"cogs.tracker\"", "cogs.tracker", 3);
+        // Completion after `json.`.
+        let mut params = at("json.dumps", 5);
+        params["context"] = json!({"triggerKind": 2, "triggerCharacter": "."});
+        let items = ask(&mut lsp, "textDocument/completion", params, &mut out);
+        let labels: Vec<&str> = items["items"]
+            .as_array()
+            .or(items.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["label"].as_str())
+            .collect();
+        assert!(
+            labels.contains(&"dumps") && labels.contains(&"loads"),
+            "{labels:?}"
+        );
         lsp.shutdown();
     }
 

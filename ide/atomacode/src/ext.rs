@@ -112,6 +112,11 @@ pub struct Program {
     /// A server's `workspace/configuration` answer and the section it is given for.
     pub settings: serde_json::Value,
     pub section: Option<String>,
+    /// How to get the program when it is missing: a command line for a terminal, and a
+    /// sentence for when there is no such command. AtomaCode offers them only for its own
+    /// list of known servers (ADR 0020 decision 4): an installed extension's are not used.
+    pub install: Option<String>,
+    pub install_help: Option<String>,
 }
 
 impl Program {
@@ -502,6 +507,8 @@ struct RawProgram {
     extensions: std::collections::BTreeMap<String, String>,
     settings: serde_json::Value,
     settings_section: Option<String>,
+    install: Option<String>,
+    install_help: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -859,6 +866,8 @@ fn program(kind: ProgramKind, raw: RawProgram) -> Result<Program, String> {
         languages: raw.languages,
         settings: raw.settings,
         section: raw.settings_section,
+        install: raw.install.filter(|c| !c.trim().is_empty()),
+        install_help: raw.install_help.filter(|c| !c.trim().is_empty()),
     })
 }
 
@@ -1531,6 +1540,44 @@ pub mod tests {
         );
         assert_eq!(by_ending["lua"], by_ending["luau"]);
         assert_eq!(by_ending["luau"][0].body, "print($0)");
+    }
+
+    /// Each known server says how to get it: a command that starts with a tool AtomaCode
+    /// can look for, or a sentence with where to download it (owner, 2026-11-15).
+    #[test]
+    fn each_known_server_says_how_to_install_it() {
+        let all = builtin();
+        let list = all
+            .iter()
+            .find(|e| e.id == "atomacode.language-servers")
+            .unwrap();
+        assert_eq!(list.programs.len(), 13);
+        for p in &list.programs {
+            match (&p.install, &p.install_help) {
+                (Some(command), None) => {
+                    let tool = command.split_whitespace().next().unwrap();
+                    assert!(
+                        ["npm", "cargo", "go", "rustup"].contains(&tool),
+                        "{}: {command}",
+                        p.name
+                    );
+                }
+                (None, Some(help)) => assert!(help.contains("https://"), "{}: {help}", p.name),
+                other => panic!("{}: one of install and installHelp, not {other:?}", p.name),
+            }
+        }
+        let install = |name: &str| {
+            let p = list.programs.iter().find(|p| p.name == name).unwrap();
+            p.install.clone().unwrap()
+        };
+        assert_eq!(install("pyright"), "npm install -g pyright");
+        assert_eq!(
+            install("rust-analyzer"),
+            "rustup component add rust-analyzer"
+        );
+        // An installed extension's own entries keep theirs out of the offer: only this
+        // list's are used, and the app checks `builtin`.
+        assert!(list.builtin);
     }
 
     #[test]

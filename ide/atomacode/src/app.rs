@@ -269,6 +269,10 @@ pub struct App {
     /// The trust question is open (§4.22): after a folder the user was never asked about
     /// opened, or after something that needs trust was tried in an untrusted folder.
     ask_trust: bool,
+    /// The known language server whose install is being offered (§4.28), by name; and since
+    /// when an install has been running in a terminal, with the last look for its program.
+    install_offer: Option<String>,
+    install_watch: Option<(Instant, Instant)>,
 }
 
 /// Where deleted files go, by its name on this OS.
@@ -373,6 +377,8 @@ impl App {
             confirm_reject: None,
             confirm_delete: None,
             ask_trust: false,
+            install_offer: None,
+            install_watch: None,
         };
         if let Some(config) = &app.config {
             // The folder must exist to be watched; edits to its files apply live.
@@ -3034,6 +3040,31 @@ impl App {
                     }
                 }
             }
+            // A known server that is not installed, for the file on screen (ADR 0020
+            // decision 4, owner 2026-11-15): said here, with its install one click away.
+            let missing = self
+                .editors
+                .active_path()
+                .and_then(|p| self.lsp.missing(p))
+                .map(str::to_owned);
+            if let Some(name) = missing {
+                let style = ChipStyle {
+                    fill: theme::BG_RAISED(),
+                    border: theme::LINE_STRONG(),
+                    text: theme::TEXT_SECONDARY(),
+                    hover_fill: Some(theme::BG_PILL()),
+                };
+                let glyph = ChipGlyph::Dot(theme::WARN());
+                let text = format!("{name} not installed");
+                let tip = "Tooltips for functions, completion and problems in this file come from \
+                           this language server. Click to see how to install it.";
+                if paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.install_offer = Some(name);
+                }
+            }
 
             ui.add_space(8.0);
             // Message slot (§4.2).
@@ -3390,6 +3421,104 @@ impl App {
                 );
             }
             None => {}
+        }
+    }
+
+    /// The offer to install a missing known language server (§4.28): its install command
+    /// runs in a terminal tab once the user confirms. AtomaCode itself downloads nothing.
+    /// The commands are those of AtomaCode's own list; an installed extension's are not used.
+    fn install_sheet_ui(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.install_offer.clone() else {
+            return;
+        };
+        let known = self.extensions.iter().filter(|e| e.builtin);
+        let program = known.flat_map(|e| &e.programs).find(|p| p.name == name);
+        let (command, help) = match program {
+            Some(p) => (p.install.clone(), p.install_help.clone()),
+            None => (None, None),
+        };
+        // The tool the command starts with (npm, cargo, go, rustup) must be there to run it.
+        let tool = command.as_deref().and_then(|c| c.split_whitespace().next());
+        let runnable = tool.is_some_and(|t| crate::proc::find(t).is_some());
+        let about = format!(
+            "{name} is the language server for this file: it explains functions when you hover them, completes names and reports problems."
+        );
+        let (body, confirm) = match (&command, runnable) {
+            (Some(c), true) => (
+                format!("{about}\n\nAtomaCode types this into a terminal tab:\n\n{c}"),
+                "Run in terminal",
+            ),
+            (Some(c), false) => (
+                format!(
+                    "{about}\n\nIt is installed with:\n\n{c}\n\n{} is not on your PATH. Install it first, then start AtomaCode again.",
+                    tool.unwrap_or_default()
+                ),
+                "OK",
+            ),
+            (None, _) => (
+                help.unwrap_or_else(|| format!("{about}\n\nInstall it and put it on your PATH.")),
+                "OK",
+            ),
+        };
+        let title = format!("Install {name}?");
+        let answer = sheet(
+            ctx,
+            "install-sheet",
+            "Language server",
+            &title,
+            &body,
+            (confirm, "Cancel"),
+            true,
+        );
+        let Some(yes) = answer else {
+            return;
+        };
+        self.install_offer = None;
+        let (Some(command), true, true) = (command, runnable, yes) else {
+            return;
+        };
+        self.show_output = true;
+        self.tabs.selected = output::TAB_TERMINAL;
+        let cwd = self.terminal_dir();
+        match self.terminals.run_line(cwd.as_deref(), &command) {
+            Ok(()) => {
+                self.terminals.focus();
+                let now = Instant::now();
+                self.install_watch = Some((now, now));
+                self.set_status(
+                    format!(
+                        "Installing {name} in the terminal. It starts by itself when that is done."
+                    ),
+                    false,
+                );
+            }
+            Err(e) => self.set_status(e, true),
+        }
+    }
+
+    /// While an install runs in a terminal, looks for the missing servers' programs every
+    /// few seconds, and starts the ones that have arrived. Gives up after 20 minutes.
+    fn watch_install(&mut self, ctx: &egui::Context) {
+        const EVERY: Duration = Duration::from_secs(3);
+        let Some((since, last)) = self.install_watch else {
+            return;
+        };
+        if since.elapsed() > Duration::from_secs(20 * 60) {
+            self.install_watch = None;
+            return;
+        }
+        ctx.request_repaint_after(EVERY);
+        if last.elapsed() < EVERY {
+            return;
+        }
+        self.install_watch = Some((since, Instant::now()));
+        let found = self.lsp.look_again();
+        if !found.is_empty() {
+            self.install_watch = None;
+            self.set_status(
+                format!("{} is installed: starting it.", found.join(", ")),
+                false,
+            );
         }
     }
 
@@ -4309,6 +4438,8 @@ impl eframe::App for App {
         self.confirm_reject_ui(&ctx);
         self.confirm_delete_ui(&ctx);
         self.trust_sheet_ui(&ctx);
+        self.install_sheet_ui(&ctx);
+        self.watch_install(&ctx);
         self.confirm_edit_ui(&ctx);
         self.git_auth_ui(&ctx);
         self.diff_view_ui(&ctx);

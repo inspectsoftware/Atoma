@@ -6,6 +6,8 @@ These extensions are compiled into AtomaCode (`src/ext.rs`, `BUILTIN`).
 
 `servers/package.json` is AtomaCode's own data (ADR 0020 decision 4): 13 language servers that start when their program is already installed. Each command line was checked against Helix's `languages.toml` on 2026-11-14. It holds no third-party file.
 
+Since 2026-11-15 each entry also says how to get the server: `install` is a command line AtomaCode offers to run in a terminal, `installHelp` a sentence for a server with no one-line install. The npm packages' program names were checked with `npm view <package> bin` on 2026-11-15; `npm install -g pyright` was run (into a scratch folder) and its server driven by AtomaCode's client. The `rustup`, `go` and `cargo` lines are from those tools' documentation; taplo's adds the documented `lsp` feature to the documented command.
+
 ## Grammars
 
 Fifteen extensions are compiled in (`src/ext.rs`, `BUILTIN`), so that the file types every project has, and the main programming languages, have colours without an install (ADR 0020 decision 11). The first four are of 2026-11-14; the owner added the eleven languages on 2026-11-15. Each `package.json` here is AtomaCode's own. The grammars and language configurations are third-party files, copied byte for byte: do not edit them. Their notices ship in `installer/third-party/grammars.txt`.

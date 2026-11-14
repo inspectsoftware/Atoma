@@ -32,6 +32,7 @@ mod git;
 mod grammar;
 mod index;
 mod intel;
+mod keywords;
 mod link;
 mod lsp;
 mod luau;

@@ -281,6 +281,19 @@ pub fn plain_snippet(s: &str) -> (String, usize) {
     (out, caret.unwrap_or(end))
 }
 
+/// AtomaCode's own note on the word at `word` (chars), when it is a keyword of the file's
+/// language (`keywords.rs`): what a hover shows when no language server explains the word.
+/// Not for the same word inside a string or a comment.
+fn keyword_md(b: &Buffer, word: (usize, usize)) -> Option<String> {
+    use crate::luau::Tok;
+    let class = b.view.tok_at(b.text.rope(), word.0);
+    if matches!(class, Some(Tok::Str | Tok::Comment)) {
+        return None;
+    }
+    let text = b.text.rope().slice(word.0..word.1).to_string();
+    crate::keywords::card(&b.path, &text)
+}
+
 /// A Markdown string for hover contents.
 fn hover_markdown(h: &Hover) -> String {
     let marked = |m: &MarkedString| match m {
@@ -972,19 +985,28 @@ impl Intel {
     }
 
     fn ask_hover(&mut self, lsp: &mut Lsp, b: &Buffer, at: usize, pos: Pos2) {
-        if lsp
-            .capabilities(&b.path)
-            .and_then(|c| c.hover_provider.as_ref())
-            .is_none()
-        {
-            return;
-        }
         let Some(word) = word_at(&b.text, at) else {
             return;
         };
-        if let Some(id) = lsp.request(b, "textDocument/hover", doc_position(&b.path, &b.text, at)) {
+        let server = lsp
+            .capabilities(&b.path)
+            .and_then(|c| c.hover_provider.as_ref())
+            .is_some();
+        if server
+            && let Some(id) =
+                lsp.request(b, "textDocument/hover", doc_position(&b.path, &b.text, at))
+        {
             self.hover_asked = Some((id, b.path.clone(), word, pos));
+            return;
         }
+        // No server to ask: AtomaCode's own note, when the word is a keyword.
+        self.hover = keyword_md(b, word).map(|md| HoverCard {
+            path: b.path.clone(),
+            word,
+            pos,
+            md: Markdown::new(&md),
+            rect: None,
+        });
     }
 
     /// F12 at the caret, or Ctrl+Click at `at`.
@@ -1756,8 +1778,14 @@ impl Intel {
                     }
                 }
             }
-            if let Some(h) = &hover {
-                text.push_str(&hover_markdown(h));
+            let said = hover.as_ref().map(hover_markdown).unwrap_or_default();
+            if !said.trim().is_empty() {
+                text.push_str(&said);
+            } else if let Some(b) = Self::active(editors).filter(|b| b.path == path)
+                && let Some(md) = keyword_md(b, word)
+            {
+                // A server says nothing on keywords [measured with pyright]: AtomaCode's note.
+                text.push_str(&md);
             }
             self.hover = (!text.trim().is_empty()).then(|| HoverCard {
                 path,
@@ -2882,6 +2910,36 @@ mod tests {
         run(&mut intel, &mut e, vec![esc]);
         run(&mut intel, &mut e, vec![]);
         assert!(intel.rename.is_none() && intel.rename_asked.is_none());
+    }
+
+    /// With no language server, a hover on a keyword shows AtomaCode's own note; a name
+    /// shows nothing (owner, 2026-11-15).
+    #[test]
+    fn a_keyword_has_a_note_with_no_server() {
+        let root = temp_folder("intel-keyword");
+        let (e, _) = open(
+            &root,
+            "bot.py",
+            "async def setup_hook(self):\n    await self.load()\n",
+        );
+        let mut lsp = Lsp::new(None);
+        let mut intel = Intel::default();
+        let b = &e.bufs[0];
+        // `async` at 0, `def` at 6, the name at 10, `await` on the second line.
+        for (at, word) in [
+            (2, Some((0, 5))),
+            (7, Some((6, 9))),
+            (12, None),
+            (33, Some((32, 37))),
+        ] {
+            intel.hover = None;
+            intel.ask_hover(&mut lsp, b, at, pos2(10.0, 10.0));
+            assert_eq!(intel.hover.as_ref().map(|h| h.word), word, "at {at}");
+            assert!(intel.hover_asked.is_none());
+        }
+        let md = keyword_md(b, (0, 5)).unwrap();
+        assert!(md.starts_with("`async` · Python keyword"), "{md}");
+        assert_eq!(keyword_md(b, (10, 20)), None);
     }
 
     /// The mouse still resting where a hover was already asked: no new question, and no

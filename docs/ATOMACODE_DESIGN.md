@@ -1165,6 +1165,10 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - bg.surface, 1px line.strong, radius 8, padding 10, the tooltip shadow. At most 480px wide and 320px tall, scrolling inside.
 - Below the word, or above when there is no room.
 - The content is Markdown (`markdown.rs`). Diagnostics at that position come first, one per line, with their level glyph.
+- **A keyword's note (owner, 2026-11-15).** When the file has no language server, or the server has nothing on the word, and the word is a keyword of the file's language, the card shows AtomaCode's own note (`keywords.rs`):
+  - first line: the word as inline code, ` · `, then `{Language} keyword` (for shell: `shell keyword or built-in command`);
+  - then a blank line and the note, one or two sentences with inline code for examples.
+  - No card for the same word inside a string or a comment, and none for a name that is not a keyword.
 
 **Completion popup.**
 - 360px wide, at most 10 rows of 22px, below the caret (above when there is no room). bg.surface, 1px line.strong, radius 8.
@@ -1214,6 +1218,14 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **Crashed beyond the restart limit:** error colours and `Luau stopped`. A click opens its Output channel.
 - **Tooltip:** the server's path and its version from `initialize`, then `Click to show its Output.` or, for a stopped server, `Click to restart it.`
 - **The palette** also has `Restart language server` (every server) and `Show Problems`.
+
+**A language server that is not installed (owner, 2026-11-15).** For the file on screen, when its known server's program is not on `PATH`:
+- **Chip:** after the server chips, 18px, bg.raised, 1px line.strong, a warn dot, `{name} not installed` in 12px text.secondary; hover fill bg.pill. Tooltip: `Tooltips for functions, completion and problems in this file come from this language server. Click to see how to install it.`
+- **A click** opens a sheet in the unsaved-changes sheet's frame (§4.19). Label `LANGUAGE SERVER` in warn. Title `Install {name}?`. The body starts with `{name} is the language server for this file: it explains functions when you hover them, completes names and reports problems.` Then one of:
+  - the tool is on `PATH`: `AtomaCode types this into a terminal tab:` and the command on its own line. Buttons `CANCEL`, `RUN IN TERMINAL`;
+  - the tool is missing: `It is installed with:`, the command, then `{tool} is not on your PATH. Install it first, then start AtomaCode again.` Buttons `CANCEL`, `OK`;
+  - no one-line install: the server's own sentence, with where to get it, in place of the whole body. Buttons `CANCEL`, `OK`.
+- **Run in terminal** shows the Terminal tab, types the command into a new terminal, and sets the status `Installing {name} in the terminal. It starts by itself when that is done.` When the program is found: `{name} is installed: starting it.`, and the chip becomes the server's own.
 
 **States** (exact text).
 

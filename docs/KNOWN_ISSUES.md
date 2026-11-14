@@ -42,7 +42,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Results are not filtered to extensions AtomaCode can use. Most extensions on Open VSX are code, which AtomaCode doesn't run; such an extension installs and gives only its data.
 - **An extension's code never runs** (by design, ADR 0020). Its commands, views and its own language client do nothing. Its languages, grammars, snippets, colour themes and problem matchers are used, and AtomaCode's own entries for language servers, formatters and tasks.
 - **Language servers and formatters from extensions (ADR 0020 decisions 3 and 4):**
-  - No known server was run for real: none of the 13 is installed on the development machine. The path up to starting one is tested with a fake server.
+  - One known server was run for real: pyright 1.1.414, for hover, completion and diagnostics (2026-11-15). The other 12 were not: none is installed on the development machine.
+  - **The install offer** (ADR 0020 decision 4) types a command into a terminal; AtomaCode doesn't know whether it worked. It looks for the program every 3 seconds for 20 minutes. If the package manager installs to a folder that is not on `PATH`, the server is never found: restart AtomaCode after fixing `PATH`.
+    - Only the `npm` line for pyright was run. The `rustup`, `go` and `cargo` lines are from documentation.
+    - clangd, zls and marksman have no one-line install: the sheet says where to get them.
+    - The chip shows for the file on screen only, and only with a folder open (servers start per folder).
+  - **Keyword notes** (ADR 0020 decision 12) are AtomaCode's own text: 459 notes, not checked by anyone else. A word that is a keyword only in some places (`type`, `match`, `get`, `record`) gets its note wherever it stands, also as a plain name, when no server explains it.
+    - With a colour theme from an extension, a keyword inside a string or a comment still gets its note: the theme's tokens carry no class to tell them apart.
+    - HTML and CSS have none.
   - A known server gets no settings of its own. A server that needs configuration is set up under `[lsp.<name>]`, which replaces the built-in entry of that name.
   - **Format document** uses a named formatter first (StyLua for Luau, or an extension's), then the file's language server (ADR 0021 decision 3). There is no built-in formatter list.
     - Format on save runs a named formatter only, not the language server.
@@ -51,7 +58,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
     - Only the fake test server has answered this request during development; no real language server is on the development machine.
   - An entry's `languages` reach only simple file endings: a language known only by a whole file name or a compound ending (`.d.ts`) gets no server from them.
   - The programs of an extension are allowed all together, in the Extensions view. Nothing asks at the moment a file opens.
-  - A missing known server is looked for again only after the settings or the extensions change, a folder opens, or **Restart language server**.
+  - A missing known server is looked for again only after the settings or the extensions change, a folder opens, **Restart language server**, or an install started from its chip.
 - **Snippets, problem matchers and tasks (ADR 0020 decisions 9 and 10):**
   - A snippet inserts its placeholders' text and puts the caret at `$0`; Tab does not move between tab stops, and a choice takes its first option (as for LSP snippets, ADR 0012).
   - Snippet variables such as `$TM_FILENAME` and `$CLIPBOARD` are not filled in. A tab in a snippet stays a tab, whatever the file's indentation.
