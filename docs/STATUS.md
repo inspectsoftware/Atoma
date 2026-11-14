@@ -588,6 +588,14 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **The trust question, 2026-11-15, at the owner's request** (ADR 0007 decision 2; design spec §4.22):
+    - The owner showed the status message `Tasks run programs: trust this folder first…` and asked for it to pop up right after a folder opens.
+    - A folder the user was never asked about now opens with a sheet, `Do you trust {folder}?`, with `Not now` and `Trust this folder`.
+    - The same sheet replaces the three status messages that only said how to trust (tasks and Run, tests, the debugger).
+    - `Not now` is remembered per folder (`asked` in `trusted-folders.toml`), so opening the folder again doesn't ask. Enter does not answer the question.
+    - **Tests:** 291 pass (1 new; the trust-list test grew), 25 ignored, plus 2 integration tests. Clippy and fmt are clean.
+    - **Checked in the running app** (`--screenshot`): the sheet over a folder that was never asked about.
+    - **Not checked by hand:** the two buttons, and that a folder answered `Not now` opens without the sheet (the list's logic has a test).
   - **M15f, the debugger, 2026-11-14** (ADR 0021 decision 7; research 0011; gap 2). **M15 is complete: all seven gaps are built.**
     - **`dap.rs`:** a Debug Adapter Protocol client over the adapter's standard streams (`rpc::Connection`). Launch; line breakpoints; continue, step over, in and out, pause, stop; the call stack, scopes and variables of the stopped thread; output; expressions. A request the adapter sends to the client is refused, as `initialize` said it would be.
     - **Adapters,** found on `PATH`: `lldb-dap`, else `gdb --interpreter=dap`, for a native program; `python -m debugpy.adapter` for a Python file. Each has its own `launch` arguments.

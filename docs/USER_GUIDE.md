@@ -23,7 +23,8 @@ Settings are TOML files. Edit them with **Open settings** (Ctrl+,) or **Open fol
 
 - **User:** `%APPDATA%\AtomaCode\settings.toml` on Windows, `~/Library/Application Support/AtomaCode/settings.toml` on macOS, `~/.config/atomacode/settings.toml` on Linux.
 - **Folder:** `.atomacode/settings.toml` in the project. It overrides the user file.
-  - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder (command palette: **Trust this folder**).
+  - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder.
+- **Trust:** AtomaCode asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger). **Not now** keeps the folder open for reading and editing. You can trust it later from the command palette: **Trust this folder**.
 
 ```toml
 [editor]
@@ -172,7 +173,7 @@ args = ["run", "${file}"]                      # the open file
 - A failing step stops the rest of its chain.
 - Several tasks can run at the same time. The same task can't be started twice.
 - `${input:Label}` asks you for a value before the task starts, and remembers your last answer until AtomaCode closes. `${file}` is the open file's path. Both work in `command`, `program`, `args`, `cwd` and `env` values.
-- Tasks run only in a trusted folder.
+- Tasks run only in a trusted folder. In another one, AtomaCode asks whether you trust it.
 - An extension can give a problem matcher: name it as `problem_matcher = "$name"`. An extension can also offer tasks, which follow the folder's own in the list once you allowed them in the Extensions view.
 
 ## Agents

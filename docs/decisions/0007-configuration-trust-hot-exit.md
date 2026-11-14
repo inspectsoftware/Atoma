@@ -21,6 +21,7 @@
    - In workspace settings they apply only after the user runs **Trust this folder** for that folder. Until then they are ignored, and Output says so.
    - Trusted folders are listed in `trusted-folders.toml` in the config folder, by canonical path.
    - User settings are always trusted.
+   - **Added 2026-11-15, at the owner's request:** AtomaCode asks. A folder the user was never asked about opens with the question `Do you trust {folder}?`, and the same question comes up when something that needs trust is tried in an untrusted folder (a task, Run, a test, the debugger). `Not now` is remembered in the same file, under `asked`, so opening that folder doesn't ask again. Enter does not answer the question: trust is given with a click, or with the button in focus.
 3. **Keymap.**
    - `keymap.toml` in the config folder holds `[[bind]]` entries: `key`, `command` and an optional `when`.
      - `key` is a shortcut such as `ctrl+shift+p`, or a two-step chord such as `ctrl+k ctrl+c`.

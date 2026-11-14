@@ -281,6 +281,10 @@ pub fn load(
 struct TrustFile {
     #[serde(default)]
     trusted: Vec<String>,
+    /// Folders the user was asked about and did not trust: the question that comes with
+    /// opening a folder is asked once per folder.
+    #[serde(default)]
+    asked: Vec<String>,
 }
 
 /// How a folder is compared in the trust list: canonical, `/`-separated, case-folded on
@@ -315,9 +319,29 @@ pub fn trust(config: &Path, root: &Path) -> std::io::Result<()> {
     if !list.trusted.contains(&key) {
         list.trusted.push(key);
     }
+    write_trust_list(config, &list)
+}
+
+fn write_trust_list(config: &Path, list: &TrustFile) -> std::io::Result<()> {
     std::fs::create_dir_all(config)?;
-    let text = toml::to_string(&list).map_err(std::io::Error::other)?;
+    let text = toml::to_string(list).map_err(std::io::Error::other)?;
     crate::files::write_atomic(&config.join(TRUST_FILE), text.as_bytes())
+}
+
+/// Whether the user already answered the trust question for `root`, either way.
+pub fn trust_was_asked(config: &Path, root: &Path) -> bool {
+    let (list, key) = (trust_list(config), trust_key(root));
+    list.trusted.contains(&key) || list.asked.contains(&key)
+}
+
+/// Records that the user was asked about `root` and did not trust it.
+pub fn set_trust_asked(config: &Path, root: &Path) -> std::io::Result<()> {
+    let mut list = trust_list(config);
+    let key = trust_key(root);
+    if !list.asked.contains(&key) {
+        list.asked.push(key);
+    }
+    write_trust_list(config, &list)
 }
 
 /// Creates `path` with `template` if it does not exist yet.
@@ -433,6 +457,20 @@ mod tests {
         assert!(!is_trusted(&config, &d.0));
         let text = fs::read_to_string(config.join(TRUST_FILE)).unwrap();
         assert_eq!(text.matches("project").count(), 1, "no duplicates: {text}");
+        // The question at opening is asked once: after "not now", and after trusting.
+        let other = d.0.join("other");
+        fs::create_dir_all(&other).unwrap();
+        assert!(trust_was_asked(&config, &folder) && !trust_was_asked(&config, &other));
+        set_trust_asked(&config, &other).unwrap();
+        set_trust_asked(&config, &other).unwrap();
+        assert!(trust_was_asked(&config, &other) && !is_trusted(&config, &other));
+        // Saying "not now" takes no trust away, and trusting later still works.
+        assert!(is_trusted(&config, &folder));
+        trust(&config, &other).unwrap();
+        assert!(is_trusted(&config, &other));
+        // A list written before the question existed has no `asked`.
+        fs::write(config.join(TRUST_FILE), "trusted = []\n").unwrap();
+        assert!(!trust_was_asked(&config, &folder));
     }
 
     #[test]

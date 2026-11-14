@@ -947,6 +947,14 @@ Added 2026-11-12 (roadmap M3, ADR 0007). There is no settings UI: settings are T
 
 **Trust.** `Trust this folder` adds the folder to the trust list. Status: `Trusted {folder}: its [lsp], [agents] and [terminal] settings apply.`
 
+**The trust question (owner request, 2026-11-15).** A sheet in the unsaved-changes sheet's frame (§4.19):
+- **When:** as a folder opens that the user was never asked about; and whenever something that runs the folder's programs is tried while it is untrusted (a task, Run, Build, a test, the debugger). It replaces the status messages that only said how to trust.
+- **Label** `TRUST` in warn. **Title** `Do you trust {folder}?` **Body** `A trusted folder may run programs: its build, test and debug commands, and the language servers, formatter, agents and shell named in its own settings file. Trust it only if you know where it came from. You can read and edit its files either way.`
+- **Buttons:** `NOT NOW` (ghost), then `TRUST THIS FOLDER` (primary).
+- **Keys:** Esc and a click outside are `Not now`. **Enter does not answer:** trust is not given by a stray key. Tab reaches the buttons.
+- **Trust:** as the command, with its status. What was tried is not started again; the user tries again.
+- **Not now:** remembered for the folder, so opening it again doesn't ask. Status: `{folder} is not trusted: its programs don't run. Trust it from the command palette.`
+
 **Sessions and hot exit.**
 - Opening a folder brings back its tabs, carets, scroll, panels and the side tab. Starting without a folder argument reopens the folder open at the last quit, if it still exists.
 - With hot exit on, quitting never asks. A tab that had unsaved edits comes back dirty with exactly that text. If its file changed meanwhile it shows CHANGED ON DISK; if the file is gone, DELETED ON DISK.

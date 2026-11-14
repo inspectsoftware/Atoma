@@ -42,7 +42,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - Shift+F6 runs the file's tests and marks each; Ctrl+Shift+F6 runs all;
   - type in the file: the marks leave, and come back after a pause;
   - a Go, a pytest and a vitest or jest project, one run each: this is their first real run;
-  - an untrusted folder: the status bar says how to trust it, and nothing runs.
+  - an untrusted folder: the trust question opens, and nothing runs.
 - [ ] Debugger (ADR 0021 decision 7). The protocol ran against a real debugpy in a test; nothing was clicked in the app:
   - with `debugpy` installed, open a `.py` file, press F9 on a line and Ctrl+F5: the program stops there, with the arrow, the band, the call stack and the locals;
   - F10, F11 and Shift+F11 move as named; F5 continues; Shift+F5 stops;
@@ -66,7 +66,11 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - a folder with a `package.json`: **Run task** lists one task per script, and one of them runs (this is the first real run through `npm`);
   - a lone `.py` or `.js` file with no folder open: F5 saves it and runs it;
   - a `.rs` file with no folder open: F5 says there is no way to run it;
-  - an untrusted folder: F5 and `BUILD` say how to trust it, and nothing runs.
+  - an untrusted folder: F5 and `BUILD` open the trust question, and nothing runs.
+- [ ] The trust question (§4.22). Its buttons were not clicked during development:
+  - open a folder you never opened: the question is there at once; Enter does nothing; **Not now** closes it;
+  - open that folder again: no question; press `BUILD`: the question is back; **Trust this folder** trusts it, and `BUILD` then runs;
+  - a trusted folder opens with no question.
 - [ ] Tasks that keep running (ADR 0021 decision 4):
   - a long build with an early error: the error is in Problems before the task ends;
   - a real watcher (for example `tsc --watch` with `problems_after`): fix the error and save, and it leaves Problems;

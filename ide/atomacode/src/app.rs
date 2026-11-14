@@ -266,6 +266,9 @@ pub struct App {
     confirm_reject: Option<(usize, usize, String, bool)>,
     /// The Delete confirmation (§4.32) while open: what goes to the Recycle Bin.
     confirm_delete: Option<PathBuf>,
+    /// The trust question is open (§4.22): after a folder the user was never asked about
+    /// opened, or after something that needs trust was tried in an untrusted folder.
+    ask_trust: bool,
 }
 
 /// Where deleted files go, by its name on this OS.
@@ -369,6 +372,7 @@ impl App {
             confirm_replace: None,
             confirm_reject: None,
             confirm_delete: None,
+            ask_trust: false,
         };
         if let Some(config) = &app.config {
             // The folder must exist to be watched; edits to its files apply live.
@@ -1490,6 +1494,12 @@ impl App {
         self.recent.clear();
         self.reload_settings();
         self.restore_session(&root);
+        // The trust question comes with the folder, once per folder (owner, 2026-11-15).
+        self.ask_trust = !self.trusted
+            && self
+                .config
+                .as_deref()
+                .is_some_and(|c| !settings::trust_was_asked(c, &root));
     }
 
     fn open_file(&mut self, path: &Path) {
@@ -1595,10 +1605,8 @@ impl App {
     fn load_tasks(&mut self) -> Option<Vec<crate::tasks::Task>> {
         let root = self.folder.as_ref()?.root.clone();
         if !self.trusted {
-            self.set_status(
-                "Tasks run programs: trust this folder first (command palette: Trust this folder)",
-                true,
-            );
+            // Tasks run programs: the question, not a dead end.
+            self.ask_trust = true;
             return None;
         }
         // The problem matchers extensions give, for `problem_matcher = "$name"`.
@@ -1827,10 +1835,7 @@ impl App {
             return;
         }
         if self.folder.is_some() && !self.trusted {
-            self.set_status(
-                "Debugging runs programs: trust this folder first (command palette: Trust this folder)",
-                true,
-            );
+            self.ask_trust = true;
             return;
         }
         let root = self.folder.as_ref().map(|f| f.root.clone());
@@ -1923,10 +1928,7 @@ impl App {
     fn run_tests(&mut self, scope: TestScope) {
         use crate::testrun::Scope;
         if self.folder.is_some() && !self.trusted {
-            self.set_status(
-                "Tests run programs: trust this folder first (command palette: Trust this folder)",
-                true,
-            );
+            self.ask_trust = true;
             return;
         }
         let file = self.editors.active_path().map(Path::to_path_buf);
@@ -2791,26 +2793,7 @@ impl App {
                 self.intel.symbols.clear();
                 self.intel.symbols_gen += 1;
             }
-            Command::TrustFolder => {
-                let Some(f) = &self.folder else {
-                    self.set_status("Open a folder first.", true);
-                    return;
-                };
-                let (name, root) = (f.name.clone(), f.root.clone());
-                match self.config.as_deref().map(|c| settings::trust(c, &root)) {
-                    Some(Ok(())) => {
-                        self.reload_settings();
-                        self.set_status(
-                            format!(
-                                "Trusted {name}: its [lsp], [agents] and [terminal] settings apply."
-                            ),
-                            false,
-                        );
-                    }
-                    Some(Err(e)) => self.set_status(format!("Couldn't trust {name}: {e}"), true),
-                    None => self.set_status("There is no settings folder on this system.", true),
-                }
-            }
+            Command::TrustFolder => self.trust_folder(),
             Command::OpenSettings => {
                 let p = self
                     .config
@@ -3333,6 +3316,80 @@ impl App {
             if let Some(p) = show {
                 f.files.reveal(p);
             }
+        }
+    }
+
+    /// `Trust this folder` (ADR 0007): adds the open folder to the trust list.
+    fn trust_folder(&mut self) {
+        let Some(f) = &self.folder else {
+            self.set_status("Open a folder first.", true);
+            return;
+        };
+        let (name, root) = (f.name.clone(), f.root.clone());
+        match self.config.as_deref().map(|c| settings::trust(c, &root)) {
+            Some(Ok(())) => {
+                self.reload_settings();
+                self.set_status(
+                    format!("Trusted {name}: its [lsp], [agents] and [terminal] settings apply."),
+                    false,
+                );
+            }
+            Some(Err(e)) => self.set_status(format!("Couldn't trust {name}: {e}"), true),
+            None => self.set_status("There is no settings folder on this system.", true),
+        }
+    }
+
+    /// The trust question (§4.22). It opens with a folder the user was never asked about,
+    /// and when something that runs the folder's programs is tried before it is trusted.
+    /// Enter doesn't answer it: trust is given with a click, or with the button in focus.
+    fn trust_sheet_ui(&mut self, ctx: &egui::Context) {
+        if !self.ask_trust {
+            return;
+        }
+        let Some(f) = &self.folder else {
+            self.ask_trust = false;
+            return;
+        };
+        if self.trusted {
+            self.ask_trust = false;
+            return;
+        }
+        let (name, root) = (f.name.clone(), f.root.clone());
+        let title = format!("Do you trust {name}?");
+        let body = "A trusted folder may run programs: its build, test and debug commands, and \
+                    the language servers, formatter, agents and shell named in its own settings \
+                    file. Trust it only if you know where it came from. You can read and edit \
+                    its files either way.";
+        let answer = sheet(
+            ctx,
+            "trust-sheet",
+            "Trust",
+            &title,
+            body,
+            ("Trust this folder", "Not now"),
+            false,
+        );
+        match answer {
+            Some(true) => {
+                self.ask_trust = false;
+                self.trust_folder();
+            }
+            Some(false) => {
+                self.ask_trust = false;
+                // Not asked again when this folder opens; trying to run something asks.
+                if let Some(Err(e)) = self
+                    .config
+                    .as_deref()
+                    .map(|c| settings::set_trust_asked(c, &root))
+                {
+                    self.log_text(Level::Error, format!("Couldn't save the trust list: {e}"));
+                }
+                self.set_status(
+                    format!("{name} is not trusted: its programs don't run. Trust it from the command palette."),
+                    false,
+                );
+            }
+            None => {}
         }
     }
 
@@ -4251,6 +4308,7 @@ impl eframe::App for App {
         self.confirm_replace_ui(&ctx);
         self.confirm_reject_ui(&ctx);
         self.confirm_delete_ui(&ctx);
+        self.trust_sheet_ui(&ctx);
         self.confirm_edit_ui(&ctx);
         self.git_auth_ui(&ctx);
         self.diff_view_ui(&ctx);
@@ -4347,6 +4405,21 @@ fn confirm_sheet(
     body: &str,
     confirm: &str,
 ) -> Option<bool> {
+    sheet(ctx, id, label, title, body, (confirm, "Cancel"), true)
+}
+
+/// [`confirm_sheet`] with both buttons named (`confirm`, then `cancel`), and with Enter
+/// confirming or not. A question whose yes can't be taken back by Cancel, such as trust,
+/// is not answered by a stray Enter.
+fn sheet(
+    ctx: &egui::Context,
+    id: &str,
+    label: &str,
+    title: &str,
+    body: &str,
+    (confirm, cancel): (&str, &str),
+    enter_confirms: bool,
+) -> Option<bool> {
     let id = Id::unique(id);
     let frame = Frame::NONE
         .fill(theme::BG_SURFACE())
@@ -4377,12 +4450,12 @@ fn confirm_sheet(
                 if paint::pill(ui, confirm, PillKind::Primary, PillSize::Inline).clicked() {
                     choice = Some(true);
                 }
-                if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                if paint::pill(ui, cancel, PillKind::Ghost, PillSize::Inline).clicked() {
                     choice = Some(false);
                 }
             });
         });
-    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+    if enter_confirms && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
         choice = choice.or(Some(true));
     }
     if modal.should_close() {
@@ -4546,6 +4619,50 @@ mod tests {
         assert_eq!(defaults, ["all"]);
         // The detected run task was the one left out, so nothing is the run task.
         assert!(tasks.iter().all(|t| !t.run));
+    }
+
+    /// The trust question is not answered by Enter; other confirmations are (§4.22).
+    #[test]
+    fn enter_confirms_a_sheet_only_when_it_may() {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let frame = |key: Option<Key>, enter_confirms: bool| {
+            let events = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 600.0),
+                )),
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut answer = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let names = ("Trust this folder", "Not now");
+                answer = sheet(
+                    ui.ctx(),
+                    "t",
+                    "Trust",
+                    "Do you trust x?",
+                    "Body.",
+                    names,
+                    enter_confirms,
+                );
+            });
+            out.textures_delta.clear();
+            answer
+        };
+        assert_eq!(frame(None, false), None);
+        assert_eq!(frame(Some(Key::Enter), false), None, "Enter is not a yes");
+        assert_eq!(frame(Some(Key::Escape), false), Some(false));
+        assert_eq!(frame(None, true), None);
+        assert_eq!(frame(Some(Key::Enter), true), Some(true));
     }
 
     #[test]
