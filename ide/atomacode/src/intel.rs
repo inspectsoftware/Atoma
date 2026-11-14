@@ -1904,6 +1904,7 @@ impl Intel {
                                 .frame(egui::Frame::NONE)
                                 .desired_width(240.0),
                         );
+                        crate::paint::name_input(&resp, "New name");
                         // shortcut: the caret goes after the word, not the word selected as
                         // §4.28 asks: egui 0.37 collapsed a preset selection here (tested).
                         if std::mem::take(&mut r.fresh) {

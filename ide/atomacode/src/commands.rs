@@ -1214,10 +1214,11 @@ impl Palette {
                 let edit = ui.add(
                     TextEdit::singleline(&mut self.query)
                         .id(id.with("query"))
-                        .hint_text(hint)
+                        .hint_text(hint.as_str())
                         .font(theme::ui_font(theme::BODY))
                         .desired_width(f32::INFINITY),
                 );
+                crate::paint::name_input(&edit, &hint);
                 if std::mem::take(&mut self.focus) || !edit.has_focus() {
                     edit.request_focus();
                 }

@@ -1875,7 +1875,7 @@ impl AgentPanel {
             .id_salt("agent-composer-scroll")
             .max_height(10.0 * 18.0 + 12.0)
             .show(ui, |ui| {
-                ui.add_enabled(
+                let edit = ui.add_enabled(
                     !blocked,
                     TextEdit::multiline(&mut self.composer)
                         .id(id)
@@ -1884,6 +1884,7 @@ impl AgentPanel {
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
                 );
+                paint::name_input(&edit, "Message to the agent");
             });
         ui.add_space(8.0);
         ui.horizontal(|ui| {

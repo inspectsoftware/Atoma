@@ -451,13 +451,15 @@ impl SearchView {
         files::label_row(ui, "Search");
         let query_id = Id::unique("search-query");
         let field = |ui: &mut Ui, text: &mut String, id: &str, hint: &str| {
-            ui.add(
+            let edit = ui.add(
                 TextEdit::singleline(text)
                     .id(Id::unique(id))
                     .hint_text(hint)
                     .font(theme::ui_font(theme::BODY))
                     .desired_width(f32::INFINITY),
-            )
+            );
+            crate::paint::name_input(&edit, hint);
+            edit
         };
         let row = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
             ui.horizontal(|ui| {

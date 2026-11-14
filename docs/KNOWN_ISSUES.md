@@ -4,10 +4,9 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 ## AtomaCode code view (ADR 0006)
 
-- **Screen readers cannot read the code view.**
-  - The custom widget does not yet expose an AccessKit text node; `TextEdit` did.
-  - This is an accessibility regression the owner accepted with ADR 0006.
-  - Fix: add an AccessKit node for the code view.
+- **Screen readers see only the code view's rows on screen** (M13). Its AccessKit node holds them as text runs with the primary selection. Reading past them needs scrolling, and extra carets aren't reported.
+  - Not yet checked with Narrator or NVDA: that is the owner's accessibility checklist.
+- **Some painted widgets have no accessible name yet.** Pills, chips, tabs, tree rows, the segmented switch and every text field have one (M13). Output rows, terminal tabs and the agent panel's own painted rows and cards don't.
 - **Editing limits (M7a, M7b, §4.29):**
   - Bracket matching counts brackets inside strings and comments (`editing.rs`, `shortcut:`).
   - A dedented `end` stays out if you keep typing it into another word, such as `ending`.

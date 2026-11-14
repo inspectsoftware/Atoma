@@ -588,6 +588,15 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M13c, accessibility basics, 2026-11-14:**
+    - **Code view:** an AccessKit `MultilineTextInput` node named after the file. The rows on screen are its text runs (through egui's `update_accesskit_for_text_widget`), with the primary selection on them. It is built only while a screen reader has turned AccessKit on.
+    - **Names:**
+      - `paint::named` gives pills and chips the Button role, editor tabs the Tab role, tree rows the TreeItem role, and the segmented switch the TabList role. Each takes its own label as its name.
+      - The close × reads `Close {file}`, and the banner × reads `Dismiss`.
+      - `paint::name_input` names the six text fields (agent composer, palette, find, search, commit message, rename): egui passes a hint only as a placeholder.
+    - **Benchmark (release, this machine, 100k lines):** keystroke median 0.19–0.21 ms, p95 4.87–5.20 ms, max 5.35–5.60 ms. Without the change: 0.21–0.22, 4.46–5.17 and 5.26–5.79 ms. No regression; the gate is 8 ms. Two runs straight after the build read a 4.4 ms median, and the four after them didn't, so those two are counted as noise.
+    - **Tests:** 231 pass (2 new: the code view's node, runs and caret, and the names of a pill and a field), 17 ignored, plus 2 integration tests. Clippy and fmt are clean.
+    - **Owner checks still to do:** Narrator and NVDA, and DPI at 100, 125 and 150%.
   - **M13b, loading off the UI thread, 2026-11-14:**
     - **Files tree:** each directory is read on a background thread.
       - The root shows `Reading folder…` with the 14px orb once its read takes 150 ms (§4.16, §5). The orb freezes at 8 s.

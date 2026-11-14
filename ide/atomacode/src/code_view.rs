@@ -85,6 +85,8 @@ pub struct CodeView {
     top: f32,
     /// The line-comment token Ctrl+/ toggles (`--` for Luau), set from the file's type.
     pub comment: String,
+    /// The name screen readers give the view: the file's name.
+    pub label: String,
     /// A Shift+Alt drag's start: (line, x from the text origin).
     column_from: Option<(usize, f32)>,
     /// The folded ranges and the row map (§4.29).
@@ -180,6 +182,7 @@ impl CodeView {
             reveal: false,
             top: 0.0,
             comment: "--".into(),
+            label: "Code".into(),
             column_from: None,
             folds: Default::default(),
             fold_ranges: None,
@@ -554,6 +557,66 @@ impl CodeView {
         }
         self.paint(ui, doc, rect, viewport, focused, m);
         response
+    }
+
+    /// The view's AccessKit node (roadmap M13; the regression ADR 0006 accepted): a
+    /// multiline text input named [`Self::label`], the rows on screen as its text runs, and
+    /// the primary selection on them. `origin` is the text origin of row 0 on screen.
+    /// Nothing is built unless a screen reader turned AccessKit on.
+    fn accesskit(&self, ui: &Ui, doc: &Document, origin: Pos2, rows: Range<usize>, m: &Metrics) {
+        let ctx = ui.ctx();
+        let on = ctx.accesskit_node_builder(self.id, |node| {
+            node.set_role(egui::accesskit::Role::MultilineTextInput);
+            node.set_label(self.label.clone());
+        });
+        if on.is_none() {
+            return;
+        }
+        let rope = doc.rope();
+        let primary = doc.selections().primary();
+        let (mut text, mut chars) = (String::new(), 0);
+        let (mut anchor, mut head) = (None, None);
+        for row in rows.clone() {
+            if row > rows.start {
+                text.push('\n');
+                chars += 1;
+            }
+            let l = self.folds.line_of(row);
+            let lr = line_range(rope, l);
+            let at = |c: usize| {
+                (lr.start..=lr.end)
+                    .contains(&c)
+                    .then(|| chars + c - lr.start)
+            };
+            anchor = anchor.or(at(primary.anchor));
+            head = head.or(at(primary.head));
+            text.push_str(&line_text(rope, l));
+            chars += lr.end - lr.start;
+        }
+        let selection = head.map(|h| {
+            egui::text_selection::CCursorRange::two(
+                CCursor::new(anchor.unwrap_or(h)),
+                CCursor::new(h),
+            )
+        });
+        let mut job = LayoutJob::single_section(
+            text,
+            egui::TextFormat {
+                font_id: m.font.clone(),
+                line_height: Some(LINE_H),
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = f32::INFINITY;
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let top = origin + vec2(0.0, rows.start as f32 * LINE_H);
+        egui::text_selection::accesskit_text::update_accesskit_for_text_widget(
+            ctx,
+            self.id,
+            selection,
+            egui::emath::TSTransform::from_translation(top.to_vec2()),
+            &galley,
+        );
     }
 
     /// Click places the caret (Shift extends), drag extends, double-click selects a word.
@@ -1087,6 +1150,7 @@ impl CodeView {
         if std::mem::take(&mut self.shrink) {
             self.max_width = widest;
         }
+        self.accesskit(ui, doc, pos2(tx, rect.min.y + MARGIN), first..end, m);
         // The IME's uncommitted text at the caret, underlined, over the code after it.
         if let (Some(t), Some(c)) = (&self.preedit, caret_rect) {
             let g = painter.layout_no_wrap(t.clone(), m.font.clone(), theme::TEXT_PRIMARY());
@@ -1492,6 +1556,50 @@ mod tests {
         doc: Document,
         t: f64,
         copied: Vec<String>,
+    }
+
+    #[test]
+    fn screen_readers_get_the_visible_lines_and_the_caret() {
+        use egui::accesskit::Role;
+        let mut h = Harness::new("local a = 1\nprint(a)\n");
+        h.view.label = "Main.luau".into();
+        h.set_caret(14); // `i` in `print`: line 2, column 2
+        h.ctx.enable_accesskit();
+        let (view, doc) = (&mut h.view, &mut h.doc);
+        let mut out = h.ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui, doc);
+            },
+        );
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit is on");
+        let node = |id: egui::accesskit::NodeId| {
+            update.nodes.iter().find(|(n, _)| *n == id).map(|(_, n)| n)
+        };
+        let id = h.view.id();
+        let code = node(id.accesskit_id()).expect("the code view's node");
+        assert_eq!(code.role(), Role::MultilineTextInput);
+        assert_eq!(code.label(), Some("Main.luau"));
+        let runs: Vec<String> = code
+            .children()
+            .iter()
+            .filter_map(|c| node(*c))
+            .filter(|n| n.role() == Role::TextRun)
+            .map(|n| n.value().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(runs, ["local a = 1\n", "print(a)\n", ""]);
+        let sel = code.text_selection().expect("the caret");
+        assert_eq!(sel.focus.node, id.with(1usize).with(0usize).accesskit_id());
+        assert_eq!(sel.focus.character_index, 2);
+        assert_eq!(sel.anchor, sel.focus);
     }
 
     impl Harness {

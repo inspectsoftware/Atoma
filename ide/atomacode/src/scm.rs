@@ -99,6 +99,7 @@ impl ScmView {
                     .desired_rows(3)
                     .desired_width(ui.available_width() - 8.0),
             );
+            crate::paint::name_input(&edit, "Commit message");
             let send =
                 edit.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
             if send && !self.message.trim().is_empty() && !staged.is_empty() {

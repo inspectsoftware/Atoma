@@ -34,6 +34,17 @@ pub enum PillSize {
 /// A button (§4.11, ADR 0015): square, its label an uppercase micro label, instant
 /// hover/pressed colours, the accent focus ring when focused. `Disabled` never reports
 /// clicks. Still called a pill after its v1 shape.
+/// Gives a painted widget its screen-reader role and name (roadmap M13).
+pub fn named(resp: &Response, role: egui::Role, name: &str, enabled: bool) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(role, enabled, name));
+}
+
+/// Names a text field for screen readers: egui gives its hint only as a placeholder.
+pub fn name_input(resp: &Response, name: &str) {
+    resp.ctx
+        .accesskit_node_builder(resp.id, |n| n.set_label(name));
+}
+
 pub fn pill(ui: &mut Ui, label: &str, kind: PillKind, size: PillSize) -> Response {
     let (h, pad) = match size {
         PillSize::Inline => (26.0, 11.0),
@@ -51,6 +62,7 @@ pub fn pill(ui: &mut Ui, label: &str, kind: PillKind, size: PillSize) -> Respons
         _ => Sense::click(),
     };
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 2.0 * pad, h), sense);
+    named(&resp, egui::Role::Button, label, kind != PillKind::Disabled);
     if ui.is_rect_visible(rect) {
         let enabled = kind != PillKind::Disabled;
         let (fill, border, text) = pill_colours(
@@ -250,6 +262,9 @@ pub fn chip(
     };
     let size = vec2(8.0 + slot + 6.0 + galley.size().x + 8.0, height);
     let (rect, resp) = ui.allocate_exact_size(size, sense);
+    if sense.senses_click() {
+        named(&resp, egui::Role::Button, text, true);
+    }
     let p = ui.painter();
     let r = 0.0;
     let fill = match style.hover_fill {
@@ -418,6 +433,9 @@ pub fn segmented(
     *selected = (*selected).min(n - 1);
     if *selected != before {
         resp.mark_changed();
+    }
+    if let Some((_, name)) = segments.get(*selected) {
+        named(&resp, egui::Role::TabList, name, true);
     }
     // Linear position from egui, eased here: (from, to) is recorded when the target changes.
     let target = *selected as f32;
@@ -883,6 +901,37 @@ pub fn class_glyph(painter: &Painter, center: Pos2, glyph: ClassGlyph, dim: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_readers_get_names_for_pills_and_inputs() {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        ctx.enable_accesskit();
+        let mut text = String::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            pill(ui, "Apply to folder", PillKind::Primary, PillSize::Inline);
+            let edit = ui.add(egui::TextEdit::singleline(&mut text).hint_text("Find"));
+            name_input(&edit, "Find");
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit is on");
+        let named: Vec<(egui::Role, &str)> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| Some((n.role(), n.label()?)))
+            .collect();
+        assert!(
+            named.contains(&(egui::Role::Button, "Apply to folder")),
+            "{named:?}"
+        );
+        assert!(
+            named.contains(&(egui::Role::TextInput, "Find")),
+            "{named:?}"
+        );
+    }
 
     #[test]
     fn perimeter_walks_the_rounded_rect_continuously() {

@@ -213,6 +213,9 @@ pub fn tree_ui(
                 },
             );
             paint_row(ui, rect, r, resp.hovered(), *cursor == Some(i), focused);
+            if !r.message {
+                paint::named(&resp, egui::Role::TreeItem, r.label, true);
+            }
             let resp = match &r.tooltip {
                 Some(t) => resp.on_hover_text(t),
                 None => resp,

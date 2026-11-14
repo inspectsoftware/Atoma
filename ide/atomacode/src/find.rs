@@ -524,6 +524,7 @@ impl FindBar {
                 .font(theme::ui_font(theme::BODY))
                 .desired_width(240.0),
         );
+        crate::paint::name_input(&resp, hint);
         if want {
             resp.request_focus();
         }

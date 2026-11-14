@@ -1035,6 +1035,13 @@ fn tab(
         vec2(16.0, 16.0),
     );
     let slot_resp = ui.interact(slot, resp.id.with("close"), Sense::click());
+    paint::named(&resp, egui::Role::Tab, name, true);
+    paint::named(
+        &slot_resp,
+        egui::Role::Button,
+        &format!("Close {name}"),
+        true,
+    );
     let hovered = resp.hovered() || slot_resp.hovered();
 
     let p = ui.painter();
@@ -1132,6 +1139,7 @@ fn tab(
 /// The save-failed banner's 20px ghost × (§4.10).
 fn dismiss_button(ui: &mut Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+    paint::named(&resp, egui::Role::Button, "Dismiss", true);
     let p = ui.painter();
     if resp.hovered() {
         p.circle_filled(rect.center(), 10.0, theme::BG_RAISED());
@@ -1181,6 +1189,7 @@ fn line_count(rope: &ropey::Rope) -> usize {
 /// language registry's (M12), else the built-in table.
 fn view_for(path: &Path, comments: &std::collections::HashMap<String, String>) -> CodeView {
     let mut view = CodeView::new(Id::unique(("code", path)));
+    view.label = file_name(path);
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
