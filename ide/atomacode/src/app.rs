@@ -2245,7 +2245,12 @@ impl App {
         let Some((item, file, name, created)) = self.confirm_reject.clone() else {
             return;
         };
-        let (title, body) = if created {
+        let (title, body) = if file == crate::agent_ui::ALL_FILES {
+            (
+                format!("Restore {name} to before this turn?"),
+                "Files changed since the turn are left as they are. The conversation stays.",
+            )
+        } else if created {
             (
                 format!("Delete {name}?"),
                 "The agent created it in this turn.",
@@ -2256,7 +2261,12 @@ impl App {
                 "It goes back to how it was before this turn.",
             )
         };
-        if let Some(reject) = confirm_sheet(ctx, "reject-sheet", "Reject", &title, body, "Reject") {
+        let verb = if file == crate::agent_ui::ALL_FILES {
+            "Restore"
+        } else {
+            "Reject"
+        };
+        if let Some(reject) = confirm_sheet(ctx, "reject-sheet", verb, &title, body, verb) {
             self.confirm_reject = None;
             if reject {
                 let ev = self.agent.reject(item, file, &mut self.editors);

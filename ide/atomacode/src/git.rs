@@ -167,12 +167,40 @@ fn run_with(
     args: &[&str],
     stdin: Option<&str>,
 ) -> Result<Vec<u8>, String> {
+    run_env_with(
+        program,
+        dir,
+        args,
+        stdin.map(|s| s.as_bytes().to_vec()),
+        &[],
+    )
+}
+
+/// Runs `git args` in `dir` with raw `stdin` and extra environment variables (checkpoints,
+/// ADR 0016: a temporary `GIT_INDEX_FILE` and AtomaCode's identity).
+pub fn run_env(
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    env: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
+    run_env_with("git", dir, args, stdin, env)
+}
+
+fn run_env_with(
+    program: &str,
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    env: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     let mut cmd = proc::command(program).map_err(|_| format!("{program} was not found on PATH"))?;
     cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .envs(env.iter().copied())
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -181,10 +209,9 @@ fn run_with(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut p = Proc::spawn(cmd).map_err(|e| format!("Couldn't run git: {e}"))?;
-    if let (Some(text), Some(mut w)) = (stdin, p.child().stdin.take()) {
-        let text = text.to_owned();
+    if let (Some(bytes), Some(mut w)) = (stdin, p.child().stdin.take()) {
         std::thread::spawn(move || {
-            let _ = w.write_all(text.as_bytes());
+            let _ = w.write_all(&bytes);
         });
     }
     let mut err_pipe = p.child().stderr.take();

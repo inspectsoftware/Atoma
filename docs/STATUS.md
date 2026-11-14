@@ -532,6 +532,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Gate, measured** (`bench_git_status_50k`, release, this machine): a real repository with 50,000 untracked files, every frame while the status arrives on git's thread and the view scrolls. Before: median 94.67 ms, max 122.06 ms. After: median 0.78 ms, p95 0.93 ms, max 8.17 ms. The gate is under 16 ms: **met**.
     - **Tests:** 202 pass, 16 ignored, including the blame and auth-error parsing and the hunk, branch and missing-git tests. Clippy and fmt are clean. The `.iss` compiles with its new `[Code]` section.
     - **Not checked on screen:** the branch picker, the diff view, the auth prompt and the installer notice.
+  - **M10a, checkpoints (ADR 0016), 2026-11-14:**
+    - **`checkpoint.rs`:** snapshots on a hidden ref per thread, with `hash-object --no-filters`, a temporary `GIT_INDEX_FILE`, `commit-tree` and `update-ref`. Hashes are reused by size and modified time; `diff-tree` gives the changes and `cat-file --batch` the blobs; `restore`, `file_at`.
+    - **`acp.rs`:** snapshots before `session/prompt` and after its answer, on the connection thread. `TurnEnded` carries the turn.
+    - **`thread.rs`:** the Changes item comes from the checkpoint diff, with `binary` and `deleted` flags and the turn's refs, plus a one-time `Notice` item. Old thread files still load (serde defaults).
+    - **`agent_ui.rs`:** Reject file handles deleted and binary files (binary through the checkpoint). "Restore all" puts the whole turn back, after one confirmation, skipping files changed since.
+    - **Tests:** 206 pass (4 new), 17 ignored. They cover the user's index, HEAD, branch and status left alone; disk writes seen; byte-exact restore for CRLF, binary, deleted and new files; the notice once per repository; no repository, no checkpoints; and a fake ACP agent writing straight to disk getting a Changes card. Clippy and fmt are clean.
+    - **Not yet (M10b):** per-hunk reject, worktrees per thread, and applying a worktree back.
   - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.

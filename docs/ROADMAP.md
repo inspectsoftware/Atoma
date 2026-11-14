@@ -221,6 +221,7 @@ Sizes are estimates: S is small, M medium, L large.
 - **Verified by:** porcelain fixture tests; temp-repo tests in CI, including `autocrlf` and git missing; status on 50k files never blocks the UI.
 
 ### M10: Harness isolation and review (M–L)
+- **Owner decisions (2026-11-14):** checkpoints as hidden refs in the user's repository (efs/atomacode/...), with a one-time warning; restore is files only.
 - **Worktrees:** one per thread, with cleanup.
 - **Checkpoints:** one per turn in `refs/atomacode/checkpoints/...`, built with a temporary `GIT_INDEX_FILE`, so the user's index and branch are untouched.
 - **Diffs:** the per-turn diff compares checkpoint trees, so changes made from a shell are caught too.
@@ -232,6 +233,7 @@ Sizes are estimates: S is small, M medium, L large.
   - a fake agent writing straight to disk still produces a diff.
 
 ### M11: Harness parity with T3 and Zed (L)
+- **Owner decisions (2026-11-14):** the MCP server is a hand-written subset over `rpc.rs`; no `rmcp` and no tokio.
 - **Parallel sessions:** status groups and badges, plus attention requests when an agent waits or finishes.
 - **Turn controls:** usage and cost; slash commands from the agent, in the composer and the palette; a plan view; queuing while a turn runs; model and config pickers.
 - **Context:** mentions for files, the selection, diagnostics and symbols, plus images.
@@ -249,6 +251,7 @@ Sizes are estimates: S is small, M medium, L large.
   - Claude, Codex and Gemini each call `get_diagnostics`.
 
 ### M12: Tasks, language registry, debugging (M; DAP is L and conditional)
+- **Owner decisions (2026-11-14):** run spike S3 first; build DAP only if a working Luau adapter exists. Tasks ship either way.
 - **Tasks** (`.atomacode/tasks.toml`):
   - shell or process tasks, `dependsOn`, background tasks;
   - run in a terminal; Ctrl+Shift+B;
@@ -262,6 +265,7 @@ Sizes are estimates: S is small, M medium, L large.
 - **ADR:** "DAP scope for v1".
 
 ### M13: Hardening and the v1.0 release (M–L)
+- **Owner decisions (2026-11-14):** wire signing into CI through secrets. The owner buys the Windows certificate and the Apple Developer account; until then the installers stay unsigned.
 - **Accessibility:**
   - an AccessKit text node for the code view;
   - names on every input; a keyboard-reachability audit;

@@ -77,6 +77,14 @@ pub enum Item {
     /// The files the turn changed (ADR 0010 decision 8), just before its `TurnEnd`.
     Changes {
         files: Vec<FileChange>,
+        /// The checkpoints before and after the turn (ADR 0016), when the folder is in a
+        /// git repository; restore uses `before`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checkpoint: Option<TurnRefs>,
+    },
+    /// Something AtomaCode explains once, in the transcript (the checkpoint refs).
+    Notice {
+        text: String,
     },
     /// The turn ended. `stop` is the ACP stop reason, or `None` when the prompt failed (an
     /// `Error` item comes before it).
@@ -100,7 +108,26 @@ pub struct FileChange {
     /// `Reject file` put it back.
     #[serde(default)]
     pub rejected: bool,
+    /// Not UTF-8: no text diff, and restore goes through the checkpoint's bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub binary: bool,
+    /// The turn deleted it (`after` is empty).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
+
+/// The checkpoint commits around a turn (ADR 0016).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnRefs {
+    pub before: String,
+    pub after: String,
+}
+
+/// Shown once per repository, with the turn that made its first checkpoint ref.
+pub const CHECKPOINT_NOTICE: &str = "AtomaCode saves a checkpoint of this folder's files \
+before and after each turn, as hidden git refs (refs/atomacode/checkpoints/…) in this \
+repository. Your branches, index and history aren't touched. Restore and Reject use them. \
+Remove them with: git for-each-ref --format=\"delete %(refname)\" refs/atomacode | git update-ref --stdin";
 
 impl Item {
     /// Whether this item can no longer change, so it can be written out.
@@ -113,7 +140,10 @@ impl Item {
             ),
             Item::Plan { .. } => false,
             Item::Permission { answer, .. } => answer.is_some(),
-            Item::Error { .. } | Item::Changes { .. } | Item::TurnEnd { .. } => true,
+            Item::Error { .. }
+            | Item::Changes { .. }
+            | Item::Notice { .. }
+            | Item::TurnEnd { .. } => true,
         }
     }
 }
@@ -285,8 +315,14 @@ impl Thread {
     }
 
     /// Ends the running turn. An error is recorded as an `Error` item first, then the
-    /// files the turn changed as a `Changes` item.
-    pub fn end_turn(&mut self, result: Result<StopReason, String>) {
+    /// files the turn changed as a `Changes` item: from the turn's checkpoints when there
+    /// are any (ADR 0016: they catch writes from shells too), else from what the agent wrote
+    /// through AtomaCode and reported.
+    pub fn end_turn(
+        &mut self,
+        result: Result<StopReason, String>,
+        turn: Option<crate::checkpoint::Turn>,
+    ) {
         let stop = match result {
             Ok(s) => Some(s),
             Err(e) => {
@@ -294,12 +330,51 @@ impl Thread {
                 None
             }
         };
-        let files = self.turn_changes();
+        let (files, checkpoint) = match turn {
+            Some(t) => {
+                if t.first {
+                    self.push(Item::Notice {
+                        text: CHECKPOINT_NOTICE.to_owned(),
+                    });
+                }
+                let refs = TurnRefs {
+                    before: t.before.clone(),
+                    after: t.after.clone(),
+                };
+                (self.checkpoint_changes(t), Some(refs))
+            }
+            None => (self.turn_changes(), None),
+        };
         if !files.is_empty() {
-            self.push(Item::Changes { files });
+            self.push(Item::Changes { files, checkpoint });
         }
         self.push(Item::TurnEnd { stop });
         self.turn_start = None;
+    }
+
+    /// The checkpoint diff as Changes rows; a file AtomaCode wrote for the agent is `ours`.
+    fn checkpoint_changes(&mut self, t: crate::checkpoint::Turn) -> Vec<FileChange> {
+        let ours = std::mem::take(&mut self.writes);
+        t.files
+            .into_iter()
+            .map(|f| {
+                let as_text = |b: &Option<Vec<u8>>| match b {
+                    None => Some(None),
+                    Some(b) => String::from_utf8(b.clone()).ok().map(Some),
+                };
+                let (before, after) = (as_text(&f.before), as_text(&f.after));
+                let binary = before.is_none() || after.is_none();
+                FileChange {
+                    ours: ours.iter().any(|w| w.path == f.path),
+                    deleted: f.after.is_none(),
+                    before: before.flatten(),
+                    after: after.flatten().unwrap_or_default(),
+                    path: f.path,
+                    rejected: false,
+                    binary,
+                }
+            })
+            .collect()
     }
 
     /// AtomaCode wrote `after` to `path` for the agent; `before` is what was there (`None`:
@@ -313,6 +388,8 @@ impl Thread {
                 after: after.to_owned(),
                 ours: true,
                 rejected: false,
+                binary: false,
+                deleted: false,
             }),
         }
     }
@@ -339,6 +416,8 @@ impl Thread {
                         after: d.new_text.clone(),
                         ours: false,
                         rejected: false,
+                        binary: false,
+                        deleted: false,
                     }),
                 }
             }
@@ -349,7 +428,7 @@ impl Thread {
 
     /// Marks file `file` of the `Changes` item at `index` as rejected.
     pub fn reject(&mut self, index: usize, file: usize) {
-        if let Some(Item::Changes { files }) = self.items.get_mut(index)
+        if let Some(Item::Changes { files, .. }) = self.items.get_mut(index)
             && let Some(f) = files.get_mut(file)
         {
             f.rejected = true;
@@ -623,7 +702,7 @@ mod tests {
             PlanEntryStatus::Completed,
         )])));
         t.apply(SessionUpdate::AgentMessageChunk(chunk("Done.")));
-        t.end_turn(Ok(StopReason::EndTurn));
+        t.end_turn(Ok(StopReason::EndTurn), None);
     }
 
     #[test]
@@ -653,6 +732,7 @@ mod tests {
                 Item::Permission { .. } => "permission",
                 Item::Error { .. } => "error",
                 Item::Changes { .. } => "changes",
+                Item::Notice { .. } => "notice",
                 Item::TurnEnd { .. } => "end",
             })
             .collect();
@@ -715,7 +795,7 @@ mod tests {
             ToolCallContent::Diff(Diff::new(d.clone(), "same\n").old_text("same\n".to_string())),
         ];
         t.apply(SessionUpdate::ToolCall(call));
-        t.end_turn(Ok(StopReason::EndTurn));
+        t.end_turn(Ok(StopReason::EndTurn), None);
         let n = t.items.len();
         assert_eq!(
             t.items[n - 1],
@@ -723,7 +803,7 @@ mod tests {
                 stop: Some(StopReason::EndTurn)
             }
         );
-        let Item::Changes { files } = &t.items[n - 2] else {
+        let Item::Changes { files, .. } = &t.items[n - 2] else {
             panic!("{:?}", t.items[n - 2])
         };
         let got: Vec<_> = files
@@ -741,10 +821,10 @@ mod tests {
         t.reject(n - 2, 1);
         t.flush().unwrap();
         let (back, _) = Thread::load(&dir.join(format!("{}.jsonl", t.meta.id))).unwrap();
-        assert!(matches!(&back.items[n - 2], Item::Changes { files } if files[1].rejected));
+        assert!(matches!(&back.items[n - 2], Item::Changes { files, .. } if files[1].rejected));
         // The next turn starts with no writes, and a turn with no changes has no item.
         t.begin_turn("again", None);
-        t.end_turn(Ok(StopReason::EndTurn));
+        t.end_turn(Ok(StopReason::EndTurn), None);
         assert!(!matches!(t.items[t.items.len() - 2], Item::Changes { .. }));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -753,7 +833,7 @@ mod tests {
     fn a_failed_prompt_ends_the_turn_with_an_error() {
         let mut t = Thread::new("codex", Path::new("/p"), None);
         t.begin_turn("hi", None);
-        t.end_turn(Err("Authentication required".into()));
+        t.end_turn(Err("Authentication required".into()), None);
         assert_eq!(
             t.items[1..],
             [
@@ -840,7 +920,7 @@ mod tests {
         let (mid, _) = Thread::load(&path).unwrap();
         // The user message is settled; the running tool and the streaming text are not.
         assert_eq!(mid.items.len(), 1);
-        t.end_turn(Ok(StopReason::Cancelled));
+        t.end_turn(Ok(StopReason::Cancelled), None);
         t.flush().unwrap();
         let (end, _) = Thread::load(&path).unwrap();
         assert_eq!(end.items, t.items);

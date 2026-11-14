@@ -152,6 +152,8 @@ pub struct Start {
     /// The mode to switch to right after the session starts: the ask mode for a new thread
     /// on Windows (ADR 0011 decision 7), or the thread's last mode when it is reloaded.
     pub mode: Option<String>,
+    /// The thread id to keep per-turn checkpoints under (ADR 0016); `None` for none.
+    pub checkpoint: Option<String>,
 }
 
 /// What the agent said about itself in `initialize`.
@@ -205,7 +207,11 @@ enum Event {
     TermWait(String, Responder<WaitForTerminalExitResponse>),
     TermKill(String, Responder<KillTerminalResponse>),
     TermRelease(String, Responder<ReleaseTerminalResponse>),
-    TurnEnded(Result<StopReason, acp::Error>),
+    /// The prompt's answer, and the turn's checkpoints when the folder is in a repository.
+    TurnEnded(
+        Result<StopReason, acp::Error>,
+        Option<crate::checkpoint::Turn>,
+    ),
     ModeSet(Result<String, acp::Error>),
     /// The connection ended; with the reason when it failed.
     Closed(Option<String>),
@@ -611,6 +617,12 @@ async fn session(
         session_id: sid.clone(),
         modes,
     });
+    // Checkpoints run on this thread, before the prompt goes out and after it ends, so the
+    // agent is idle and the UI never waits (ADR 0016).
+    let checkpoints =
+        Arc::new(std::sync::Mutex::new(start.checkpoint.as_deref().and_then(
+            |id| crate::checkpoint::Checkpoints::open(&start.folder, id),
+        )));
     loop {
         let ended = Box::pin(select(
             Box::pin(cx.incoming_closed()),
@@ -623,12 +635,23 @@ async fn session(
         match cmd {
             Cmd::Prompt(blocks) => {
                 let (cx2, ev2, sid2) = (cx.clone(), ev.clone(), sid.clone());
+                let ck = checkpoints.clone();
                 cx.spawn(async move {
+                    // A failed snapshot only means this turn has no checkpoint.
+                    let before = ck
+                        .lock()
+                        .ok()
+                        .and_then(|mut c| c.as_mut()?.snapshot("before turn").ok());
                     let r = cx2
                         .send_request(PromptRequest::new(sid2, blocks))
                         .block_task()
                         .await;
-                    ev2.send(Event::TurnEnded(r.map(|r| r.stop_reason)));
+                    let turn = before.and_then(|b| {
+                        ck.lock()
+                            .ok()
+                            .and_then(|mut c| c.as_mut()?.finish_turn(b).ok())
+                    });
+                    ev2.send(Event::TurnEnded(r.map(|r| r.stop_reason), turn));
                     Ok(())
                 })?;
             }
@@ -1048,8 +1071,17 @@ impl Session {
 
     /// Ends the running turn, once.
     fn finish(&mut self, result: Result<StopReason, String>) {
+        self.finish_with(result, None);
+    }
+
+    /// [`Session::finish`] with the turn's checkpoints (ADR 0016).
+    fn finish_with(
+        &mut self,
+        result: Result<StopReason, String>,
+        turn: Option<crate::checkpoint::Turn>,
+    ) {
         if self.thread.is_turn_running() {
-            self.thread.end_turn(result);
+            self.thread.end_turn(result, turn);
         }
     }
 
@@ -1222,16 +1254,16 @@ impl Session {
                 self.check_terms();
                 let _ = responder.respond(ReleaseTerminalResponse::new());
             }
-            Event::TurnEnded(r) => {
+            Event::TurnEnded(r, turn) => {
                 // Anything still pending can no longer be answered usefully.
                 self.cancel_pending();
                 match r {
-                    Ok(stop) => self.finish(Ok(stop)),
+                    Ok(stop) => self.finish_with(Ok(stop), turn),
                     Err(e) if e.code == ErrorCode::AUTH_REQUIRED => {
                         self.state = State::NotLoggedIn;
-                        self.finish(Err("Not logged in".into()));
+                        self.finish_with(Err("Not logged in".into()), turn);
                     }
-                    Err(e) => self.finish(Err(e.message)),
+                    Err(e) => self.finish_with(Err(e.message), turn),
                 }
             }
             Event::ModeSet(Ok(id)) => {
@@ -1589,6 +1621,11 @@ pub(crate) mod tests {
                 say(format!("blocks={} resource={resource}", r.prompt.len()))?;
                 Ok(StopReason::EndTurn)
             }
+            // Writes straight to disk, as a shell would: no `fs/write_text_file`.
+            "disk" => {
+                std::fs::write(cwd.join("by-shell.luau"), "written by a shell\r\n").unwrap();
+                Ok(StopReason::EndTurn)
+            }
             other => Err(acp::Error::new(
                 ErrorCode::INVALID_PARAMS,
                 format!("unknown {other}"),
@@ -1622,6 +1659,7 @@ pub(crate) mod tests {
             folder: folder.to_path_buf(),
             load: None,
             mode: None,
+            checkpoint: None,
         }
     }
 
@@ -1679,6 +1717,41 @@ pub(crate) mod tests {
             Item::TurnEnd {
                 stop: Some(StopReason::EndTurn)
             }
+        );
+    }
+
+    /// Roadmap M10: an agent writing straight to disk still gets a Changes card, from the
+    /// turn's checkpoints, and the one-time notice explains the refs.
+    #[test]
+    fn disk_writes_show_through_checkpoints() {
+        let folder = temp_folder("checkpoint");
+        if crate::git::run_env(&folder, &["init", "-q"], None, &[]).is_err() {
+            return; // no git here; checkpoint.rs's own tests cover the rest
+        }
+        let mut st = start(&folder);
+        st.checkpoint = Some("t1".into());
+        let (mut s, _) = connect(Fake::default(), &folder, st, false);
+        assert!(s.prompt("disk", None));
+        pump(&mut s, turn_done, |_| {});
+        let (files, refs) = s
+            .thread
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Changes { files, checkpoint } => Some((files.clone(), checkpoint.clone())),
+                _ => None,
+            })
+            .expect("a Changes item");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path.file_name().unwrap(), "by-shell.luau");
+        assert_eq!(files[0].after, "written by a shell\r\n");
+        assert!(files[0].before.is_none() && !files[0].ours);
+        assert!(refs.is_some());
+        assert!(
+            s.thread
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Notice { .. }))
         );
     }
 

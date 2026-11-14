@@ -30,10 +30,12 @@ use crate::link::Level;
 use crate::markdown::Markdown;
 use crate::paint::{self, ChipGlyph, ChipStyle, PillKind, PillSize};
 use crate::theme;
-use crate::thread::{Answer, FileChange, Item, Meta, Thread, threads_dir};
+use crate::thread::{Answer, FileChange, Item, Meta, Thread, TurnRefs, threads_dir};
 
 /// Lines a tool or permission card shows before `Show all`.
 const PREVIEW_LINES: usize = 12;
+/// The file index that means every file of a Changes card ("Restore all", ADR 0016).
+pub const ALL_FILES: usize = usize::MAX;
 /// Context lines around each diff hunk.
 const DIFF_CONTEXT: usize = 2;
 /// The `Starting…` row waits this long, so a quick start shows nothing.
@@ -121,7 +123,8 @@ fn estimate(item: &Item) -> f32 {
             }
         }
         Item::Error { .. } => 30.0,
-        Item::Changes { files } => 34.0 + 28.0 * files.len() as f32,
+        Item::Notice { .. } => 48.0,
+        Item::Changes { files, .. } => 34.0 + 28.0 * files.len() as f32,
         Item::TurnEnd { stop } => {
             if stop_text(stop.as_ref()).is_some() {
                 18.0
@@ -377,6 +380,7 @@ impl AgentPanel {
             folder: meta.folder.clone(),
             load: load.clone(),
             mode,
+            checkpoint: Some(meta.id.clone()),
         };
         let wire = self
             .agents
@@ -575,10 +579,21 @@ impl AgentPanel {
                     self.view.files_open.insert((i, f));
                 }
             }
+            Click::Reject(i, ALL_FILES) => {
+                let n = self.files_left(i);
+                if n > 0 {
+                    out.push(PanelEvent::ConfirmReject {
+                        item: i,
+                        file: ALL_FILES,
+                        name: format!("{n} {}", if n == 1 { "file" } else { "files" }),
+                        created: false,
+                    });
+                }
+            }
             Click::Reject(i, f) => {
                 let Some(c) = self.change(i, f) else { return };
-                // Only a file that still holds the agent's text can be put back.
-                if current_text(editors, &c.path).as_deref() == Some(c.after.as_str()) {
+                // Only a file that still holds what the turn left can be put back.
+                if self.untouched(editors, i, &c) {
                     out.push(PanelEvent::ConfirmReject {
                         item: i,
                         file: f,
@@ -595,35 +610,110 @@ impl AgentPanel {
     /// File `file` of the Changes item at `item`.
     fn change(&self, item: usize, file: usize) -> Option<FileChange> {
         match self.session.as_ref()?.thread.items.get(item)? {
-            Item::Changes { files } => files.get(file).cloned(),
+            Item::Changes { files, .. } => files.get(file).cloned(),
             _ => None,
         }
     }
 
-    /// `Reject file`, confirmed (§4.26 Changes card): the file goes back to its text from
+    /// The Changes item's checkpoints, when it has them.
+    fn refs(&self, item: usize) -> Option<TurnRefs> {
+        match self.session.as_ref()?.thread.items.get(item)? {
+            Item::Changes { checkpoint, .. } => checkpoint.clone(),
+            _ => None,
+        }
+    }
+
+    /// How many files of the Changes item at `item` aren't rejected yet.
+    fn files_left(&self, item: usize) -> usize {
+        match self.session.as_ref().and_then(|s| s.thread.items.get(item)) {
+            Some(Item::Changes { files, .. }) => files.iter().filter(|f| !f.rejected).count(),
+            _ => 0,
+        }
+    }
+
+    /// Whether the file still holds what the turn left: the agent's text, the turn's bytes
+    /// (binary, through its checkpoint), or no file when the turn deleted it.
+    fn untouched(&self, editors: &Editors, item: usize, c: &FileChange) -> bool {
+        if c.binary {
+            let (Some(r), Some(s)) = (self.refs(item), &self.session) else {
+                return false;
+            };
+            return crate::checkpoint::file_at(&s.thread.meta.folder, &r.after, &c.path).ok()
+                == Some(std::fs::read(&c.path).ok());
+        }
+        if c.deleted {
+            return !c.path.exists();
+        }
+        current_text(editors, &c.path).as_deref() == Some(c.after.as_str())
+    }
+
+    /// `Reject file`, confirmed (§4.26 Changes card): the file goes back to how it was
     /// before the turn, into the open buffer as one undo step (then saved) or onto disk. A
-    /// file the turn created is deleted. Nothing happens if it changed since.
+    /// file the turn created is deleted; a binary one comes back from the turn's checkpoint.
+    /// Nothing happens if it changed since. [`ALL_FILES`] does it for every file left
+    /// ("Restore all", ADR 0016).
     pub fn reject(&mut self, item: usize, file: usize, editors: &mut Editors) -> Vec<PanelEvent> {
+        if file == ALL_FILES {
+            let n = match self.session.as_ref().and_then(|s| s.thread.items.get(item)) {
+                Some(Item::Changes { files, .. }) => files.len(),
+                _ => 0,
+            };
+            let (mut done, mut out) = (0, Vec::new());
+            for f in 0..n {
+                if self.change(item, f).is_some_and(|c| !c.rejected) {
+                    let ev = self.reject(item, f, editors);
+                    done += ev
+                        .iter()
+                        .filter(|e| matches!(e, PanelEvent::Status(_, false)))
+                        .count();
+                    out.extend(
+                        ev.into_iter()
+                            .filter(|e| !matches!(e, PanelEvent::Status(..))),
+                    );
+                }
+            }
+            let skipped = self.files_left(item);
+            out.push(PanelEvent::Status(
+                match skipped {
+                    0 => format!("Restored {done} files to before the turn"),
+                    s => format!(
+                        "Restored {done} files; {s} changed since the turn and were left as they are"
+                    ),
+                },
+                skipped > 0,
+            ));
+            return out;
+        }
         let Some(c) = self.change(item, file) else {
             return Vec::new();
         };
         let name = file_name(&c.path);
-        if current_text(editors, &c.path).as_deref() != Some(c.after.as_str()) {
+        if !self.untouched(editors, item, &c) {
             self.view.stale.insert((item, file));
             return vec![PanelEvent::Status(
                 format!("{name} changed since the agent wrote it. Nothing was rejected."),
                 true,
             )];
         }
-        let done = match &c.before {
-            Some(text) => match editors.agent_write(&c.path, text) {
+        let refs = self.refs(item);
+        let done = match (&c.before, c.binary) {
+            (_, true) => match (&refs, &self.session) {
+                (Some(r), Some(s)) => crate::checkpoint::restore_in(
+                    &s.thread.meta.folder,
+                    &r.before,
+                    std::slice::from_ref(&c.path),
+                )
+                .map(|()| format!("Rejected the agent's changes to {name}")),
+                _ => Err(format!("{name} has no checkpoint to restore from")),
+            },
+            (Some(text), false) => match editors.agent_write(&c.path, text) {
                 Some(status) if status.error => Err(status.text),
                 Some(_) => Ok(format!("Rejected the agent's changes to {name}")),
                 None => crate::files::write_atomic(&c.path, text.as_bytes())
                     .map(|()| format!("Rejected the agent's changes to {name}"))
                     .map_err(|e| format!("Couldn't write {name}: {e}")),
             },
-            None => std::fs::remove_file(&c.path)
+            (None, false) => std::fs::remove_file(&c.path)
                 .map(|()| format!("Deleted {name}"))
                 .map_err(|e| format!("Couldn't delete {name}: {e}")),
         };
@@ -1448,7 +1538,19 @@ fn item_ui(
             clicks,
         ),
         Item::Error { text } => error_row(ui, text),
-        Item::Changes { files } => changes_card(ui, view, i, files, clicks),
+        Item::Notice { text } => {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(text)
+                        .color(theme::TEXT_MUTED())
+                        .size(theme::SMALL),
+                )
+                .wrap(),
+            );
+        }
+        Item::Changes { files, checkpoint } => {
+            changes_card(ui, view, i, files, checkpoint.is_some(), clicks)
+        }
         Item::TurnEnd { stop } => {
             if let Some(t) = stop_text(stop.as_ref()) {
                 muted(ui, t);
@@ -1467,6 +1569,7 @@ fn changes_card(
     view: &mut View,
     i: usize,
     files: &[FileChange],
+    checkpointed: bool,
     clicks: &mut Vec<Click>,
 ) {
     Frame::NONE
@@ -1478,12 +1581,34 @@ fn changes_card(
             ui.set_width(ui.available_width());
             let n = files.len();
             let label = format!("Changes · {n} {}", if n == 1 { "file" } else { "files" });
-            paint::micro_label(ui, &label, theme::TEXT_MUTED());
+            ui.horizontal(|ui| {
+                paint::micro_label(ui, &label, theme::TEXT_MUTED());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // ADR 0016: files only; ACP can't rewind the conversation.
+                    if files.iter().any(|f| !f.rejected)
+                        && paint::pill(ui, "Restore all", PillKind::Ghost, PillSize::Inline)
+                            .on_hover_text(
+                                "Put every file back as it was before this turn. \
+                                     The conversation stays.",
+                            )
+                            .clicked()
+                    {
+                        clicks.push(Click::Reject(i, ALL_FILES));
+                    }
+                });
+            });
             ui.add_space(4.0);
             for (fi, f) in files.iter().enumerate() {
-                let rows = diff_lines(view, i, fi, f.before.as_deref().unwrap_or(""), &f.after);
                 let open = view.files_open.contains(&(i, fi));
                 let stale = view.stale.contains(&(i, fi));
+                if f.binary {
+                    change_row(ui, view, i, fi, f, &[], open, stale, clicks);
+                    if open {
+                        muted(ui, "A binary file: no text diff.");
+                    }
+                    continue;
+                }
+                let rows = diff_lines(view, i, fi, f.before.as_deref().unwrap_or(""), &f.after);
                 change_row(ui, view, i, fi, f, &rows, open, stale, clicks);
                 if open {
                     diff_rows(ui, &rows[..rows.len().min(CHANGES_LINES)]);
@@ -1498,7 +1623,7 @@ fn changes_card(
                     }
                 }
             }
-            if files.iter().any(|f| !f.ours) {
+            if !checkpointed && files.iter().any(|f| !f.ours) {
                 ui.add_space(4.0);
                 muted(ui, "Only changes the agent reported are listed.");
             }
@@ -2256,7 +2381,7 @@ mod tests {
             t.apply(SessionUpdate::AgentMessageChunk(acp_chunk(&format!(
                 "Done with door {n}."
             ))));
-            t.end_turn(Ok(StopReason::EndTurn));
+            t.end_turn(Ok(StopReason::EndTurn), None);
         }
         let items = t.items.len();
         let mut p = AgentPanel::new();
