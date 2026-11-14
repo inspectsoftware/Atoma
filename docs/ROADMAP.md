@@ -281,6 +281,12 @@ Sizes are estimates: S is small, M medium, L large.
   - a release-candidate soak; tag `v1.0.0`.
 - **ADR:** "Signing and distribution".
 
+### Added by the owner on 2026-11-14: basic IDE controls (design spec §4.32)
+- Visible buttons for every action: the menu bar, the Agent button, panel toggles, the Files toolbar.
+- File operations: new, rename, move by drag, cut / copy / paste, duplicate, delete to the Recycle Bin, reveal; tab menus; Open file, Save as.
+- **Crate:** `trash`.
+- **Status:** built (STATUS). It joins the IDE checklist in `docs/RELEASE_CHECKLIST.md`.
+
 ### Spikes (throwaway; each ends in a research doc)
 - **S1, ACP on Windows (gates M4/M5).** Drive the 5.2 crate from a std thread running a `futures` executor, against claude-agent-acp (the user's `claude.exe`), codex-acp, `gemini --acp` and a custom command. Record for each:
   - capabilities; what happens when not logged in; its modes;

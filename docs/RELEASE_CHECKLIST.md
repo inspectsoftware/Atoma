@@ -39,6 +39,14 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
 - [ ] Terminal: a shell, a command and a link.
 - [ ] Git: stage, commit, push, blame, branch switch.
 - [ ] Tasks: **Run build task** with a problem matcher.
+- [ ] Files (§4.32):
+  - the menu bar and each right-click menu;
+  - new file and new folder from the toolbar and Ctrl+N;
+  - rename with F2 while the file is open with unsaved edits;
+  - drag a file into a folder;
+  - cut, copy and paste;
+  - delete, then restore it from the Recycle Bin;
+  - Open file and Save as.
 
 ## 5. Accessibility
 

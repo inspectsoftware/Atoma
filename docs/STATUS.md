@@ -588,6 +588,20 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **Basic IDE controls (§4.32), 2026-11-14, at the owner's request** (scope added to v1 by the owner):
+    - **Visible buttons:**
+      - a menu bar (`File Edit View Go Run Git Agent Help`) built from the registry;
+      - an `AGENT` button in the header;
+      - panel toggles in the status bar;
+      - a Files toolbar (New file, New folder, Refresh, Collapse all);
+      - New file, Open file and Go to file buttons in the "Nothing open" hero.
+    - **File operations** (`fileops.rs`): create, rename, move, copy or duplicate, delete to the Recycle Bin or Trash, reveal in the file manager. They run from a name field in the tree, right-click menus on rows, empty space and tabs, drag and drop, and F2, Delete and Ctrl+X/C/V in the tree. Tabs follow renames and moves with their unsaved edits.
+    - **Commands:** New file (Ctrl+N), New folder, Open file…, Save as… (Ctrl+Shift+S), Close other tabs, Close all tabs, Rename file…, Reveal in Files or in the file manager, Copy path, Copy relative path, Exit.
+    - **Output:** the AtomaCode channel is now the first and default channel; rustudio is second.
+    - **Crate:** `trash` 5.3.0 (MIT), approved by the owner, without default features (`coinit_apartmentthreaded`, `freedesktop`). Its dependencies were already in the build. `installer/third-party/rust-crates.txt` was regenerated.
+    - **Tests:** 237 pass (5 new: names, create/rename/move/copy, the tree's name field and clipboard, tabs following a move with Close all and Save as, and the menus naming registry commands), 18 ignored, plus 2 integration tests. Clippy and fmt are clean. The ignored Recycle Bin test passed once by hand on this machine.
+    - **Visual check** of the release build from `--screenshot` captures (one with a temporary hook, reverted): the menu bar, command field and Agent button; the Files toolbar; the panel toggles; the hero buttons; the name field in `src/server`; the Delete sheet.
+    - **Not checked by hand:** opening the menus, right-click menus, drag and drop, and the OS dialogs in the running app. The limits are in `docs/KNOWN_ISSUES.md`.
   - **M13d, local times in Output, 2026-11-14:**
     - **What:** `output::local_hms()` asks the OS for the local `hh:mm:ss`: `GetLocalTime` on Windows (windows-sys gains the `Win32_System_SystemInformation` feature), `localtime_r` on macOS and Linux (libc). It uses two small `unsafe` blocks, which the owner approved in place of a time crate.
     - **Where:** rustudio's connected and disconnected separator rows, AtomaCode channel rows, settings problems and program channels now show it. The log file keeps UTC.

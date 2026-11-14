@@ -1345,6 +1345,59 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 
 **Output:** git's own output (hooks, errors) goes to an Output channel named `Git`.
 
+### 4.32 File operations, menus and buttons (owner request, 2026-11-14)
+
+**Why:** every action used to be reachable only from a shortcut or the palette. Each one now also has a visible place to click. All labels take their titles and shortcuts from the command registry (§4.20) and the keymap (§4.22).
+
+**Menu bar.** In the header band, right of the notch: `File Edit View Go Run Git Agent Help`, egui menus. Each item is a registry command with its effective shortcut on the right. `commands::MENUS` lists them. The command field follows the menus and is left out when under 140px wide.
+
+**Agent button.** An `AGENT` pill at the header's right end. It toggles the agent panel (outlined when hidden, primary when shown). Tooltip: `Talk to an agent: Claude, Codex, Gemini (Ctrl+Alt+B)`.
+
+**Panel toggles.** At the status bar's right end, three 22px icon buttons: side panel, bottom panel and agent panel. Each is filled while its panel shows. Tooltips give the command title and key.
+
+**Files toolbar.** In the Files label row, right-aligned: New file, New folder, Refresh and Collapse all, as 22px icon buttons (`paint::Icon`).
+
+**Name field.** New file, New folder and Rename open a text field in the tree.
+- For a new item, it appears first in the target folder: the cursor's folder, the cursor's file's folder, or the root. That folder expands.
+- For a rename, it replaces the row and starts with the current name.
+- Enter or clicking away takes the name. Esc cancels and returns focus to the tree.
+- A new file's name may contain `/` to create folders on the way. A rename takes one name only.
+- Refused names: empty, `.`, `..`, `< > : " | ? *`, control characters, and a trailing dot or space.
+- An existing name is never overwritten. A new file opens in the editor.
+
+**Right-click menus.**
+- On a file: `Open`.
+- On a folder: `New file…` and `New folder…`.
+- Then on both: `Reveal in File Explorer` (Finder on macOS; `Open containing folder` on Linux), `Open in terminal`, `Cut`, `Copy`, `Paste`, `Duplicate`, `Copy path`, `Copy relative path`, `Rename…` (F2) and `Delete` (Delete).
+- On the tree's empty space: New file, New folder, Paste, reveal, Open in terminal, Refresh and Collapse all folders.
+- On a tab: `Close`, `Close others`, `Close to the right`, `Close all`, `Copy path`, `Copy relative path`, `Reveal in Files` and reveal in the file manager.
+- Closing several tabs closes the clean ones only. The status bar then says `{n} tabs with unsaved changes stayed open.`
+
+**Drag and drop.** Drag a row onto a folder (or onto a file, meaning its folder; or onto empty space, meaning the root) to move it there. The target folder gets a 1px mint outline. The name follows the pointer. A folder can't move into itself, and a taken name is refused.
+
+**Keys in the focused Files tree:** F2 renames, Delete deletes, Ctrl+X / Ctrl+C / Ctrl+V cut, copy and paste. Cut and Copy also put the path on the clipboard. A paste copies to a free name (`name copy.ext`, `name copy 2.ext`, …); a paste after Cut moves.
+
+**Delete sheet.** Micro `DELETE`. Title `Delete {name}?`. Body `The file goes to the Recycle Bin, where you can restore it.` (`folder` for a folder; `Trash` outside Windows). Buttons `Cancel` and `Move to Recycle Bin`. Clean tabs of what was deleted close. Dirty ones stay open with DELETED ON DISK.
+
+**Tabs follow.** A rename or move updates the tabs of the file, or of the files inside the folder. Text, undo history and unsaved edits are kept, and the language server reopens them under the new path.
+
+**New commands:**
+
+| Command | Key | Notes |
+|---|---|---|
+| New file / New folder | Ctrl+N / — | The name field in the Files tree. With no folder: `Open a folder first.` |
+| Open file… | — | The OS dialog. With no folder, its folder opens first. |
+| Save as… | Ctrl+Shift+S | The tab becomes the new file. Refused when that file is open with unsaved changes. |
+| Close other tabs, Close all tabs | — | Clean tabs only, as above. |
+| Rename file… | — | Reveals the active file in Files and opens the name field. |
+| Reveal active file in Files / in the file manager | — | |
+| Copy path / relative path of active file | — | |
+| Exit | — | Quits through the usual close handling (hot exit, §4.22). |
+
+**"Nothing open" hero.** Under the body text: outlined `NEW FILE`, `OPEN FILE` and `GO TO FILE` buttons.
+
+**Status messages:** `Renamed to {name}`, `Moved {name} to {folder}`, `Copied to {name}`, `Moved {name} to the Recycle Bin`, `Copied the path`, `Copied the relative path`. Errors are the operation's sentence, such as `{name} already exists.` or `Couldn't rename {name}: {os error}`.
+
 ---
 
 ## 5. States
@@ -1457,13 +1510,16 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Ctrl+Space | **M6.** Show completions (§4.28) |
 | F12 / Ctrl+Click, Shift+F12 | **M6.** Go to definition, find all references (§4.28) |
 | Ctrl+Shift+O / Ctrl+T | **M6.** Go to symbol in file / in folder (§4.28) |
-| F2 | **M6.** Rename symbol (§4.28) |
+| F2 | **M6.** Rename symbol (§4.28). With the Files tree focused: rename the file (§4.32). |
 | Ctrl+. | **M6.** Show code actions (§4.28) |
 | Shift+Alt+F | **M6.** Format document with StyLua (§4.28) |
 | Completion list, code-action menu | **M6.** Up / Down move, Enter or Tab picks, Esc closes. Signature help: Alt+Up / Alt+Down switch signatures. |
 | Ctrl+F / Ctrl+H | Find / find and replace (§4.21) |
 | F3 / Shift+F3 | Next / previous find match |
 | Ctrl+O | Open folder |
+| Ctrl+N | **§4.32.** New file: the name field in the Files tree |
+| Ctrl+Shift+S | **§4.32.** Save as |
+| Files tree, focused | **§4.32.** F2 rename, Delete delete (asks first), Ctrl+X / C / V cut, copy, paste |
 | Ctrl+S | Save the active file. Does nothing when clean. Retries after a failed save. |
 | Ctrl+W | Close the active tab. Opens the unsaved-changes sheet if dirty. |
 | Middle-click a tab | Close that tab (same rules as Ctrl+W) |

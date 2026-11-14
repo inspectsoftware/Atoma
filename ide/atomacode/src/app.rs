@@ -15,8 +15,9 @@ use egui::{
 
 use crate::agent_ui::{AgentPanel, PanelEvent};
 use crate::commands::{Command, Keymap, Mode, Palette, Pick, Sources, When};
-use crate::editor::{Editors, Status};
-use crate::files::{FileTree, Watcher};
+use crate::editor::{Editors, Status, TabMenu};
+use crate::fileops;
+use crate::files::{FileAction, FileTree, Watcher};
 use crate::index::FileIndex;
 use crate::intel::{Intel, IntelEvent};
 use crate::link::{Level, Link, LinkEvent};
@@ -145,7 +146,7 @@ pub struct App {
     format: crate::format::FormatSettings,
     /// A running `Download Roblox type definitions`, reporting when it is done.
     definitions: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
-    /// The Output channel shown: 0 rustudio, 1 AtomaCode, then the agents' channels.
+    /// The Output channel shown: 0 AtomaCode (the default), 1 rustudio, then the agents' channels.
     channel: usize,
     /// The agent panel (§4.26) on the right dock, its visibility and width (ADR 0008).
     agent: AgentPanel,
@@ -202,7 +203,15 @@ pub struct App {
     confirm_replace: Option<(usize, usize)>,
     /// `Reject file`'s confirmation (§4.26) while open: (item, file, name, created).
     confirm_reject: Option<(usize, usize, String, bool)>,
+    /// The Delete confirmation (§4.32) while open: what goes to the Recycle Bin.
+    confirm_delete: Option<PathBuf>,
 }
+
+/// Where deleted files go, by its name on this OS.
+#[cfg(windows)]
+const BIN: &str = "Recycle Bin";
+#[cfg(not(windows))]
+const BIN: &str = "Trash";
 
 const INFO_STATUS: Duration = Duration::from_secs(3);
 const ERROR_STATUS: Duration = Duration::from_secs(4);
@@ -282,6 +291,7 @@ impl App {
             bottom_h: 180.0,
             confirm_replace: None,
             confirm_reject: None,
+            confirm_delete: None,
         };
         if let Some(config) = &app.config {
             // The folder must exist to be watched; edits to its files apply live.
@@ -806,7 +816,7 @@ impl App {
     /// The Output channel on screen (F8 and Ctrl+Shift+U act on it).
     fn shown_channel(&mut self) -> &mut Output {
         match self.channel {
-            0 => &mut self.output,
+            1 => &mut self.output,
             n if n >= 2 && n - 2 < self.program_logs.len() => &mut self.program_logs[n - 2],
             _ => &mut self.app_log,
         }
@@ -1564,6 +1574,7 @@ impl App {
             || self.palette.open
             || self.confirm_replace.is_some()
             || self.confirm_reject.is_some()
+            || self.confirm_delete.is_some()
         {
             return;
         }
@@ -1867,10 +1878,93 @@ impl App {
                 self.intel_events(ev);
             }
             Command::FormatDocument => self.format_active(),
+            // F2 renames the file when the Files tree has focus (§4.32), else the symbol.
+            Command::Rename if self.side_tab == 0 && self.focus_context(ctx) == When::Tree => {
+                if let Some(f) = self.folder.as_mut() {
+                    f.files.start_rename();
+                }
+            }
             Command::Rename => {
                 let ev = self.intel.start_rename(ctx, &mut self.lsp, &self.editors);
                 self.intel_events(ev);
             }
+            Command::NewFile | Command::NewFolder => match self.folder.as_mut() {
+                Some(f) => {
+                    self.show_side = true;
+                    self.side_tab = 0;
+                    f.files.start_new(command == Command::NewFolder);
+                }
+                None => self.set_status("Open a folder first.", true),
+            },
+            Command::OpenFile => {
+                let mut dialog = rfd::FileDialog::new().set_title("Open file");
+                if let Some(f) = &self.folder {
+                    dialog = dialog.set_directory(&f.root);
+                }
+                if let Some(p) = dialog.pick_file() {
+                    // Files show only with a folder open: open the file's own folder first.
+                    if self.folder.is_none()
+                        && let Some(dir) = p.parent()
+                    {
+                        self.open_folder(dir.to_path_buf(), ctx);
+                    }
+                    self.open_file(&p);
+                }
+            }
+            Command::SaveAs => {
+                let Some(cur) = self.editors.active_path().map(Path::to_path_buf) else {
+                    return;
+                };
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save as")
+                    .set_file_name(file_name(&cur));
+                if let Some(dir) = cur.parent() {
+                    dialog = dialog.set_directory(dir);
+                }
+                if let Some(to) = dialog.save_file() {
+                    match self.editors.save_as(&to) {
+                        Ok(s) => {
+                            self.files_changed(std::slice::from_ref(&to), Some(&to));
+                            self.post(s);
+                        }
+                        Err(e) => self.set_status(e, true),
+                    }
+                }
+            }
+            Command::CloseOtherTabs => {
+                if let Some(keep) = self.editors.active_path().map(Path::to_path_buf) {
+                    let kept = self.editors.close_where(|_, b| b.path != keep);
+                    self.report_kept(kept);
+                }
+            }
+            Command::CloseAllTabs => {
+                let kept = self.editors.close_where(|_, _| true);
+                self.report_kept(kept);
+            }
+            Command::RenameFile => {
+                if let Some(p) = self.editors.active_path().map(Path::to_path_buf) {
+                    self.reveal_in_files(&p);
+                    if let Some(f) = self.folder.as_mut() {
+                        f.files.start_rename();
+                    }
+                }
+            }
+            Command::RevealInFiles => {
+                if let Some(p) = self.editors.active_path().map(Path::to_path_buf) {
+                    self.reveal_in_files(&p);
+                }
+            }
+            Command::RevealInOs | Command::CopyPath | Command::CopyRelativePath => {
+                if let Some(p) = self.editors.active_path().map(Path::to_path_buf) {
+                    let a = match command {
+                        Command::RevealInOs => FileAction::Reveal(p),
+                        Command::CopyPath => FileAction::CopyPath(p),
+                        _ => FileAction::CopyRelativePath(p),
+                    };
+                    self.file_action(a, ctx);
+                }
+            }
+            Command::Quit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Command::CodeActions => {
                 let ev = self.intel.code_actions(&mut self.lsp, &self.editors);
                 self.intel_events(ev);
@@ -2180,37 +2274,69 @@ impl App {
                 }
             }
 
-            if let Some((l, c)) = self.caret.filter(|_| self.editors.active.is_some()) {
-                // Right to left: Ln/Col, then the file's indentation, line ending and
-                // encoding (§4.29).
-                let doc = self
-                    .editors
-                    .active
-                    .and_then(|i| self.editors.bufs.get(i))
-                    .map(|b| &b.text);
-                let facts = doc.map(|d| {
-                    let indent = match crate::editing::indent_unit(d.rope()) {
-                        "\t" => "Tabs".to_owned(),
-                        u => format!("Spaces: {}", u.len()),
-                    };
-                    let eol = if d.newline() == "\r\n" { "CRLF" } else { "LF" };
-                    let bom = d.rope().get_char(0) == Some('\u{feff}');
-                    let enc = if bom { "UTF-8 with BOM" } else { "UTF-8" };
-                    [enc.to_owned(), eol.to_owned(), indent]
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_space(4.0);
-                    let small = |t: String| {
-                        RichText::new(t)
-                            .font(theme::ui_font(theme::SMALL))
-                            .color(theme::TEXT_SECONDARY())
-                    };
+            let caret = self.caret.filter(|_| self.editors.active.is_some());
+            // Right to left: the panel toggles (§4.32), then Ln/Col, then the file's
+            // indentation, line ending and encoding (§4.29).
+            let doc = self
+                .editors
+                .active
+                .and_then(|i| self.editors.bufs.get(i))
+                .map(|b| &b.text);
+            let facts = doc.map(|d| {
+                let indent = match crate::editing::indent_unit(d.rope()) {
+                    "\t" => "Tabs".to_owned(),
+                    u => format!("Spaces: {}", u.len()),
+                };
+                let eol = if d.newline() == "\r\n" { "CRLF" } else { "LF" };
+                let bom = d.rope().get_char(0) == Some('\u{feff}');
+                let enc = if bom { "UTF-8 with BOM" } else { "UTF-8" };
+                [enc.to_owned(), eol.to_owned(), indent]
+            });
+            let mut toggle = None;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let toggles = [
+                    (
+                        paint::Icon::AgentPanel,
+                        Command::ToggleAgentPanel,
+                        self.show_agent,
+                    ),
+                    (
+                        paint::Icon::BottomPanel,
+                        Command::ToggleOutput,
+                        self.show_output,
+                    ),
+                    (paint::Icon::SidePanel, Command::ToggleSide, self.show_side),
+                ];
+                for (glyph, command, on) in toggles {
+                    let key = self
+                        .keymap
+                        .keys_for(command)
+                        .map(|k| format!(" ({})", crate::commands::format_keys(ctx, k)))
+                        .unwrap_or_default();
+                    let tip = format!("{}{key}", crate::commands::entry(command).title);
+                    let (id, r) = ui.allocate_space(vec2(22.0, 20.0));
+                    if paint::icon_button(ui, r, id, glyph, &tip, on).clicked() {
+                        toggle = Some(command);
+                    }
+                }
+                ui.add_space(10.0);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let small = |t: String| {
+                    RichText::new(t)
+                        .font(theme::ui_font(theme::SMALL))
+                        .color(theme::TEXT_SECONDARY())
+                };
+                if let Some((l, c)) = caret {
                     ui.label(small(format!("Ln {l}, Col {c}")));
                     for f in facts.into_iter().flatten().rev() {
                         ui.add_space(12.0);
                         ui.label(small(f));
                     }
-                });
+                }
+            });
+            if let Some(c) = toggle {
+                self.run(c, ctx);
             }
         });
     }
@@ -2256,6 +2382,7 @@ impl App {
         };
         let active = self.editors.active_path().map(Path::to_path_buf);
         let editors = &self.editors;
+        let mut file_action = None;
         let open = match self.side_tab {
             0 => {
                 let git = &folder.git;
@@ -2263,9 +2390,11 @@ impl App {
                     git.change_at(p)
                         .map(|c| (c.letter(), crate::git::letter_colour(c.letter())))
                 };
-                folder
-                    .files
-                    .ui(ui, active.as_deref(), &|p| editors.is_dirty(p), &mark)
+                file_action =
+                    folder
+                        .files
+                        .ui(ui, active.as_deref(), &|p| editors.is_dirty(p), &mark);
+                None
             }
             1 => folder.instances.ui(ui, active.as_deref()),
             SEARCH_VIEW => {
@@ -2300,6 +2429,170 @@ impl App {
         };
         if let Some(p) = open {
             self.open_file(&p);
+        }
+        if let Some(a) = file_action {
+            self.file_action(a, ctx);
+        }
+    }
+
+    /// Does what the Files tree asked (§4.32), keeps open tabs on their files, and reports
+    /// in the status bar.
+    fn file_action(&mut self, a: FileAction, ctx: &egui::Context) {
+        let name = |p: &Path| file_name(p);
+        match a {
+            FileAction::Open(p) => self.open_file(&p),
+            FileAction::Create { dir, name, folder } => {
+                let made = if folder {
+                    fileops::create_folder(&dir, &name)
+                } else {
+                    fileops::create_file(&dir, &name)
+                };
+                match made {
+                    Ok(p) => {
+                        self.files_changed(std::slice::from_ref(&p), Some(&p));
+                        if !folder {
+                            self.open_file(&p);
+                            self.editors.focus_code();
+                        }
+                    }
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+            FileAction::Rename { from, name: to } => match fileops::rename(&from, &to) {
+                Ok(new) => {
+                    self.editors.path_moved(&from, &new);
+                    self.files_changed(&[from, new.clone()], Some(&new));
+                    self.set_status(format!("Renamed to {to}"), false);
+                }
+                Err(e) => self.set_status(e, true),
+            },
+            FileAction::Move { from, to } => {
+                if from.parent() == Some(to.as_path()) || from == to {
+                    return;
+                }
+                match fileops::move_into(&from, &to) {
+                    Ok(new) => {
+                        self.editors.path_moved(&from, &new);
+                        self.files_changed(&[from.clone(), new.clone()], Some(&new));
+                        self.set_status(format!("Moved {} to {}", name(&from), name(&to)), false);
+                    }
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+            FileAction::Copy { from, to } => match fileops::copy_into(&from, &to) {
+                Ok(new) => {
+                    self.files_changed(std::slice::from_ref(&new), Some(&new));
+                    self.set_status(format!("Copied to {}", name(&new)), false);
+                }
+                Err(e) => self.set_status(e, true),
+            },
+            FileAction::Delete(p) => self.confirm_delete = Some(p),
+            FileAction::Reveal(p) => {
+                if let Err(e) = fileops::reveal(&p) {
+                    self.set_status(e, true);
+                }
+            }
+            FileAction::CopyPath(p) => {
+                ctx.copy_text(p.display().to_string());
+                self.set_status("Copied the path", false);
+            }
+            FileAction::CopyRelativePath(p) => {
+                let root = self.folder.as_ref().map(|f| f.root.clone());
+                let rel = root
+                    .as_deref()
+                    .and_then(|r| p.strip_prefix(r).ok())
+                    .unwrap_or(&p);
+                ctx.copy_text(rel.display().to_string());
+                self.set_status("Copied the relative path", false);
+            }
+            FileAction::Terminal(dir) => {
+                self.show_output = true;
+                self.tabs.selected = output::TAB_TERMINAL;
+                match self.terminals.open(Some(&dir), ctx) {
+                    Ok(()) => self.terminals.focus(),
+                    Err(e) => self.set_status(e, true),
+                }
+            }
+        }
+    }
+
+    /// The tree reads these paths again now, rather than when the watcher reports them, and
+    /// shows `show`.
+    fn files_changed(&mut self, paths: &[PathBuf], show: Option<&Path>) {
+        if let Some(f) = self.folder.as_mut() {
+            f.files.on_changed(paths);
+            if let Some(p) = show {
+                f.files.reveal(p);
+            }
+        }
+    }
+
+    /// The Delete confirmation (§4.32): the file or folder goes to the Recycle Bin. Clean
+    /// tabs of it close; unsaved ones stay open with DELETED ON DISK.
+    fn confirm_delete_ui(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.confirm_delete.clone() else {
+            return;
+        };
+        let what = if p.is_dir() { "folder" } else { "file" };
+        let title = format!("Delete {}?", file_name(&p));
+        let body = format!("The {what} goes to the {BIN}, where you can restore it.");
+        if let Some(yes) = confirm_sheet(
+            ctx,
+            "delete-sheet",
+            "Delete",
+            &title,
+            &body,
+            &format!("Move to {BIN}"),
+        ) {
+            self.confirm_delete = None;
+            if !yes {
+                return;
+            }
+            match fileops::trash(std::slice::from_ref(&p)) {
+                Ok(()) => {
+                    self.editors.close_where(|_, b| b.path.starts_with(&p));
+                    self.files_changed(std::slice::from_ref(&p), None);
+                    self.set_status(format!("Moved {} to the {BIN}", file_name(&p)), false);
+                }
+                Err(e) => self.set_status(e, true),
+            }
+        }
+    }
+
+    /// What a tab's right-click menu asked for (§4.32).
+    fn tab_menu(&mut self, i: usize, m: TabMenu, ctx: &egui::Context) {
+        let Some(path) = self.editors.bufs.get(i).map(|b| b.path.clone()) else {
+            return;
+        };
+        let kept = match m {
+            TabMenu::Close => return,
+            TabMenu::CloseOthers => self.editors.close_where(|_, b| b.path != path),
+            TabMenu::CloseRight => self.editors.close_where(|j, _| j > i),
+            TabMenu::CloseAll => self.editors.close_where(|_, _| true),
+            TabMenu::CopyPath => return self.file_action(FileAction::CopyPath(path), ctx),
+            TabMenu::CopyRelativePath => {
+                return self.file_action(FileAction::CopyRelativePath(path), ctx);
+            }
+            TabMenu::RevealInTree => return self.reveal_in_files(&path),
+            TabMenu::Reveal => return self.file_action(FileAction::Reveal(path), ctx),
+        };
+        self.report_kept(kept);
+    }
+
+    fn report_kept(&mut self, kept: usize) {
+        match kept {
+            0 => {}
+            1 => self.set_status("1 tab with unsaved changes stayed open.", false),
+            n => self.set_status(format!("{n} tabs with unsaved changes stayed open."), false),
+        }
+    }
+
+    /// Shows `path` in the Files tree.
+    fn reveal_in_files(&mut self, path: &Path) {
+        if let Some(f) = self.folder.as_mut() {
+            self.show_side = true;
+            self.side_tab = 0;
+            f.files.reveal(path);
         }
     }
 
@@ -2369,6 +2662,9 @@ impl App {
             self.sheet = Some(Sheet::CloseTab(idx));
             self.sheet_error = None;
         }
+        if let Some((i, m)) = self.editors.tab_menu.take() {
+            self.tab_menu(i, m, ctx);
+        }
         if let Some(s) = self.editors.banner_ui(ui) {
             self.post(s);
         }
@@ -2432,14 +2728,80 @@ impl App {
             theme::TEXT_PRIMARY(),
         );
 
-        let w = (rect.right() - x0 - NOTCH - 48.0).clamp(160.0, 460.0);
+        let band = Rect::from_min_max(
+            pos2(x0 + NOTCH + 12.0, rect.top() + NOTCH + 1.0),
+            pos2(rect.right() - 12.0, rect.bottom() - 1.0),
+        );
+        // The Agent button (§4.32), at the right end: opens and closes the agent panel.
+        let mut right = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(band)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let kind = if self.show_agent {
+            PillKind::Primary
+        } else {
+            PillKind::Outlined
+        };
+        let key = self
+            .keymap
+            .keys_for(Command::ToggleAgentPanel)
+            .map(|k| format!(" ({})", crate::commands::format_keys(ui.ctx(), k)))
+            .unwrap_or_default();
+        let agent = paint::pill(&mut right, "Agent", kind, PillSize::Inline)
+            .on_hover_text(format!("Talk to an agent: Claude, Codex, Gemini{key}"));
+        if agent.clicked() {
+            self.run(Command::ToggleAgentPanel, &ui.ctx().clone());
+        }
+        // The menu bar (§4.32), right of the notch.
+        let mut bar = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(
+                    band.min,
+                    pos2(agent.rect.left() - 16.0, band.max.y),
+                ))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let mut picked = None;
+        // The bar's own rect spans the row: the last title's right edge is where it ends.
+        let mut menus_right = band.left();
+        egui::MenuBar::new().ui(&mut bar, |ui| {
+            for (title, items) in crate::commands::MENUS {
+                let r = ui.menu_button(*title, |ui| {
+                    for item in *items {
+                        let Some(c) = item else {
+                            ui.separator();
+                            continue;
+                        };
+                        let mut b = egui::Button::new(crate::commands::entry(*c).title);
+                        if let Some(k) = self.keymap.keys_for(*c) {
+                            b = b.shortcut_text(crate::commands::format_keys(ui.ctx(), k));
+                        }
+                        if ui.add(b).clicked() {
+                            picked = Some(*c);
+                        }
+                    }
+                });
+                menus_right = r.response.rect.right();
+            }
+        });
+        if let Some(c) = picked {
+            self.run(c, &ui.ctx().clone());
+        }
+        // The command field, after the menus.
+        let start = menus_right + 16.0;
+        let w = (agent.rect.left() - 16.0 - start).clamp(0.0, 460.0);
         let field = Rect::from_min_size(
             pos2(
-                x0 + NOTCH + 24.0,
+                start,
                 rect.top() + NOTCH + (rect.height() - NOTCH - 24.0) / 2.0,
             ),
             vec2(w, 24.0),
         );
+        if w < 140.0 {
+            // A narrow window: the menus (View > Show all commands) still reach the palette.
+            return;
+        }
         let resp = ui
             .interact(field, Id::unique("head-command"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2535,6 +2897,52 @@ impl App {
             ui.set_max_width(360.0);
             ui.add(egui::Label::new(RichText::new(body).color(theme::TEXT_SECONDARY())).wrap());
         });
+        if !big {
+            // §4.32: the first things to do in a folder, as buttons.
+            ui.add_space(16.0);
+            let mut picked = None;
+            let buttons = [
+                ("New file", Command::NewFile),
+                ("Open file", Command::OpenFile),
+                ("Go to file", Command::GoToFile),
+            ];
+            // Centred: measure the row, then lay it out from its left edge.
+            let w: f32 = buttons
+                .iter()
+                .map(|(l, _)| {
+                    let g = ui.fonts_mut(|f| {
+                        f.layout_job(paint::micro_job(
+                            l,
+                            Color32::PLACEHOLDER,
+                            theme::MICRO_TRACKING,
+                        ))
+                    });
+                    g.size().x + 22.0
+                })
+                .sum::<f32>()
+                + 8.0 * (buttons.len() - 1) as f32;
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (label, command) in buttons {
+                    let key = self
+                        .keymap
+                        .keys_for(command)
+                        .map(|k| crate::commands::format_keys(ctx, k));
+                    let r = paint::pill(ui, label, PillKind::Outlined, PillSize::Inline);
+                    let r = match key {
+                        Some(k) => r.on_hover_text(k),
+                        None => r,
+                    };
+                    if r.clicked() {
+                        picked = Some(command);
+                    }
+                }
+            });
+            if let Some(c) = picked {
+                self.run(c, ctx);
+            }
+        }
         if big {
             ui.add_space(20.0);
             if paint::hero_pill(ui, Id::unique("hero-open"), "Open folder").clicked() {
@@ -2931,13 +3339,13 @@ impl eframe::App for App {
                     }
                     let status = self.link_status();
                     let port = self.link.port();
-                    let mut names = vec![self.output.name.clone(), self.app_log.name.clone()];
+                    let mut names = vec![self.app_log.name.clone(), self.output.name.clone()];
                     names.extend(self.program_logs.iter().map(|o| o.name.clone()));
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     let mut channel = self.channel.min(names.len() - 1);
                     let shown = match channel {
-                        0 => &mut self.output,
-                        1 => &mut self.app_log,
+                        0 => &mut self.app_log,
+                        1 => &mut self.output,
                         n => &mut self.program_logs[n - 2],
                     };
                     let action = shown.ui(ui, &status, port, &names, &mut channel, &mut self.tabs);
@@ -2979,6 +3387,7 @@ impl eframe::App for App {
         self.sheet_ui(&ctx);
         self.confirm_replace_ui(&ctx);
         self.confirm_reject_ui(&ctx);
+        self.confirm_delete_ui(&ctx);
         self.confirm_edit_ui(&ctx);
         self.git_auth_ui(&ctx);
         self.diff_view_ui(&ctx);

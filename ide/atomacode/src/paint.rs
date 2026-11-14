@@ -744,6 +744,100 @@ pub fn check(painter: &Painter, center: Pos2, color: Color32, alpha: f32) {
     ));
 }
 
+/// The icons of the small toolbar and status-bar buttons (§4.32), about 14px.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Icon {
+    NewFile,
+    NewFolder,
+    Refresh,
+    Collapse,
+    SidePanel,
+    BottomPanel,
+    AgentPanel,
+}
+
+/// Paints `icon` centred on `c`.
+pub fn icon(p: &Painter, c: Pos2, icon: Icon, colour: Color32) {
+    let s = Stroke::new(1.3, colour);
+    let line =
+        |pts: &[(f32, f32)]| Shape::line(pts.iter().map(|&(x, y)| c + vec2(x, y)).collect(), s);
+    let plus = |at: Pos2| {
+        p.line_segment([at - vec2(3.0, 0.0), at + vec2(3.0, 0.0)], s);
+        p.line_segment([at - vec2(0.0, 3.0), at + vec2(0.0, 3.0)], s);
+    };
+    // A 14x11 window with one side filled: which panel the button shows.
+    let window = |strip: Rect| {
+        let r = Rect::from_center_size(c, vec2(14.0, 11.0));
+        p.rect_stroke(r, 0.0, s, StrokeKind::Inside);
+        p.rect_filled(strip.translate(r.min.to_vec2()), 0.0, colour);
+    };
+    match icon {
+        Icon::NewFile => {
+            p.add(line(&[(2.0, -6.5), (-5.0, -6.5), (-5.0, 6.5), (0.5, 6.5)]));
+            p.add(line(&[(2.0, -6.5), (5.0, -3.5), (5.0, 0.5)]));
+            plus(c + vec2(4.0, 4.0));
+        }
+        Icon::NewFolder => {
+            p.add(line(&[
+                (0.5, 5.5),
+                (-7.0, 5.5),
+                (-7.0, -5.0),
+                (-2.5, -5.0),
+                (-1.0, -3.2),
+                (7.0, -3.2),
+                (7.0, 0.5),
+            ]));
+            plus(c + vec2(4.5, 4.0));
+        }
+        Icon::Refresh => {
+            let pts = (0..=20)
+                .map(|i| {
+                    let a = -0.4 * PI + 1.7 * PI * i as f32 / 20.0;
+                    c + 5.0 * vec2(a.cos(), a.sin())
+                })
+                .collect();
+            p.add(Shape::line(pts, s));
+            let tip = c + 5.0 * vec2((-0.4 * PI).cos(), (-0.4 * PI).sin());
+            p.add(Shape::line(
+                vec![tip + vec2(-3.5, -1.0), tip, tip + vec2(-0.5, 3.5)],
+                s,
+            ));
+        }
+        Icon::Collapse => {
+            let r = Rect::from_center_size(c, vec2(12.0, 12.0));
+            p.rect_stroke(r, 0.0, s, StrokeKind::Inside);
+            p.line_segment([c - vec2(3.0, 0.0), c + vec2(3.0, 0.0)], s);
+        }
+        Icon::SidePanel => window(Rect::from_min_size(Pos2::ZERO, vec2(4.5, 11.0))),
+        Icon::BottomPanel => window(Rect::from_min_size(pos2(0.0, 6.5), vec2(14.0, 4.5))),
+        Icon::AgentPanel => window(Rect::from_min_size(pos2(9.5, 0.0), vec2(4.5, 11.0))),
+    }
+}
+
+/// A small square ghost button at `rect` with `icon` and the tooltip `tip` (§4.32). `on`
+/// draws it selected (a panel that is shown).
+pub fn icon_button(ui: &mut Ui, rect: Rect, id: Id, glyph: Icon, tip: &str, on: bool) -> Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    named(&resp, egui::Role::Button, tip, true);
+    let p = ui.painter();
+    if resp.hovered() || on {
+        p.rect_filled(rect, 0.0, theme::BG_RAISED());
+    }
+    let colour = if resp.hovered() || on {
+        theme::TEXT_PRIMARY()
+    } else {
+        theme::TEXT_SECONDARY()
+    };
+    icon(p, rect.center(), glyph, colour);
+    if resp.has_focus() {
+        focus_ring(p, rect, 0.0);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.on_hover_text(tip)
+}
+
 /// Down chevron, 8px wide, 1.5px (the "new lines" chip).
 pub fn down_chevron(painter: &Painter, center: Pos2, color: Color32) {
     let pts = vec![

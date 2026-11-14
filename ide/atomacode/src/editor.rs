@@ -90,6 +90,23 @@ pub struct Editors {
     find: FindBar,
     /// The open folder: tab tooltips show paths relative to it.
     pub root: Option<PathBuf>,
+    /// What a tab's right-click menu asked for, for the app to take (§4.32).
+    pub tab_menu: Option<(usize, TabMenu)>,
+}
+
+/// A tab's right-click menu (§4.32).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabMenu {
+    Close,
+    CloseOthers,
+    CloseRight,
+    CloseAll,
+    CopyPath,
+    CopyRelativePath,
+    /// Show it in the Files tree.
+    RevealInTree,
+    /// Show it in Explorer or Finder.
+    Reveal,
 }
 
 /// The banner variant for the active buffer (§4.10).
@@ -111,7 +128,76 @@ impl Editors {
             shown_active: None,
             find: FindBar::default(),
             root: None,
+            tab_menu: None,
         }
+    }
+
+    /// A file or folder moved or was renamed from `from` to `to` (§4.32): tabs of it, or of
+    /// files inside it, follow with their text, undo history and unsaved edits.
+    pub fn path_moved(&mut self, from: &Path, to: &Path) {
+        for b in &mut self.bufs {
+            let Ok(rest) = b.path.strip_prefix(from) else {
+                continue;
+            };
+            let new = if rest.as_os_str().is_empty() {
+                to.to_path_buf()
+            } else {
+                to.join(rest)
+            };
+            // A new view: its id, label and comment token come from the path.
+            let top = b.view.scroll_top();
+            b.view = view_for(&new, &self.comments);
+            b.view.scroll_to(top);
+            b.path = new;
+        }
+        for p in &mut self.mru {
+            if let Ok(rest) = p.strip_prefix(from) {
+                *p = if rest.as_os_str().is_empty() {
+                    to.to_path_buf()
+                } else {
+                    to.join(rest)
+                };
+            }
+        }
+    }
+
+    /// Closes the clean tabs `which` picks. Dirty ones stay open; returns how many.
+    pub fn close_where(&mut self, which: impl Fn(usize, &Buffer) -> bool) -> usize {
+        let mut kept_dirty = 0;
+        for i in (0..self.bufs.len()).rev() {
+            if which(i, &self.bufs[i]) {
+                if self.bufs[i].dirty {
+                    kept_dirty += 1;
+                } else {
+                    self.close(i);
+                }
+            }
+        }
+        kept_dirty
+    }
+
+    /// Save as (§4.32): writes the active buffer to `to`, and the tab becomes that file. A
+    /// clean tab already showing `to` closes; a dirty one makes this refuse.
+    pub fn save_as(&mut self, to: &Path) -> Result<Status, String> {
+        let i = self.active.ok_or("No file is open.")?;
+        if let Some(j) = self.find(to).filter(|&j| j != i) {
+            if self.bufs[j].dirty {
+                return Err(format!(
+                    "{} is open with unsaved changes. Save or close it first.",
+                    file_name(to)
+                ));
+            }
+            self.close(j);
+        }
+        let i = self.active.ok_or("No file is open.")?;
+        let from = self.bufs[i].path.clone();
+        self.path_moved(&from, to);
+        let s = self.save(i);
+        if s.error {
+            self.path_moved(to, &from);
+            return Err(s.text);
+        }
+        Ok(s)
     }
 
     /// The language registry's line-comment tokens by extension (M12), for open buffers too.
@@ -729,7 +815,8 @@ impl Editors {
                         ) {
                             TabAction::None => {}
                             TabAction::Activate => activate = Some(i),
-                            TabAction::Close => close = Some(i),
+                            TabAction::Close | TabAction::Menu(TabMenu::Close) => close = Some(i),
+                            TabAction::Menu(m) => self.tab_menu = Some((i, m)),
                         }
                         if active && self.shown_active != Some(i) {
                             ui.scroll_to_rect(ui.min_rect(), None);
@@ -987,6 +1074,36 @@ enum TabAction {
     None,
     Activate,
     Close,
+    Menu(TabMenu),
+}
+
+#[cfg(windows)]
+const REVEAL: &str = "Reveal in File Explorer";
+#[cfg(target_os = "macos")]
+const REVEAL: &str = "Reveal in Finder";
+#[cfg(all(unix, not(target_os = "macos")))]
+const REVEAL: &str = "Open containing folder";
+
+/// A tab's right-click menu (§4.32).
+fn tab_menu(ui: &mut Ui, in_folder: bool) -> Option<TabMenu> {
+    let mut pick = None;
+    let mut item = |ui: &mut Ui, label: &str, m: TabMenu| {
+        if ui.button(label).clicked() {
+            pick = Some(m);
+        }
+    };
+    item(ui, "Close", TabMenu::Close);
+    item(ui, "Close others", TabMenu::CloseOthers);
+    item(ui, "Close to the right", TabMenu::CloseRight);
+    item(ui, "Close all", TabMenu::CloseAll);
+    ui.separator();
+    item(ui, "Copy path", TabMenu::CopyPath);
+    if in_folder {
+        item(ui, "Copy relative path", TabMenu::CopyRelativePath);
+        item(ui, "Reveal in Files", TabMenu::RevealInTree);
+    }
+    item(ui, REVEAL, TabMenu::Reveal);
+    pick
 }
 
 /// One tab pill (§4.9): label, optional parent-folder suffix, and the right slot. The
@@ -1126,8 +1243,13 @@ fn tab(
         .and_then(|r| b.path.strip_prefix(r).ok())
         .unwrap_or(&b.path);
     resp.clone().on_hover_text(shown.display().to_string());
+    let in_folder = root.is_some_and(|r| b.path.starts_with(r));
+    let mut menu = None;
+    resp.context_menu(|ui| menu = tab_menu(ui, in_folder));
 
-    if (shows_x && slot_resp.clicked()) || resp.middle_clicked() {
+    if let Some(m) = menu {
+        TabAction::Menu(m)
+    } else if (shows_x && slot_resp.clicked()) || resp.middle_clicked() {
         TabAction::Close
     } else if resp.clicked() || slot_resp.clicked() {
         TabAction::Activate
@@ -1244,6 +1366,45 @@ mod tests {
         let b = &mut e.bufs[e.active.unwrap()];
         b.text.insert(s, 0.0);
         b.dirty = true;
+    }
+
+    #[test]
+    fn tabs_follow_moves_close_where_and_save_as() {
+        let d = TempDir::new("moves");
+        fs::create_dir(d.0.join("src")).unwrap();
+        let a = d.0.join("src").join("a.luau");
+        fs::write(&a, b"a\r\n").unwrap();
+        let b = d.file("b.luau", b"b\n");
+        let mut e = Editors::new();
+        e.open(&a).unwrap();
+        type_into(&mut e, "edit ");
+        e.open(&b).unwrap();
+
+        // The folder moves: the dirty tab inside follows with its unsaved text.
+        let lib = d.0.join("lib");
+        fs::rename(d.0.join("src"), &lib).unwrap();
+        e.path_moved(&d.0.join("src"), &lib);
+        assert_eq!(e.bufs[0].path, lib.join("a.luau"));
+        assert!(e.bufs[0].dirty);
+        assert_eq!(e.bufs[0].text.text(), "edit a\r\n");
+        assert_eq!(e.bufs[1].path, b, "others stay");
+
+        // Close all: the dirty tab stays.
+        assert_eq!(e.close_where(|_, _| true), 1);
+        assert_eq!(e.bufs.len(), 1);
+
+        // Save as: the tab becomes the new file, written whole; the old one is untouched.
+        let c = d.0.join("c.luau");
+        e.active = Some(0);
+        let s = e.save_as(&c).unwrap();
+        assert!(!s.error);
+        assert_eq!(e.bufs[0].path, c);
+        assert!(!e.bufs[0].dirty);
+        assert_eq!(fs::read(&c).unwrap(), b"edit a\r\n");
+        assert_eq!(fs::read(lib.join("a.luau")).unwrap(), b"a\r\n");
+        // Into a folder that doesn't exist: refused, and the tab keeps its file.
+        assert!(e.save_as(&d.0.join("nope").join("x.luau")).is_err());
+        assert_eq!(e.bufs[0].path, c);
     }
 
     #[test]

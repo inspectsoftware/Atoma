@@ -32,6 +32,18 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Replace all replaces at most the first 10,000 matches (`find.rs`, `MAX_MATCHES`).
   - A match never spans a line break, in regex mode too. That is by design (§4.21), but a pattern like `a\nb` finds nothing.
 
+## AtomaCode file operations and menus (§4.32)
+
+- **The Files tree selects one row at a time.** Cut, copy, delete and drag act on one file or folder; there is no Ctrl+click or Shift+click selection.
+- **Moving needs a plain rename** (`fileops.rs`, `shortcut:`). A move to another drive fails with the OS error. The tree only moves things inside the open folder, so this shows only for a folder that spans drives through a junction or mount.
+- **Files dragged in from Explorer or Finder aren't taken.** Only rows dragged inside the tree move.
+- **Paste uses AtomaCode's own clipboard.** Files copied in Explorer don't paste into the tree. A paste also runs when the OS clipboard holds any text, because egui reports Ctrl+V only then; Cut and Copy put the path there, so that is the usual case.
+- **The name field opens with the caret after the name,** not with the name selected (the egui 0.37 limit the rename-symbol field also has).
+- **A name field whose folder was deleted meanwhile stays invisible** until New file, New folder or Rename is used again.
+- **Open file has no default shortcut.** Ctrl+O stays Open folder, as before. `keymap.toml` can bind `open_file`.
+- **The Recycle Bin delete is tested by hand only** (`fileops.rs`, ignored test `trash_removes_the_file`). It passed on Windows 10 19044 on 2026-11-14. macOS and Linux run it only if someone runs the ignored test.
+- **The menu bar's Edit menu has no Undo, Cut, Copy or Paste items.** Those are editor keys, not registry commands (§7).
+
 ## AtomaCode search, Go to file and layout v2 (ADR 0008)
 
 - **The first time search results are drawn, one frame takes about 20 ms.** egui rasterizes the glyphs of the new text in that frame. Measured: 19.1 and 20.7 ms on the first draw. Once the glyphs are rasterized, the worst frame while 10,000 results stream in is 10.9 ms (`search.rs`, `bench_search_10k_files`).

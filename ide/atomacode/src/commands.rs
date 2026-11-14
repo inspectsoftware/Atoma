@@ -79,6 +79,161 @@ pub enum Command {
     RunTask,
     /// Ctrl+Shift+B: the default task, else the task list.
     RunBuildTask,
+    /// §4.32: files, tabs and the window.
+    NewFile,
+    NewFolder,
+    OpenFile,
+    SaveAs,
+    CloseOtherTabs,
+    CloseAllTabs,
+    /// Renames the active file (in the Files tree); F2 there.
+    RenameFile,
+    RevealInFiles,
+    RevealInOs,
+    CopyPath,
+    CopyRelativePath,
+    Quit,
+}
+
+/// The menu bar (§4.32): each menu's title and its commands, `None` for a separator. The
+/// items take their titles and shortcuts from the registry and the keymap.
+pub const MENUS: &[(&str, &[Option<Command>])] = {
+    use Command::*;
+    &[
+        (
+            "File",
+            &[
+                Some(NewFile),
+                Some(NewFolder),
+                None,
+                Some(OpenFile),
+                Some(OpenFolder),
+                None,
+                Some(Save),
+                Some(SaveAs),
+                Some(SaveAll),
+                None,
+                Some(CloseTab),
+                Some(CloseOtherTabs),
+                Some(CloseAllTabs),
+                None,
+                Some(RenameFile),
+                Some(RevealInFiles),
+                Some(RevealInOs),
+                Some(CopyPath),
+                Some(CopyRelativePath),
+                None,
+                Some(OpenSettings),
+                Some(OpenWorkspaceSettings),
+                Some(TrustFolder),
+                None,
+                Some(Quit),
+            ],
+        ),
+        (
+            "Edit",
+            &[
+                Some(Find),
+                Some(Replace),
+                Some(FindNext),
+                Some(FindPrev),
+                Some(ShowSearch),
+                None,
+                Some(TriggerSuggest),
+                Some(ShowHover),
+                Some(Rename),
+                Some(CodeActions),
+                Some(FormatDocument),
+                None,
+                Some(FoldAll),
+                Some(UnfoldAll),
+            ],
+        ),
+        (
+            "View",
+            &[
+                Some(Palette),
+                None,
+                Some(ToggleSide),
+                Some(ToggleOutput),
+                Some(ToggleAgentPanel),
+                None,
+                Some(ShowFiles),
+                Some(ShowInstances),
+                Some(ShowSearch),
+                Some(ShowSourceControl),
+                None,
+                Some(ShowProblems),
+                Some(FocusOutput),
+                Some(ShowTerminal),
+            ],
+        ),
+        (
+            "Go",
+            &[
+                Some(GoToFile),
+                Some(GoToLine),
+                Some(GoToSymbol),
+                Some(GoToWorkspaceSymbol),
+                None,
+                Some(GoToDefinition),
+                Some(FindReferences),
+                None,
+                Some(NextTab),
+                Some(PrevTab),
+                Some(RecentTab),
+                None,
+                Some(NextLocation),
+                Some(PrevLocation),
+            ],
+        ),
+        (
+            "Run",
+            &[
+                Some(RunBuildTask),
+                Some(RunTask),
+                None,
+                Some(NewTerminal),
+                Some(KillTerminal),
+            ],
+        ),
+        (
+            "Git",
+            &[
+                Some(ShowSourceControl),
+                Some(SwitchBranch),
+                None,
+                Some(StageHunk),
+                Some(DiscardHunk),
+                None,
+                Some(GitFetch),
+                Some(GitPull),
+                Some(GitPush),
+                None,
+                Some(BlameLine),
+                Some(DiffHead),
+            ],
+        ),
+        ("Agent", &[Some(ToggleAgentPanel), Some(AgentSlash)]),
+        (
+            "Help",
+            &[
+                Some(Palette),
+                Some(OpenKeymap),
+                None,
+                Some(RestartLanguageServer),
+                Some(DownloadDefinitions),
+            ],
+        ),
+    ]
+};
+
+/// The registry entry of `command`.
+pub fn entry(command: Command) -> &'static Entry {
+    COMMANDS
+        .iter()
+        .find(|e| e.command == command)
+        .expect("every command is in the registry")
 }
 
 /// One registry row: the command, its stable id (keymap files name it, so renaming one
@@ -447,6 +602,78 @@ pub const COMMANDS: &[Entry] = &[
         command: Command::UnfoldAll,
         id: "unfold_all",
         title: "Unfold all",
+        keys: &[],
+    },
+    Entry {
+        command: Command::NewFile,
+        id: "new_file",
+        title: "New file",
+        keys: &[key(CMD, Key::N)],
+    },
+    Entry {
+        command: Command::NewFolder,
+        id: "new_folder",
+        title: "New folder",
+        keys: &[],
+    },
+    Entry {
+        command: Command::OpenFile,
+        id: "open_file",
+        title: "Open file…",
+        keys: &[],
+    },
+    Entry {
+        command: Command::SaveAs,
+        id: "save_as",
+        title: "Save as…",
+        keys: &[key(CMD_SHIFT, Key::S)],
+    },
+    Entry {
+        command: Command::CloseOtherTabs,
+        id: "close_other_tabs",
+        title: "Close other tabs",
+        keys: &[],
+    },
+    Entry {
+        command: Command::CloseAllTabs,
+        id: "close_all_tabs",
+        title: "Close all tabs",
+        keys: &[],
+    },
+    Entry {
+        command: Command::RenameFile,
+        id: "rename_file",
+        title: "Rename file…",
+        keys: &[],
+    },
+    Entry {
+        command: Command::RevealInFiles,
+        id: "reveal_in_files",
+        title: "Reveal active file in Files",
+        keys: &[],
+    },
+    Entry {
+        command: Command::RevealInOs,
+        id: "reveal_in_os",
+        title: "Reveal active file in the file manager",
+        keys: &[],
+    },
+    Entry {
+        command: Command::CopyPath,
+        id: "copy_path",
+        title: "Copy path of active file",
+        keys: &[],
+    },
+    Entry {
+        command: Command::CopyRelativePath,
+        id: "copy_relative_path",
+        title: "Copy relative path of active file",
+        keys: &[],
+    },
+    Entry {
+        command: Command::Quit,
+        id: "quit",
+        title: "Exit",
         keys: &[],
     },
 ];
@@ -1354,6 +1581,20 @@ mod tests {
         assert!(pos(key(CMD_SHIFT, Key::Tab)) < pos(key(CMD, Key::Tab)));
         assert!(pos(key(SHIFT, Key::F3)) < pos(key(NONE, Key::F3)));
         assert!(pos(key(SHIFT, Key::F8)) < pos(key(NONE, Key::F8)));
+        assert!(
+            pos(key(CMD_SHIFT, Key::S)) < pos(key(CMD, Key::S)),
+            "Save as before Save"
+        );
+    }
+
+    #[test]
+    fn menus_name_registry_commands() {
+        for (title, items) in MENUS {
+            assert!(!items.is_empty(), "{title}");
+            for c in items.iter().flatten() {
+                assert!(!entry(*c).title.is_empty());
+            }
+        }
     }
 
     #[test]

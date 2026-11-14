@@ -14,7 +14,7 @@ use egui::{
 };
 use notify::{EventKind, RecursiveMode, Watcher as _};
 
-use crate::paint::{self, ClassGlyph, FileGlyph};
+use crate::paint::{self, ClassGlyph, FileGlyph, Icon};
 use crate::theme;
 
 /// Watches the open folder recursively (`notify`) on its own thread.
@@ -153,6 +153,10 @@ pub enum TreeAction {
 
 pub const ROW_H: f32 = theme::TREE_ROW;
 
+/// Called for each drawn row with its response: the Files tree adds its menus, drag and
+/// drop, and the naming field this way (§4.32).
+pub type RowExtra<'a> = &'a mut dyn FnMut(&mut Ui, usize, &egui::Response);
+
 /// Draws `rows` in a vertical scroll area with 22px rows, a keyboard cursor and the §7
 /// tree keys while focused. `cursor` is the cursor row index (kept by the caller by key).
 pub fn tree_ui(
@@ -161,6 +165,20 @@ pub fn tree_ui(
     rows: &[TreeRow<'_>],
     cursor: &mut Option<usize>,
     want_focus: &mut bool,
+) -> Option<TreeAction> {
+    tree_ui_with(ui, id, rows, cursor, want_focus, false, None)
+}
+
+/// [`tree_ui`], plus `reveal` (scroll the cursor's row into view even if it didn't move)
+/// and `extra` (rows can then be dragged too).
+pub fn tree_ui_with(
+    ui: &mut Ui,
+    id: Id,
+    rows: &[TreeRow<'_>],
+    cursor: &mut Option<usize>,
+    want_focus: &mut bool,
+    reveal: bool,
+    mut extra: Option<RowExtra<'_>>,
 ) -> Option<TreeAction> {
     let area = ui.available_rect_before_wrap();
     let focus = ui.interact(area, id, Sense::focusable_noninteractive());
@@ -186,7 +204,7 @@ pub fn tree_ui(
     let mut area_scroll = ScrollArea::vertical()
         .id_salt(id.with("scroll"))
         .auto_shrink([false; 2]);
-    if let Some(c) = cursor.filter(|_| *cursor != before) {
+    if let Some(c) = cursor.filter(|_| *cursor != before || reveal) {
         // Keep the keyboard cursor in view: clamp the offset around its row.
         let state = egui::scroll_area::State::load(ui.ctx(), ui.scope_id().with(id.with("scroll")));
         let view_h = area.height();
@@ -208,6 +226,8 @@ pub fn tree_ui(
                 vec2(ui.available_width(), ROW_H),
                 if r.message {
                     Sense::hover()
+                } else if extra.is_some() {
+                    Sense::click_and_drag()
                 } else {
                     Sense::click()
                 },
@@ -215,6 +235,12 @@ pub fn tree_ui(
             paint_row(ui, rect, r, resp.hovered(), *cursor == Some(i), focused);
             if !r.message {
                 paint::named(&resp, egui::Role::TreeItem, r.label, true);
+            }
+            if let Some(f) = extra.as_mut() {
+                f(ui, i, &resp);
+            }
+            if resp.secondary_clicked() {
+                *cursor = Some(i);
             }
             let resp = match &r.tooltip {
                 Some(t) => resp.on_hover_text(t),
@@ -498,15 +524,85 @@ pub struct FileTree {
     /// Directories the watcher changed since they were read: read again.
     stale: HashSet<PathBuf>,
     reads: (Sender<Read>, Receiver<Read>),
+    /// The name being typed for a new file or folder, or a rename (§4.32).
+    naming: Option<Naming>,
+    /// What Cut or Copy put aside for Paste: the path, and whether it was cut.
+    clip: Option<(PathBuf, bool)>,
+    /// Scroll the cursor's row into view once it is listed (reveal, a new file).
+    reveal: bool,
 }
 
 /// A finished directory read.
 type Read = (PathBuf, Listing);
 
-/// One flattened row: an entry, or a message under a folder that could not be read.
+/// What a name typed into the tree is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameFor {
+    File,
+    Folder,
+    Rename(PathBuf),
+}
+
+/// The inline name field: what it is for, the folder it goes in, the text so far.
+struct Naming {
+    what: NameFor,
+    dir: PathBuf,
+    text: String,
+    focus: bool,
+}
+
+/// What the Files tree asks the app to do (§4.32). The app does the file system work, so
+/// open tabs follow and the status bar reports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileAction {
+    Open(PathBuf),
+    Create {
+        dir: PathBuf,
+        name: String,
+        folder: bool,
+    },
+    Rename {
+        from: PathBuf,
+        name: String,
+    },
+    /// Move `from` into the folder `to`.
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Copy `from` into the folder `to`.
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// Asks first, then moves it to the Recycle Bin.
+    Delete(PathBuf),
+    Reveal(PathBuf),
+    CopyPath(PathBuf),
+    CopyRelativePath(PathBuf),
+    /// A new terminal in this folder.
+    Terminal(PathBuf),
+}
+
+/// What the tree's own menus, toolbar and keys asked for this frame.
+enum Intent {
+    Act(FileAction),
+    New(PathBuf, bool),
+    Rename(PathBuf),
+    Clip(PathBuf, bool),
+    Paste(PathBuf),
+    Commit,
+    Cancel,
+    Collapse,
+    Refresh,
+}
+
+/// One flattened row: an entry, a message under a folder that could not be read, or the
+/// name field.
 enum Flat<'a> {
     Entry(usize, &'a Entry),
     Message(usize, String),
+    Naming(usize),
 }
 
 impl FileTree {
@@ -521,7 +617,100 @@ impl FileTree {
             pending: HashMap::new(),
             stale: HashSet::new(),
             reads: channel(),
+            naming: None,
+            clip: None,
+            reveal: false,
         }
+    }
+
+    /// The folder a new file goes in: the cursor's folder, or the folder the cursor's file
+    /// is in, else the root.
+    fn target_dir(&self) -> PathBuf {
+        match &self.cursor {
+            Some(p) if p.is_dir() => p.clone(),
+            Some(p) => p.parent().unwrap_or(&self.root).to_path_buf(),
+            None => self.root.clone(),
+        }
+    }
+
+    /// Opens the name field for a new file (or folder) in the cursor's folder (§4.32).
+    pub fn start_new(&mut self, folder: bool) {
+        let dir = self.target_dir();
+        self.start_new_in(dir, folder);
+    }
+
+    fn start_new_in(&mut self, dir: PathBuf, folder: bool) {
+        let dir = if dir.starts_with(&self.root) {
+            dir
+        } else {
+            self.root.clone()
+        };
+        self.expand_to(&dir);
+        if dir != self.root {
+            self.expanded.insert(dir.clone());
+            self.cursor = Some(dir.clone());
+            self.reveal = true;
+        }
+        self.naming = Some(Naming {
+            what: if folder {
+                NameFor::Folder
+            } else {
+                NameFor::File
+            },
+            dir,
+            text: String::new(),
+            focus: true,
+        });
+    }
+
+    /// Opens the name field over the cursor's row, to rename it (F2).
+    pub fn start_rename(&mut self) {
+        if let Some(p) = self.cursor.clone().filter(|p| *p != self.root) {
+            self.start_rename_of(p);
+        }
+    }
+
+    fn start_rename_of(&mut self, p: PathBuf) {
+        let Some(dir) = p.parent().map(Path::to_path_buf) else {
+            return;
+        };
+        self.naming = Some(Naming {
+            text: p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            what: NameFor::Rename(p),
+            dir,
+            focus: true,
+        });
+    }
+
+    /// Expands every folder between the root and `path`'s parent.
+    fn expand_to(&mut self, path: &Path) {
+        let mut p = path.parent();
+        while let Some(d) = p.filter(|d| d.starts_with(&self.root) && *d != self.root) {
+            self.expanded.insert(d.to_path_buf());
+            p = d.parent();
+        }
+    }
+
+    /// Shows `path` in the tree: its folders expanded, the cursor on it, scrolled into view.
+    pub fn reveal(&mut self, path: &Path) {
+        if !path.starts_with(&self.root) || path == self.root {
+            return;
+        }
+        self.expand_to(path);
+        self.cursor = Some(path.to_path_buf());
+        self.reveal = true;
+    }
+
+    pub fn collapse_all(&mut self) {
+        self.expanded.clear();
+    }
+
+    /// Reads every listed folder again.
+    pub fn refresh(&mut self) {
+        self.stale.extend(self.dirs.keys().cloned());
     }
 
     /// The watcher saw these paths change: re-read the read directories that contain them.
@@ -582,14 +771,34 @@ impl FileTree {
         }
     }
 
-    fn flatten(&self) -> Vec<Flat<'_>> {
-        fn walk<'a>(t: &'a FileTree, dir: &Path, depth: usize, out: &mut Vec<Flat<'a>>) {
+    /// The visible rows. `naming` adds the name field: first in its folder for a new file
+    /// or folder, in place of the row for a rename.
+    fn flatten(&self, naming: Option<&Naming>) -> Vec<Flat<'_>> {
+        fn walk<'a>(
+            t: &'a FileTree,
+            naming: Option<&Naming>,
+            dir: &Path,
+            depth: usize,
+            out: &mut Vec<Flat<'a>>,
+        ) {
+            if let Some(n) = naming
+                && n.dir == dir
+                && !matches!(n.what, NameFor::Rename(_))
+            {
+                out.push(Flat::Naming(depth));
+            }
             match t.dirs.get(dir) {
                 Some(Ok(entries)) => {
                     for e in entries {
-                        out.push(Flat::Entry(depth, e));
+                        let renaming =
+                            naming.is_some_and(|n| n.what == NameFor::Rename(e.path.clone()));
+                        out.push(if renaming {
+                            Flat::Naming(depth)
+                        } else {
+                            Flat::Entry(depth, e)
+                        });
                         if e.is_dir && t.expanded.contains(&e.path) {
-                            walk(t, &e.path, depth + 1, out);
+                            walk(t, naming, &e.path, depth + 1, out);
                         }
                     }
                 }
@@ -603,49 +812,99 @@ impl FileTree {
             }
         }
         let mut out = Vec::new();
-        walk(self, &self.root, 0, &mut out);
+        walk(self, naming, &self.root, 0, &mut out);
         out
     }
 
-    /// Draws the label row (the folder name as a micro label) and the tree. Returns a file
-    /// the user asked to open (click or Enter). `active` is the file shown in the active
-    /// tab (label in `TEXT_PRIMARY`); `is_dirty` marks rows with a 5px dot. Handles the
-    /// empty-folder and unreadable-folder states (§5) and the keyboard keys of §7
-    /// (Up/Down/Left/Right/Enter/Space/Home/End) while focused.
+    /// Draws the label row (the folder name and the toolbar, §4.32) and the tree. Returns what
+    /// the user asked for: a file to open (click or Enter), or a file operation from the
+    /// toolbar, a menu, the name field, a drag or a key. `active` is the file shown in the
+    /// active tab (label in `TEXT_PRIMARY`); `is_dirty` marks rows with a 5px dot. Handles the
+    /// empty-folder and unreadable-folder states (§5), the keys of §7 while focused
+    /// (Up/Down/Left/Right/Enter/Space/Home/End), and Delete and Ctrl+X/C/V (§4.32).
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         active: Option<&Path>,
         is_dirty: &dyn Fn(&Path) -> bool,
         git: &dyn Fn(&Path) -> Option<(char, Color32)>,
-    ) -> Option<PathBuf> {
+    ) -> Option<FileAction> {
         self.load_visible(ui.ctx());
-        let mut want_focus = std::mem::take(&mut self.want_focus);
         let name = self
             .root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| self.root.display().to_string());
-        label_row(ui, &format!("Files · {name}"));
+        let mut intents = Vec::new();
+        self.toolbar_row(ui, &name, &mut intents);
+        // Under the rows: a row's own menu and drop win, since egui hits the widget added last.
+        let area = ui.available_rect_before_wrap();
+        let bg = ui.interact(area, self.id.with("bg"), Sense::click());
+        let (root, can_paste) = (self.root.clone(), self.clip.is_some());
+        bg.context_menu(|ui| background_menu(ui, &root, can_paste, &mut intents));
+        let mut out = None;
         match self.dirs.get(&self.root) {
             None => {
                 if let Some(since) = self.pending.get(&self.root) {
                     loading_row(ui, "Reading folder…", *since);
                 }
-                return None;
             }
             Some(Err(e)) => {
                 empty_state(ui, None, &[&format!("Can't read this folder ({e})")], None);
-                return None;
             }
-            Some(Ok(entries)) if entries.is_empty() => {
-                empty_state(ui, None, &["This folder is empty."], None);
-                return None;
+            Some(Ok(entries)) if entries.is_empty() && self.naming.is_none() => {
+                empty_state(
+                    ui,
+                    None,
+                    &[
+                        "This folder is empty.",
+                        "Right-click or use the buttons above to add a file.",
+                    ],
+                    None,
+                );
             }
-            _ => {}
+            _ => out = self.rows_ui(ui, active, is_dirty, git, &mut intents),
         }
+        if let Some(p) = bg.dnd_release_payload::<PathBuf>() {
+            intents.push(Intent::Act(FileAction::Move {
+                from: (*p).clone(),
+                to: root,
+            }));
+        }
+        drag_label(ui.ctx(), self.id);
+        if ui.memory(|m| m.has_focus(self.id)) {
+            self.keys(ui, &mut intents);
+        }
+        for i in intents {
+            if let Some(a) = self.apply(ui.ctx(), i) {
+                out = Some(a);
+            }
+        }
+        out
+    }
 
-        let flat = self.flatten();
+    /// The tree's rows with the name field, menus and drag and drop.
+    fn rows_ui(
+        &mut self,
+        ui: &mut Ui,
+        active: Option<&Path>,
+        is_dirty: &dyn Fn(&Path) -> bool,
+        git: &dyn Fn(&Path) -> Option<(char, Color32)>,
+        intents: &mut Vec<Intent>,
+    ) -> Option<FileAction> {
+        let mut want_focus = std::mem::take(&mut self.want_focus);
+        let mut naming = self.naming.take();
+        let naming_glyph = match &naming {
+            Some(Naming {
+                what: NameFor::Folder,
+                ..
+            }) => RowGlyph::None,
+            Some(n) if Path::new(&n.dir).join(&n.text).is_dir() => RowGlyph::None,
+            Some(n) => RowGlyph::File(FileGlyph::for_path(Path::new(&n.text))),
+            None => RowGlyph::None,
+        };
+        let flat = self.flatten(naming.as_ref());
+        let mut glyph = Some(naming_glyph);
         let rows: Vec<TreeRow<'_>> = flat
             .iter()
             .map(|f| match f {
@@ -693,6 +952,21 @@ impl FileTree {
                     badge: None,
                     git: None,
                 },
+                Flat::Naming(depth) => TreeRow {
+                    depth: *depth,
+                    label: "",
+                    colour: theme::TEXT_PRIMARY(),
+                    glyph: glyph.take().unwrap_or(RowGlyph::None),
+                    expandable: false,
+                    expanded: false,
+                    dirty: false,
+                    openable: false,
+                    tooltip: None,
+                    message: false,
+                    job: None,
+                    badge: None,
+                    git: None,
+                },
             })
             .collect();
         let path_of = |i: usize| match flat.get(i) {
@@ -703,17 +977,40 @@ impl FileTree {
             flat.iter()
                 .position(|f| matches!(f, Flat::Entry(_, e) if &e.path == c))
         });
-        let action = tree_ui(ui, self.id, &rows, &mut cursor, &mut want_focus);
+        let reveal = self.reveal && cursor.is_some();
+        let (id, root, can_paste) = (self.id, self.root.clone(), self.clip.is_some());
+        let mut extra = |ui: &mut Ui, i: usize, resp: &egui::Response| match &flat[i] {
+            Flat::Entry(_, e) => entry_extra(ui, resp, e, &root, can_paste, intents),
+            Flat::Naming(depth) => {
+                if let Some(n) = naming.as_mut() {
+                    naming_field(ui, id, resp.rect, *depth, n, intents);
+                }
+            }
+            Flat::Message(..) => {}
+        };
+        let action = tree_ui_with(
+            ui,
+            id,
+            &rows,
+            &mut cursor,
+            &mut want_focus,
+            reveal,
+            Some(&mut extra),
+        );
         let new_cursor = cursor.and_then(path_of);
         let target = action.and_then(|a| match a {
             TreeAction::Open(i) | TreeAction::Toggle(i) => path_of(i).map(|p| (a, p)),
         });
         drop(rows);
         drop(flat);
+        self.naming = naming;
         self.want_focus = want_focus;
+        if reveal {
+            self.reveal = false;
+        }
         self.cursor = new_cursor.or(self.cursor.take());
         match target {
-            Some((TreeAction::Open(_), p)) => Some(p),
+            Some((TreeAction::Open(_), p)) => Some(FileAction::Open(p)),
             Some((TreeAction::Toggle(_), p)) => {
                 if !self.expanded.remove(&p) {
                     self.expanded.insert(p);
@@ -723,6 +1020,325 @@ impl FileTree {
             None => None,
         }
     }
+
+    /// The 24px label row: the folder name, then New file, New folder, Refresh and Collapse
+    /// all on the right.
+    fn toolbar_row(&self, ui: &mut Ui, name: &str, out: &mut Vec<Intent>) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+        let new_key = ui
+            .ctx()
+            .format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::N));
+        let tips = [
+            (Icon::NewFile, format!("New file ({new_key})")),
+            (Icon::NewFolder, "New folder".to_owned()),
+            (Icon::Refresh, "Refresh".to_owned()),
+            (Icon::Collapse, "Collapse all folders".to_owned()),
+        ];
+        let size = 22.0;
+        let first = rect.right() - 4.0 - tips.len() as f32 * size;
+        let mut job = paint::micro_job(
+            &format!("Files · {name}"),
+            theme::TEXT_MUTED(),
+            theme::MICRO_TRACKING,
+        );
+        job.wrap = TextWrapping::truncate_at_width((first - rect.left() - 12.0).max(0.0));
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        ui.painter().galley(
+            pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            theme::TEXT_MUTED(),
+        );
+        for (k, (glyph, tip)) in tips.iter().enumerate() {
+            let r = Rect::from_min_size(
+                pos2(first + k as f32 * size, rect.center().y - size / 2.0),
+                vec2(size, size),
+            );
+            if paint::icon_button(ui, r, self.id.with(("tool", k)), *glyph, tip, false).clicked() {
+                out.push(match glyph {
+                    Icon::NewFile => Intent::New(self.target_dir(), false),
+                    Icon::NewFolder => Intent::New(self.target_dir(), true),
+                    Icon::Refresh => Intent::Refresh,
+                    _ => Intent::Collapse,
+                });
+            }
+        }
+    }
+
+    /// Delete and Ctrl+X/C/V on the focused tree. Cut and Copy also put the path on the
+    /// clipboard, so the next Ctrl+V reaches the tree as a paste.
+    fn keys(&self, ui: &Ui, out: &mut Vec<Intent>) {
+        let (delete, copy, cut, paste) = ui.input_mut(|i| {
+            let delete = i.consume_key(Modifiers::NONE, Key::Delete);
+            let has = |f: fn(&egui::Event) -> bool| i.events.iter().any(f);
+            (
+                delete,
+                has(|e| matches!(e, egui::Event::Copy)),
+                has(|e| matches!(e, egui::Event::Cut)),
+                has(|e| matches!(e, egui::Event::Paste(_))),
+            )
+        });
+        let at = self.cursor.clone().filter(|p| *p != self.root);
+        if let Some(p) = &at {
+            if delete {
+                out.push(Intent::Act(FileAction::Delete(p.clone())));
+            }
+            if copy || cut {
+                out.push(Intent::Clip(p.clone(), cut));
+            }
+        }
+        if paste {
+            out.push(Intent::Paste(self.target_dir()));
+        }
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, intent: Intent) -> Option<FileAction> {
+        match intent {
+            Intent::Act(a) => return Some(a),
+            Intent::New(dir, folder) => self.start_new_in(dir, folder),
+            Intent::Rename(p) => self.start_rename_of(p),
+            Intent::Clip(p, cut) => {
+                ctx.copy_text(p.display().to_string());
+                self.clip = Some((p, cut));
+            }
+            Intent::Paste(to) => {
+                let (from, cut) = self.clip.clone()?;
+                if cut {
+                    self.clip = None;
+                    return Some(FileAction::Move { from, to });
+                }
+                return Some(FileAction::Copy { from, to });
+            }
+            Intent::Commit => {
+                let n = self.naming.take()?;
+                let name = n.text.trim().to_owned();
+                if name.is_empty() {
+                    return None;
+                }
+                return match n.what {
+                    NameFor::File | NameFor::Folder => Some(FileAction::Create {
+                        dir: n.dir,
+                        folder: n.what == NameFor::Folder,
+                        name,
+                    }),
+                    NameFor::Rename(from) => (from.file_name() != Some(name.as_ref()))
+                        .then_some(FileAction::Rename { from, name }),
+                };
+            }
+            Intent::Cancel => {
+                self.naming = None;
+                self.want_focus = true;
+            }
+            Intent::Collapse => self.collapse_all(),
+            Intent::Refresh => self.refresh(),
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+const REVEAL: &str = "Reveal in File Explorer";
+#[cfg(target_os = "macos")]
+const REVEAL: &str = "Reveal in Finder";
+#[cfg(all(unix, not(target_os = "macos")))]
+const REVEAL: &str = "Open containing folder";
+
+/// One menu item with its shortcut on the right; true when clicked.
+fn item(ui: &mut Ui, label: &str, keys: Option<(Modifiers, Key)>) -> bool {
+    let mut b = egui::Button::new(label);
+    if let Some((m, k)) = keys {
+        b = b.shortcut_text(ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(m, k)));
+    }
+    ui.add(b).clicked()
+}
+
+/// A row's drag source, drop target and right-click menu (§4.32).
+fn entry_extra(
+    ui: &mut Ui,
+    resp: &egui::Response,
+    e: &Entry,
+    root: &Path,
+    can_paste: bool,
+    out: &mut Vec<Intent>,
+) {
+    if resp.drag_started() {
+        resp.dnd_set_drag_payload(e.path.clone());
+    }
+    // A folder takes what is dropped on it; a file passes it to its folder.
+    let dir = if e.is_dir {
+        e.path.clone()
+    } else {
+        e.path.parent().unwrap_or(root).to_path_buf()
+    };
+    if e.is_dir
+        && resp
+            .dnd_hover_payload::<PathBuf>()
+            .is_some_and(|p| *p != e.path)
+    {
+        ui.painter().rect_stroke(
+            resp.rect.shrink2(vec2(4.0, 0.0)),
+            0.0,
+            Stroke::new(1.0, theme::ACCENT()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if let Some(p) = resp.dnd_release_payload::<PathBuf>() {
+        out.push(Intent::Act(FileAction::Move {
+            from: (*p).clone(),
+            to: dir.clone(),
+        }));
+    }
+    resp.context_menu(|ui| {
+        let p = || e.path.clone();
+        if e.is_dir {
+            if item(ui, "New file…", None) {
+                out.push(Intent::New(p(), false));
+            }
+            if item(ui, "New folder…", None) {
+                out.push(Intent::New(p(), true));
+            }
+        } else if item(ui, "Open", None) {
+            out.push(Intent::Act(FileAction::Open(p())));
+        }
+        ui.separator();
+        if item(ui, REVEAL, None) {
+            out.push(Intent::Act(FileAction::Reveal(p())));
+        }
+        if item(ui, "Open in terminal", None) {
+            out.push(Intent::Act(FileAction::Terminal(dir.clone())));
+        }
+        ui.separator();
+        if item(ui, "Cut", Some((Modifiers::COMMAND, Key::X))) {
+            out.push(Intent::Clip(p(), true));
+        }
+        if item(ui, "Copy", Some((Modifiers::COMMAND, Key::C))) {
+            out.push(Intent::Clip(p(), false));
+        }
+        let paste = egui::Button::new("Paste").shortcut_text(
+            ui.ctx()
+                .format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::V)),
+        );
+        if ui.add_enabled(can_paste, paste).clicked() {
+            out.push(Intent::Paste(dir.clone()));
+        }
+        if item(ui, "Duplicate", None) {
+            let parent = e.path.parent().unwrap_or(root).to_path_buf();
+            out.push(Intent::Act(FileAction::Copy {
+                from: p(),
+                to: parent,
+            }));
+        }
+        ui.separator();
+        if item(ui, "Copy path", None) {
+            out.push(Intent::Act(FileAction::CopyPath(p())));
+        }
+        if item(ui, "Copy relative path", None) {
+            out.push(Intent::Act(FileAction::CopyRelativePath(p())));
+        }
+        ui.separator();
+        if item(ui, "Rename…", Some((Modifiers::NONE, Key::F2))) {
+            out.push(Intent::Rename(p()));
+        }
+        if item(ui, "Delete", Some((Modifiers::NONE, Key::Delete))) {
+            out.push(Intent::Act(FileAction::Delete(p())));
+        }
+    });
+}
+
+/// The menu on the tree's empty space: things for the folder's root.
+fn background_menu(ui: &mut Ui, root: &Path, can_paste: bool, out: &mut Vec<Intent>) {
+    if item(ui, "New file…", Some((Modifiers::COMMAND, Key::N))) {
+        out.push(Intent::New(root.to_path_buf(), false));
+    }
+    if item(ui, "New folder…", None) {
+        out.push(Intent::New(root.to_path_buf(), true));
+    }
+    if ui
+        .add_enabled(can_paste, egui::Button::new("Paste"))
+        .clicked()
+    {
+        out.push(Intent::Paste(root.to_path_buf()));
+    }
+    ui.separator();
+    if item(ui, REVEAL, None) {
+        out.push(Intent::Act(FileAction::Reveal(root.to_path_buf())));
+    }
+    if item(ui, "Open in terminal", None) {
+        out.push(Intent::Act(FileAction::Terminal(root.to_path_buf())));
+    }
+    ui.separator();
+    if item(ui, "Refresh", None) {
+        out.push(Intent::Refresh);
+    }
+    if item(ui, "Collapse all folders", None) {
+        out.push(Intent::Collapse);
+    }
+}
+
+/// The inline name field over a row: Enter or clicking away takes the name, Esc cancels.
+fn naming_field(
+    ui: &mut Ui,
+    id: Id,
+    row: Rect,
+    depth: usize,
+    n: &mut Naming,
+    out: &mut Vec<Intent>,
+) {
+    let x = row.left() + 8.0 + 12.0 * depth as f32 + 28.0;
+    let rect = Rect::from_min_max(
+        pos2(x, row.top() + 1.0),
+        pos2(row.right() - 6.0, row.bottom() - 1.0),
+    );
+    let hint = match n.what {
+        NameFor::File => "File name",
+        NameFor::Folder => "Folder name",
+        NameFor::Rename(_) => "New name",
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let resp = child.add_sized(
+        rect.size(),
+        egui::TextEdit::singleline(&mut n.text)
+            .id(id.with("naming"))
+            .font(theme::ui_font(theme::BODY))
+            .margin(vec2(4.0, 1.0))
+            .hint_text(hint),
+    );
+    paint::name_input(&resp, hint);
+    if n.focus {
+        resp.request_focus();
+        n.focus = false;
+    }
+    if resp.lost_focus() {
+        out.push(if ui.input(|i| i.key_pressed(Key::Escape)) {
+            Intent::Cancel
+        } else {
+            Intent::Commit
+        });
+    }
+}
+
+/// While a tree row is dragged, its name follows the pointer.
+fn drag_label(ctx: &egui::Context, id: Id) {
+    let (Some(p), Some(at)) = (
+        egui::DragAndDrop::payload::<PathBuf>(ctx),
+        ctx.pointer_latest_pos(),
+    ) else {
+        return;
+    };
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, id.with("drag")));
+    let galley = painter.layout_no_wrap(name, theme::ui_font(theme::SMALL), theme::TEXT_PRIMARY());
+    let r = Rect::from_min_size(at + vec2(14.0, 6.0), galley.size() + vec2(12.0, 6.0));
+    painter.rect_filled(r, 0.0, theme::BG_PILL());
+    painter.rect_stroke(
+        r,
+        0.0,
+        Stroke::new(1.0, theme::LINE_STRONG()),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(r.min + vec2(6.0, 3.0), galley, theme::TEXT_PRIMARY());
 }
 
 #[cfg(test)]
@@ -744,11 +1360,12 @@ mod tests {
     }
 
     fn names(t: &FileTree) -> Vec<String> {
-        t.flatten()
+        t.flatten(t.naming.as_ref())
             .iter()
             .map(|f| match f {
                 Flat::Entry(d, e) => format!("{}{}", "  ".repeat(*d), e.name),
                 Flat::Message(d, m) => format!("{}! {m}", "  ".repeat(*d)),
+                Flat::Naming(d) => format!("{}[name]", "  ".repeat(*d)),
             })
             .collect()
     }
@@ -805,6 +1422,74 @@ mod tests {
             "re-read, expansion kept"
         );
         assert!(t.stale.is_empty());
+    }
+
+    #[test]
+    fn naming_rows_and_actions() {
+        let d = temp("naming");
+        fs::create_dir(d.0.join("src")).unwrap();
+        fs::write(d.0.join("src").join("a.luau"), "").unwrap();
+        fs::write(d.0.join("b.luau"), "").unwrap();
+        let ctx = egui::Context::default();
+        let mut t = FileTree::new(d.0.clone());
+        settle(&mut t);
+
+        // New file with the cursor on a file in src: the field opens first in src.
+        t.reveal(&d.0.join("src").join("a.luau"));
+        t.start_new(false);
+        settle(&mut t);
+        assert_eq!(names(&t), ["src", "  [name]", "  a.luau", "b.luau"]);
+        t.naming.as_mut().unwrap().text = " c.luau ".into();
+        assert_eq!(
+            t.apply(&ctx, Intent::Commit),
+            Some(FileAction::Create {
+                dir: d.0.join("src"),
+                name: "c.luau".into(),
+                folder: false
+            })
+        );
+        assert!(t.naming.is_none());
+
+        // Rename replaces the row; the same name or Esc does nothing.
+        t.reveal(&d.0.join("b.luau"));
+        t.start_rename();
+        assert_eq!(names(&t), ["src", "  a.luau", "[name]"]);
+        assert_eq!(t.apply(&ctx, Intent::Commit), None, "unchanged name");
+        t.start_rename();
+        t.apply(&ctx, Intent::Cancel);
+        assert!(t.naming.is_none());
+        t.start_rename();
+        t.naming.as_mut().unwrap().text = "z.luau".into();
+        assert_eq!(
+            t.apply(&ctx, Intent::Commit),
+            Some(FileAction::Rename {
+                from: d.0.join("b.luau"),
+                name: "z.luau".into()
+            })
+        );
+
+        // Cut then paste moves once; copy pastes as often as asked.
+        let b = d.0.join("b.luau");
+        assert_eq!(
+            t.apply(&ctx, Intent::Paste(d.0.clone())),
+            None,
+            "nothing cut"
+        );
+        t.apply(&ctx, Intent::Clip(b.clone(), true));
+        let to = d.0.join("src");
+        let moved = Some(FileAction::Move {
+            from: b.clone(),
+            to: to.clone(),
+        });
+        assert_eq!(t.apply(&ctx, Intent::Paste(to.clone())), moved);
+        assert_eq!(t.apply(&ctx, Intent::Paste(to.clone())), None);
+        t.apply(&ctx, Intent::Clip(b.clone(), false));
+        for _ in 0..2 {
+            assert!(matches!(
+                t.apply(&ctx, Intent::Paste(to.clone())),
+                Some(FileAction::Copy { .. })
+            ));
+        }
     }
 
     #[test]

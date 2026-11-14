@@ -19,6 +19,7 @@ mod commands;
 mod diff;
 mod editing;
 mod editor;
+mod fileops;
 mod files;
 mod find;
 mod folds;

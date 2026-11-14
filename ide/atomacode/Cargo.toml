@@ -34,6 +34,7 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 getrandom = "0.3"
 # M11: images in prompts. Already in the tree (0.22.1).
 base64 = "0.22"
+trash = { version = "5.3.0", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 
 [target."cfg(windows)".dependencies]
 # Win32_System_SystemInformation: GetLocalTime for Output's local times (output.rs).
