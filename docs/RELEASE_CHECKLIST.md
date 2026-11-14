@@ -1,0 +1,63 @@
+# v1 release checklist (owner)
+
+These steps finish "v1 done" (`docs/ROADMAP.md`) and need the owner: accounts, certificates, real agents, a screen reader, or two weeks. Everything else in M13 is built (`docs/STATUS.md`, M13a–d). Tick each item and note what you saw.
+
+## 1. Unblock CI
+
+- [ ] Fix GitHub billing, so Actions runs again.
+- [ ] Re-run `Installers` on the latest `main`. All three jobs are green: tests, fmt, clippy, real luau-lsp tests, and installing, smoke-testing (including `--mcp-stdio`) and uninstalling each installer.
+- [ ] Download the macOS `.dmg` and the Linux `.deb`. None has been built since `e20bdc4`.
+
+## 2. Signing (ADR 0019)
+
+- [ ] Buy an Authenticode certificate. Add `WINDOWS_CERT_PFX_BASE64` (the `.pfx`, base64) and `WINDOWS_CERT_PASSWORD` as repository secrets.
+- [ ] Join the Apple Developer Program. Add:
+  - `MACOS_CERT_P12_BASE64` and `MACOS_CERT_PASSWORD`;
+  - `MACOS_SIGN_IDENTITY` (`Developer ID Application: …`);
+  - `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password).
+- [ ] Re-run CI, then check the signatures:
+  - Windows: `signtool verify /pa` on the setup and on the installed `atomacode.exe`.
+  - macOS: `spctl -a -vv` on the installed app, and `stapler validate` on the `.dmg`.
+
+## 3. Harness checklist (Windows 10 19044)
+
+Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
+
+- [ ] Start a thread and see the reply stream.
+- [ ] Allow one tool call and reject another.
+- [ ] Change the mode, then cancel a turn.
+- [ ] Review a turn's changes, then reject a hunk.
+- [ ] Work in a worktree thread, then **Apply to folder**.
+- [ ] Restore a checkpoint.
+- [ ] Restart AtomaCode and resume the thread.
+- [ ] Ask the agent to call `get_diagnostics`. It answers with the Problems tab's contents.
+- [ ] Note whether each agent's diffs hold whole files or snippets (KNOWN_ISSUES, agent harness).
+
+## 4. IDE checklist (a rustudio sample project)
+
+- [ ] LSP: diagnostics, go to definition, completion after `game:`, hover, rename, code actions, format.
+- [ ] Terminal: a shell, a command and a link.
+- [ ] Git: stage, commit, push, blame, branch switch.
+- [ ] Tasks: **Run build task** with a problem matcher.
+
+## 5. Accessibility
+
+Keyboard paths, read from the code but not yet run:
+- every panel opens and takes focus from a key:
+  - palette Ctrl+Shift+P, files Ctrl+P, side tree Ctrl+Shift+E, Output Ctrl+Shift+U, Problems Ctrl+Shift+M;
+  - terminal Ctrl+`, source control Ctrl+Shift+G, search Ctrl+Shift+F;
+  - agent panel Ctrl+Alt+B, which focuses the composer;
+- Tab moves between buttons, and pills and chips draw a focus ring.
+
+- [ ] **Keyboard:** do a whole session without the mouse: open a folder, open a file, edit, save, search, run a task, and send an agent a message. Note every place the keyboard can't reach.
+- [ ] **Narrator** (Win+Ctrl+Enter), then **NVDA**:
+  - [ ] The code view reads as an edit field named after the file, and arrow keys read the line and the character.
+  - [ ] Tabs, tree rows, pills and the six text fields read their names. The text fields are the agent composer, palette, find, search, commit message and rename.
+  - [ ] Note what reads nothing. Output rows, terminal tabs and agent cards are known to be unnamed (KNOWN_ISSUES).
+- [ ] **DPI:** at 100, 125 and 150% Windows scaling, nothing is cut off or blurred, and clicks land where they should.
+
+## 6. Release
+
+- [ ] Go through `docs/KNOWN_ISSUES.md`. Mark each entry "accepted for v1", or have it fixed.
+- [ ] Soak the release candidate for 14 days with no P0 bug.
+- [ ] Tag `v1.0.0`. CI attaches the signed installers to the release.
