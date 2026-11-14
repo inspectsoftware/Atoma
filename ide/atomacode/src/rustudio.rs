@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Instant;
 
 use egui::{Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use serde::Deserialize;
@@ -81,13 +83,62 @@ impl From<RawInstance> for Instance {
     }
 }
 
+/// How deep a sourcemap's instances may nest.
+pub const MAX_DEPTH: usize = 256;
+
 /// Parses `sourcemap.json`. Unknown fields are ignored; a missing `name`/`className` is an
-/// error. Nesting is bounded by serde_json's recursion limit (128 JSON levels, so about 63
-/// instance levels): deeper input is an error, not a stack overflow.
+/// error. Instances nest up to [`MAX_DEPTH`] levels: deeper input is an error, not a stack
+/// overflow.
 pub fn parse_sourcemap(bytes: &[u8]) -> Result<Instance, String> {
-    serde_json::from_slice::<RawInstance>(bytes)
-        .map(Instance::from)
-        .map_err(|e| e.to_string())
+    // Each instance level is an object and its `children` array.
+    if json_depth(bytes) > 2 * MAX_DEPTH {
+        return Err(format!("instances nest deeper than {MAX_DEPTH} levels"));
+    }
+    // With the depth bounded, serde_json's own limit (128 JSON levels) can go. The parse
+    // recurses per level, so it gets a thread with room for that (a reservation, not memory).
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .name("sourcemap".into())
+            .stack_size(64 << 20)
+            .spawn_scoped(s, || {
+                let mut de = serde_json::Deserializer::from_slice(bytes);
+                de.disable_recursion_limit();
+                let raw = RawInstance::deserialize(&mut de).map_err(|e| e.to_string())?;
+                de.end().map_err(|e| e.to_string())?;
+                Ok(Instance::from(raw))
+            })
+            .map_err(|e| format!("couldn't start reading it: {e}"))?
+            .join()
+            .map_err(|_| "reading it failed".to_owned())?
+    })
+}
+
+/// The deepest `{`/`[` nesting in JSON text, not counting brackets inside strings.
+fn json_depth(bytes: &[u8]) -> usize {
+    let (mut depth, mut max) = (0usize, 0usize);
+    let (mut in_str, mut escaped) = (false, false);
+    for &b in bytes {
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'{' | b'[' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
 }
 
 impl Instance {
@@ -241,6 +292,8 @@ pub fn resolve_location(
 
 /// The loaded sourcemap, or why there is none.
 enum Load {
+    /// The first read hasn't finished.
+    Reading,
     Missing,
     Error(String),
     Loaded(Instance),
@@ -248,11 +301,15 @@ enum Load {
 
 /// The Instances tab (§4.8): loads the sourcemap, shows the tree (expansion and selection
 /// kept by instance path across reloads), the legend row, and the states of §5 (no
-/// sourcemap, unreadable sourcemap, script with no file, missing file).
+/// sourcemap, unreadable sourcemap, script with no file, missing file). The sourcemap is
+/// read on a background thread; a reload keeps the old tree on screen until it lands.
 pub struct InstanceTree {
     root: PathBuf,
     path: PathBuf,
     load: Load,
+    /// The read in flight: when it started, and where its result arrives.
+    reading: Option<(Instant, Receiver<Load>)>,
+    ctx: egui::Context,
     /// Expanded instances by path key (names joined with `\0`).
     expanded: HashSet<String>,
     cursor: Option<String>,
@@ -279,17 +336,53 @@ fn load(path: &Path) -> Load {
 }
 
 impl InstanceTree {
-    pub fn new(root: &Path) -> Self {
-        let path = sourcemap_path(root);
-        InstanceTree {
-            load: load(&path),
-            path,
+    /// Starts reading the folder's sourcemap; a finished read repaints `ctx`.
+    pub fn new(root: &Path, ctx: &egui::Context) -> Self {
+        let mut t = InstanceTree {
+            load: Load::Reading,
+            reading: None,
+            ctx: ctx.clone(),
+            path: sourcemap_path(root),
             root: root.to_path_buf(),
             expanded: HashSet::new(),
             cursor: None,
             want_focus: false,
             id: Id::unique(("instances", root)),
+        };
+        t.read();
+        t
+    }
+
+    /// Reads `self.path` in the background. A read already in flight is dropped.
+    fn read(&mut self) {
+        let (tx, rx) = channel();
+        let (path, ctx) = (self.path.clone(), self.ctx.clone());
+        let spawned = std::thread::Builder::new()
+            .name("read sourcemap".into())
+            .spawn(move || {
+                let _ = tx.send(load(&path));
+                ctx.request_repaint();
+            });
+        match spawned {
+            Ok(_) => self.reading = Some((Instant::now(), rx)),
+            Err(e) => {
+                self.reading = None;
+                self.load = Load::Error(format!("couldn't start reading it: {e}"));
+            }
         }
+    }
+
+    /// Takes a finished read. Call it each frame.
+    pub fn poll(&mut self) {
+        let Some((_, rx)) = &self.reading else { return };
+        match rx.try_recv() {
+            Ok(load) => self.load = load,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.load = Load::Error("reading it failed".to_owned());
+            }
+        }
+        self.reading = None;
     }
 
     /// The parsed sourcemap, if it loaded.
@@ -306,7 +399,7 @@ impl InstanceTree {
         let toml = self.root.join("rustudio.toml");
         if paths.iter().any(|p| *p == self.path || *p == toml) {
             self.path = sourcemap_path(&self.root);
-            self.load = load(&self.path);
+            self.read();
         }
     }
 
@@ -354,12 +447,19 @@ impl InstanceTree {
     /// Draws the tab. Returns a script file to open (click or Enter on a script row).
     /// `active` is the file in the active tab.
     pub fn ui(&mut self, ui: &mut Ui, active: Option<&Path>) -> Option<PathBuf> {
+        self.poll();
         let file_name = self
             .path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let sm = match &self.load {
+            Load::Reading => {
+                if let Some((since, _)) = &self.reading {
+                    files::loading_row(ui, &format!("Reading {file_name}…"), *since);
+                }
+                return None;
+            }
             Load::Missing => {
                 files::empty_state(
                     ui,
@@ -564,8 +664,33 @@ mod tests {
         assert!(sm.resolve("ReplicatedStorage.Nope").is_none());
         assert!(parse_sourcemap(br#"{"className":"DataModel"}"#).is_err());
         // Hostile nesting is an error, not a stack overflow.
-        let deep = "{\"name\":\"a\",\"className\":\"F\",\"children\":[".repeat(500);
+        let deep = "{\"name\":\"a\",\"className\":\"F\",\"children\":[".repeat(100_000);
         assert!(parse_sourcemap(deep.as_bytes()).is_err());
+    }
+
+    /// `levels` instances, each the only child of the one above.
+    fn nested(levels: usize) -> String {
+        let open = "{\"name\":\"a[{\\\"\",\"className\":\"Folder\",\"children\":[";
+        let mut s = open.repeat(levels - 1);
+        s.push_str("{\"name\":\"leaf\",\"className\":\"Script\",\"filePaths\":[\"x.luau\"]}");
+        s.push_str(&"]}".repeat(levels - 1));
+        s
+    }
+
+    #[test]
+    fn sourcemaps_nest_to_the_limit_and_no_further() {
+        // Brackets inside names don't count towards the depth.
+        let sm = parse_sourcemap(nested(MAX_DEPTH).as_bytes()).unwrap();
+        let mut n = &sm;
+        let mut levels = 1;
+        while let Some(c) = n.children.first() {
+            n = c;
+            levels += 1;
+        }
+        assert_eq!((levels, n.name.as_str()), (MAX_DEPTH, "leaf"));
+        let e = parse_sourcemap(nested(MAX_DEPTH + 1).as_bytes()).unwrap_err();
+        assert!(e.contains("256"), "{e}");
+        assert_eq!(json_depth(br#"{"a":"\"[{","b":[[]]}"#), 3);
     }
 
     #[test]
@@ -670,23 +795,41 @@ mod tests {
         assert_eq!(resolve_location(&loc("../outside.luau"), None, &d.0), None);
     }
 
+    impl InstanceTree {
+        /// Waits for the read in flight.
+        fn settle(&mut self) {
+            while self.reading.is_some() {
+                self.poll();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+
     #[test]
     fn instance_tree_states_and_reload() {
         let d = temp("itree");
-        let mut t = InstanceTree::new(&d.0);
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let mut t = InstanceTree::new(&d.0, &ctx);
+        assert!(matches!(t.load, Load::Reading));
+        t.settle();
         assert!(matches!(t.load, Load::Missing));
         fs::write(d.0.join("sourcemap.json"), "{broken").unwrap();
         t.on_changed(&[d.0.join("sourcemap.json")]);
+        t.settle();
         assert!(matches!(t.load, Load::Error(_)));
         fs::write(d.0.join("sourcemap.json"), SOURCEMAP).unwrap();
         t.on_changed(&[d.0.join("sourcemap.json")]);
+        t.settle();
         assert_eq!(t.sourcemap().map(|s| s.name.as_str()), Some("Castle"));
+        // A reload keeps the tree until the new read lands.
+        t.on_changed(&[d.0.join("sourcemap.json")]);
+        assert!(t.sourcemap().is_some());
+        t.settle();
         assert_eq!(t.flatten().len(), 2, "top-level services, collapsed");
         t.expanded.insert("ReplicatedStorage".into());
         assert_eq!(t.flatten().len(), 4);
         // Draw every state headless.
-        let ctx = egui::Context::default();
-        theme::choose(&ctx, false);
         for _ in 0..2 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 t.ui(ui, None);

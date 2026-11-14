@@ -10,7 +10,9 @@ eframe = "0.37"
 # fonts when the system fonts are missing.
 egui = { version = "0.37", features = ["default_fonts"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# unbounded_depth: sourcemaps nest deeper than serde_json's 128 levels; rustudio.rs bounds
+# the depth itself before parsing. A feature, not a new crate.
+serde_json = { version = "1", features = ["unbounded_depth"] }
 notify = "8"
 rfd = "0.15"
 # ADR 0006. Line breaks limited to LF, CRLF and CR: exactly the set LSP counts.

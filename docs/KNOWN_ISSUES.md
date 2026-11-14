@@ -29,12 +29,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **The Output separator rows have no time.**
   - `app.rs` passes an empty `at`, because std has no local time and no date crate is in the build.
   - The rows read `RUSTUDIO CONNECTED · {PROJECT}` without `· hh:mm:ss`.
-- **No "Reading folder…" or "Reading sourcemap.json…" loading rows.**
-  - Folders and the sourcemap are read synchronously on the UI thread, so the 150 ms loading orb (§5) never shows.
-  - A very large folder or sourcemap would stall a frame instead.
-- **Deeply nested sourcemaps fail to load.**
-  - Sourcemap nesting is limited by serde_json's recursion limit, about 63 instance levels, not the 256 the skeleton's doc comment named.
-  - Deeper sourcemaps show the SOURCEMAP ERROR state.
+- **Sourcemaps nest at most 256 instances deep** (`rustudio.rs`, `MAX_DEPTH`). A deeper one shows the Sourcemap error state.
 - **Clicking a file in the Files tree keeps keyboard focus in the tree.** Press Esc or click the code to type (§7 does not say which should happen).
 - **Find (§4.21) is limited:**
   - Each query or text change rescans the whole file, line by line, so there is no incremental search yet.

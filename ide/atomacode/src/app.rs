@@ -1141,7 +1141,7 @@ impl App {
         self.lsp.set_folder(Some(root.clone()));
         self.folder = Some(Folder {
             files: FileTree::new(root.clone()),
-            instances: InstanceTree::new(&root),
+            instances: InstanceTree::new(&root, ctx),
             git: crate::git::Git::open(&root, Some(ctx.clone())),
             scm: Default::default(),
             watcher,
@@ -1202,6 +1202,7 @@ impl App {
         }
         if let Some(folder) = self.folder.as_mut() {
             folder.index.poll();
+            folder.instances.poll();
         }
         if !changed.is_empty() {
             let msgs = self.editors.on_disk_changed(&changed);

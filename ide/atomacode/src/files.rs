@@ -2,9 +2,10 @@
 //! tree rows and keyboard handling the Instances tab shares (§4.8).
 
 use std::collections::{HashMap, HashSet};
+use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
@@ -414,6 +415,42 @@ pub fn label_row(ui: &mut Ui, text: &str) {
     );
 }
 
+/// The loading row at the top of a tree (§4.16): the 14px orb and `text`, shown once the
+/// load started at `since` has taken 150 ms. The orb turns at 0.5 rev/s and freezes at 8 s
+/// (§6); the loader's own repaint ends it.
+pub fn loading_row(ui: &mut Ui, text: &str, since: Instant) {
+    let elapsed = since.elapsed();
+    let show_after = Duration::from_millis(150);
+    if elapsed < show_after {
+        ui.ctx().request_repaint_after(show_after - elapsed);
+        return;
+    }
+    let turning = elapsed.min(Duration::from_secs(8));
+    ui.horizontal(|ui| {
+        ui.set_min_height(24.0);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.add_space(8.0);
+        let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+        paint::orb(
+            ui.painter(),
+            r.center(),
+            14.0,
+            24,
+            turning.as_secs_f32() * PI,
+            theme::TEXT_SECONDARY(),
+            (0.35, 1.0),
+        );
+        ui.label(
+            RichText::new(text)
+                .font(theme::ui_font(theme::SMALL))
+                .color(theme::TEXT_SECONDARY()),
+        );
+    });
+    if turning < Duration::from_secs(8) {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
 // ---------------------------------------------------------------------- the Files tab
 
 struct Entry {
@@ -440,7 +477,9 @@ fn read_dir(path: &Path) -> Listing {
 }
 
 /// The folder tree, read lazily: a directory is read when first expanded, and re-read
-/// when the watcher reports a change inside it. Expansion state survives re-reads.
+/// when the watcher reports a change inside it. Reads run on background threads, so a slow
+/// disk never stalls a frame; a re-read keeps the old listing on screen until it lands.
+/// Expansion state survives re-reads.
 /// Folders first, then files, each sorted case-insensitively. Rows are 22px; draws with
 /// `ScrollArea::vertical().show_rows` over a flattened list of visible rows (§4.7).
 pub struct FileTree {
@@ -451,7 +490,15 @@ pub struct FileTree {
     cursor: Option<PathBuf>,
     want_focus: bool,
     id: Id,
+    /// Directories being read, with when each read started.
+    pending: HashMap<PathBuf, Instant>,
+    /// Directories the watcher changed since they were read: read again.
+    stale: HashSet<PathBuf>,
+    reads: (Sender<Read>, Receiver<Read>),
 }
+
+/// A finished directory read.
+type Read = (PathBuf, Listing);
 
 /// One flattened row: an entry, or a message under a folder that could not be read.
 enum Flat<'a> {
@@ -468,15 +515,19 @@ impl FileTree {
             expanded: HashSet::new(),
             cursor: None,
             want_focus: false,
+            pending: HashMap::new(),
+            stale: HashSet::new(),
+            reads: channel(),
         }
     }
 
-    /// The watcher saw these paths change: re-read the loaded directories that contain them.
+    /// The watcher saw these paths change: re-read the read directories that contain them.
     pub fn on_changed(&mut self, paths: &[PathBuf]) {
         for p in paths {
-            self.dirs.remove(p.as_path());
-            if let Some(parent) = p.parent() {
-                self.dirs.remove(parent);
+            for d in std::iter::once(p.as_path()).chain(p.parent()) {
+                if self.dirs.contains_key(d) || self.pending.contains_key(d) {
+                    self.stale.insert(d.to_path_buf());
+                }
             }
         }
     }
@@ -491,15 +542,33 @@ impl FileTree {
         self.id
     }
 
-    /// Reads the root and every expanded directory that is visible.
-    fn load_visible(&mut self) {
+    /// Takes the reads that finished, and starts reading the root and every visible expanded
+    /// directory that is unread or stale. A finished read repaints `ctx`.
+    fn load_visible(&mut self, ctx: &egui::Context) {
+        while let Ok((dir, listing)) = self.reads.1.try_recv() {
+            self.pending.remove(&dir);
+            self.dirs.insert(dir, listing);
+        }
         let mut stack = vec![self.root.clone()];
         while let Some(dir) = stack.pop() {
-            let listing = self
-                .dirs
-                .entry(dir.clone())
-                .or_insert_with(|| read_dir(&dir));
-            if let Ok(entries) = listing {
+            let wanted = !self.dirs.contains_key(&dir) || self.stale.contains(&dir);
+            if wanted && !self.pending.contains_key(&dir) {
+                self.stale.remove(&dir);
+                self.pending.insert(dir.clone(), Instant::now());
+                let (tx, ctx, d) = (self.reads.0.clone(), ctx.clone(), dir.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("read folder".into())
+                    .spawn(move || {
+                        let listing = read_dir(&d);
+                        let _ = tx.send((d, listing));
+                        ctx.request_repaint();
+                    });
+                if let Err(e) = spawned {
+                    self.pending.remove(&dir);
+                    self.dirs.insert(dir.clone(), Err(e.to_string()));
+                }
+            }
+            if let Some(Ok(entries)) = self.dirs.get(&dir) {
                 stack.extend(
                     entries
                         .iter()
@@ -547,7 +616,7 @@ impl FileTree {
         is_dirty: &dyn Fn(&Path) -> bool,
         git: &dyn Fn(&Path) -> Option<(char, Color32)>,
     ) -> Option<PathBuf> {
-        self.load_visible();
+        self.load_visible(ui.ctx());
         let mut want_focus = std::mem::take(&mut self.want_focus);
         let name = self
             .root
@@ -556,6 +625,12 @@ impl FileTree {
             .unwrap_or_else(|| self.root.display().to_string());
         label_row(ui, &format!("Files · {name}"));
         match self.dirs.get(&self.root) {
+            None => {
+                if let Some(since) = self.pending.get(&self.root) {
+                    loading_row(ui, "Reading folder…", *since);
+                }
+                return None;
+            }
             Some(Err(e)) => {
                 empty_state(ui, None, &[&format!("Can't read this folder ({e})")], None);
                 return None;
@@ -675,6 +750,18 @@ mod tests {
             .collect()
     }
 
+    /// Runs `load_visible` until no read is in flight.
+    fn settle(t: &mut FileTree) {
+        let ctx = egui::Context::default();
+        loop {
+            t.load_visible(&ctx);
+            if t.pending.is_empty() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn folders_first_case_insensitive_lazy_and_rereads() {
         let d = temp("tree");
@@ -684,19 +771,24 @@ mod tests {
         fs::write(d.0.join("A.luau"), "").unwrap();
         fs::write(d.0.join("src").join("main.luau"), "").unwrap();
         let mut t = FileTree::new(d.0.clone());
-        t.load_visible();
+        // The root is read in the background; until it lands the tree has no rows.
+        t.load_visible(&egui::Context::default());
+        assert!(names(&t).is_empty());
+        assert!(t.pending.contains_key(&d.0));
+        settle(&mut t);
         assert_eq!(names(&t), ["Assets", "src", "A.luau", "b.json"]);
         assert_eq!(t.dirs.len(), 1, "unexpanded folders are not read");
         t.expanded.insert(d.0.join("src"));
-        t.load_visible();
+        settle(&mut t);
         assert_eq!(
             names(&t),
             ["Assets", "src", "  main.luau", "A.luau", "b.json"]
         );
-        // A new file appears after the watcher reports it.
+        // A new file appears after the watcher reports it; the old rows stay meanwhile.
         fs::write(d.0.join("src").join("util.luau"), "").unwrap();
         t.on_changed(&[d.0.join("src").join("util.luau")]);
-        t.load_visible();
+        assert_eq!(names(&t).len(), 5, "stale listing still shown");
+        settle(&mut t);
         assert_eq!(
             names(&t),
             [
@@ -709,6 +801,23 @@ mod tests {
             ],
             "re-read, expansion kept"
         );
+        assert!(t.stale.is_empty());
+    }
+
+    #[test]
+    fn loading_row_waits_150ms_then_draws() {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        for since in [Instant::now(), Instant::now() - Duration::from_secs(1)] {
+            let mut drew = false;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let before = ui.min_rect().height();
+                loading_row(ui, "Reading folder…", since);
+                drew = ui.min_rect().height() > before;
+            });
+            out.textures_delta.clear();
+            assert_eq!(drew, since.elapsed() > Duration::from_millis(150));
+        }
     }
 
     #[test]

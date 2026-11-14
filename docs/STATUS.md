@@ -588,6 +588,20 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M13b, loading off the UI thread, 2026-11-14:**
+    - **Files tree:** each directory is read on a background thread.
+      - The root shows `Reading folder…` with the 14px orb once its read takes 150 ms (§4.16, §5). The orb freezes at 8 s.
+      - A watcher change marks a listing stale; the old rows stay until the re-read lands.
+    - **Instances:** the sourcemap is read and parsed on a background thread, with `Reading sourcemap.json…` after 150 ms. A reload keeps the old tree on screen.
+    - **Deep sourcemaps:**
+      - Instances now nest up to 256 levels, up from about 63.
+      - A byte scan bounds the JSON depth first. serde_json's recursion limit is then off (its `unbounded_depth` feature, no new crate), and the parse runs on a thread with a 64 MB stack reservation.
+    - **Tests:** 229 pass (2 new), 17 ignored, plus 2 integration tests. Clippy and fmt are clean. The tests cover:
+      - background reads with a stale listing kept;
+      - the loading row's 150 ms delay;
+      - 256 levels parsing and 257 refused, with brackets in names and a 100,000-level hostile file;
+      - the Reading state and a reload that keeps the tree.
+    - **Not measured:** no benchmark covers opening a folder; the change moves disk reads off the frame, it does not speed them up.
   - **M13a, release preparation, 2026-11-14:**
     - **Third-party notices:** `scripts/third-party-notices.ps1` writes `installer/third-party/rust-crates.txt`: the 464 crates compiled into the binary, each with its licence expression, and the 222 distinct licence texts. Every installer ships it with the other notices. Run it again whenever a dependency changes.
     - **Signing (ADR 0019):** wired in and off until the owner adds the certificates as CI secrets.
