@@ -123,6 +123,9 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Background threads end with the window.** Live threads run in parallel (M11b), but closing AtomaCode or opening another folder stops every agent; a thread is resumed later through `session/load`.
 - **Queued messages are dropped** when the turn is stopped or fails, and when AtomaCode closes. Only text and the selection are queued.
 - **Usage, slash commands and config options appear only when the agent sends them.** ACP leaves all three optional.
+- **Mentions end at whitespace,** so a file whose path has a space can't be mentioned with `@`. Attach it as the selection, or by drag and drop as an image if it is one.
+- **Symbols are mentioned by place,** as `@path:line` (Go to symbol, Ctrl+Shift+O, shows the line); there is no `@symbol` lookup.
+- **Images are taken by drag and drop only;** pasting an image from the clipboard isn't supported.
 - **Attention badges are per window.** A background thread that waits or finishes shows on its chip and in the status bar, with no OS notification.
 - **Agent Output channels:**
   - They appear on an agent's first line and are not remembered across restarts.

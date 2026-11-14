@@ -147,6 +147,9 @@ pub struct App {
     agent_problems: Vec<String>,
     /// AtomaCode's MCP server for the agents (ADR 0017); `None` if it couldn't listen.
     mcp: Option<crate::mcp::Server>,
+    /// The `@` mention last ranked for the composer, and when the problems were last given.
+    mention_query: Option<String>,
+    problems_at: Option<Instant>,
     side_tab: usize,
     show_side: bool,
     show_output: bool,
@@ -231,6 +234,8 @@ impl App {
             agent_w: 400.0,
             agent_problems: Vec::new(),
             mcp: crate::mcp::Server::start(Some(ctx.clone())).ok(),
+            mention_query: None,
+            problems_at: None,
             side_tab: 0,
             show_side: true,
             show_output: true,
@@ -894,6 +899,7 @@ impl App {
             bottom_height: Some(self.bottom_h),
             show_agent: self.show_agent,
             agent_width: Some(self.agent_w),
+            agent_thread: self.agent.thread_file(),
         })
     }
 
@@ -910,6 +916,7 @@ impl App {
             self.bottom_h as i32,
             self.show_agent,
             self.agent_w as i32,
+            self.agent.thread_file(),
         )
             .hash(&mut h);
         h.finish()
@@ -977,6 +984,11 @@ impl App {
         self.bottom_h = s.bottom_height.unwrap_or(self.bottom_h);
         self.show_agent = s.show_agent;
         self.agent_w = s.agent_width.unwrap_or(self.agent_w);
+        // M11: the thread shown at the last quit comes back; sending re-attaches it.
+        if let Some(t) = &s.agent_thread {
+            let ev = self.agent.resume(t);
+            self.panel_events(ev);
+        }
         self.session_sent = (self.session_fingerprint(), Instant::now());
     }
 
@@ -1178,6 +1190,38 @@ impl App {
         }
         if reload {
             self.reload_settings();
+        }
+    }
+
+    /// Hands the agent composer what its `@` mentions need (M11): the folder files matching
+    /// the mention being typed, ranked when the query changes; and the problems list, at
+    /// most twice a second while `@problems` is in the message.
+    fn feed_mentions(&mut self) {
+        let query = self.agent.mention_query().map(str::to_owned);
+        if query != self.mention_query {
+            let files = match (&query, self.folder.as_ref()) {
+                (Some(q), Some(f)) => {
+                    let entries = f.index.entries();
+                    crate::index::rank(entries, q, 6)
+                        .into_iter()
+                        .map(|(i, _)| entries[i].rel.replace('\\', "/"))
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            self.agent.set_mentions(files);
+            self.mention_query = query;
+        }
+        if self.agent.wants_problems()
+            && self
+                .problems_at
+                .is_none_or(|t| t.elapsed() > Duration::from_millis(500))
+        {
+            let text = self
+                .mcp_tool("get_diagnostics", &serde_json::json!({}))
+                .unwrap_or_default();
+            self.agent.set_problems(text);
+            self.problems_at = Some(Instant::now());
         }
     }
 
@@ -2627,6 +2671,7 @@ impl eframe::App for App {
         self.poll_watcher(&ctx);
         self.poll_link(&ctx);
         self.answer_mcp();
+        self.feed_mentions();
         self.terminals.poll(&ctx);
         self.tick_git(&ctx);
         self.tick_lsp(&ctx);

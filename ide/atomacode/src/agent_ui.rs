@@ -211,6 +211,72 @@ pub struct AgentPanel {
     mcp: Option<crate::mcp::Handle>,
     /// Live threads not shown (M11): still polled, so their agents keep working.
     parked: Vec<Parked>,
+    /// Folder files matching the `@` mention being typed, from the app's index (M11).
+    mentions: Vec<String>,
+    /// The problems list, when the composer mentions `@problems`.
+    problems: String,
+    /// Images dropped on the panel for the next message: (name, mime, bytes).
+    images: Vec<(String, String, Vec<u8>)>,
+    /// The editor follows the agent's tool locations (M11).
+    follow: bool,
+    /// The location last followed, so each is followed once.
+    followed: Option<(PathBuf, usize)>,
+}
+
+/// Special `@` mentions besides files (M11).
+const MENTION_WORDS: [&str; 2] = ["problems", "selection"];
+
+/// The `@` mention being typed: the composer's last word, if it starts with `@`.
+fn mention_query(composer: &str) -> Option<&str> {
+    if composer.ends_with(char::is_whitespace) {
+        return None;
+    }
+    composer
+        .rsplit(char::is_whitespace)
+        .next()
+        .and_then(|w| w.strip_prefix('@'))
+}
+
+/// The attachments a message's mentions name: `@problems`, the selection flag for
+/// `@selection`, and `@path` or `@path:line` for a file of the folder.
+fn mentioned(text: &str, root: &Path, problems: &str) -> (Vec<acp::Attachment>, bool) {
+    let mut out = Vec::new();
+    let mut selection = false;
+    for word in text.split_whitespace() {
+        let Some(m) = word.strip_prefix('@') else {
+            continue;
+        };
+        let m = m.trim_end_matches(['.', ',', ';', ')', '!', '?']);
+        match m {
+            "problems" => out.push(acp::Attachment::Text {
+                label: "Problems".into(),
+                text: problems.to_owned(),
+            }),
+            "selection" => selection = true,
+            _ => {
+                let path = crate::index::line_suffix(m).0;
+                let abs = root.join(path);
+                if abs.is_file()
+                    && crate::acp::confine(root, &abs).is_ok()
+                    && !out.contains(&acp::Attachment::File(abs.clone()))
+                {
+                    out.push(acp::Attachment::File(abs));
+                }
+            }
+        }
+    }
+    (out, selection)
+}
+
+/// The image types a dropped file may be.
+fn image_mime(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
 }
 
 /// A live thread in the background.
@@ -241,6 +307,39 @@ fn waiting(s: &Session) -> bool {
 }
 
 impl AgentPanel {
+    /// The `@` mention being typed, for the app to rank folder files against (M11).
+    pub fn mention_query(&self) -> Option<&str> {
+        mention_query(&self.composer)
+    }
+
+    /// The files matching the mention being typed, relative to the folder.
+    pub fn set_mentions(&mut self, files: Vec<String>) {
+        self.mentions = files;
+    }
+
+    /// Whether the composer mentions `@problems`, so the app should hand them over.
+    pub fn wants_problems(&self) -> bool {
+        self.composer.contains("@problems")
+    }
+
+    pub fn set_problems(&mut self, text: String) {
+        self.problems = text;
+    }
+
+    /// The shown thread's file, for the session to reopen after a restart (M11).
+    pub fn thread_file(&self) -> Option<PathBuf> {
+        self.session.as_ref()?.thread.file().map(Path::to_path_buf)
+    }
+
+    /// Reopens a thread after a restart; sending re-attaches it with `session/load`.
+    pub fn resume(&mut self, path: &Path) -> Vec<PanelEvent> {
+        let mut out = Vec::new();
+        if path.is_file() {
+            self.open_thread(path, &mut out);
+        }
+        out
+    }
+
     /// The shown thread's slash commands, as (name, description), for the palette (M11).
     pub fn slash_commands(&self) -> Vec<(String, String)> {
         self.session
@@ -269,6 +368,11 @@ impl AgentPanel {
         let mut panel = AgentPanel {
             mcp: None,
             parked: Vec::new(),
+            mentions: Vec::new(),
+            problems: String::new(),
+            images: Vec::new(),
+            follow: false,
+            followed: None,
             agents: Agents::default(),
             ready: Vec::new(),
             current: String::new(),
@@ -682,8 +786,20 @@ impl AgentPanel {
         if !self.start(ctx) {
             return;
         }
+        // Mentions (M11): `@path`, `@problems`, `@selection`; and the dropped images.
+        let root = self.folder.clone().unwrap_or_default();
+        let (mut attachments, mention_selection) = mentioned(&text, &root, &self.problems);
+        attachments.extend(
+            self.images
+                .iter()
+                .map(|(name, mime, data)| acp::Attachment::Image {
+                    name: name.clone(),
+                    mime: mime.clone(),
+                    data: data.clone(),
+                }),
+        );
         let selection = match (
-            self.attach,
+            self.attach || mention_selection,
             editors.selection_lines(),
             editors.selected_text(),
         ) {
@@ -696,10 +812,11 @@ impl AgentPanel {
             _ => None,
         };
         if let Some(s) = &mut self.session
-            && s.prompt(&text, selection)
+            && s.prompt_with(&text, selection, attachments)
         {
             self.composer.clear();
             self.attach = false;
+            self.images.clear();
             self.stopping = false;
         }
     }
@@ -724,6 +841,19 @@ impl AgentPanel {
             poll_session(&self.agents, s, editors, &mut out);
             if !s.thread.is_turn_running() {
                 self.stopping = false;
+            }
+            // Follow (M11): the latest tool location, once each.
+            if self.follow
+                && let Some(loc) = s.thread.items.iter().rev().find_map(|i| match i {
+                    Item::Tool { call } => call.locations.first().cloned(),
+                    _ => None,
+                })
+            {
+                let at = (loc.path.clone(), loc.line.map_or(1, |l| l as usize));
+                if self.followed.as_ref() != Some(&at) {
+                    self.followed = Some(at.clone());
+                    out.push(PanelEvent::Jump(at.0, at.1));
+                }
             }
         }
         // Background threads (M11): polled the same way; a new reason to look gets a badge
@@ -908,6 +1038,7 @@ impl AgentPanel {
         let mut out = Vec::new();
         let mut clicks = Vec::new();
         let rect = ui.max_rect();
+        self.take_drops(ui, rect, &mut out);
         ui.painter().vline(
             rect.left() + 0.5,
             rect.y_range(),
@@ -1604,12 +1735,16 @@ impl AgentPanel {
             if enter {
                 clicks.push(Click::Send);
             }
-            // Tab completes the first matching slash command.
+            // Tab completes the first matching slash command, else the first `@` mention.
             if let Some(s) = &self.session
                 && let Some(c) = command_matches(&s.commands, &self.composer).first()
                 && ui.input_mut(|i| take_bare_key(i, Key::Tab))
             {
                 self.composer = format!("/{} ", c.name);
+            } else if let Some(first) = self.mention_options().first().cloned()
+                && ui.input_mut(|i| take_bare_key(i, Key::Tab))
+            {
+                complete_mention(&mut self.composer, &first);
             }
             if esc {
                 if running {
@@ -1715,6 +1850,25 @@ impl AgentPanel {
             }
         }
         if !matches.is_empty() {
+            ui.add_space(4.0);
+        }
+        // `@` mentions (M11): problems, the selection, and the folder's files.
+        let options = self.mention_options();
+        for o in &options {
+            let row = ui
+                .label(
+                    RichText::new(format!("@{o}"))
+                        .font(theme::mono(theme::SMALL))
+                        .color(theme::TEXT_PRIMARY()),
+                )
+                .interact(Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if row.clicked() {
+                complete_mention(&mut self.composer, o);
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
+        if !options.is_empty() {
             ui.add_space(4.0);
         }
         ScrollArea::vertical()
@@ -1883,6 +2037,64 @@ impl AgentPanel {
                     _ => {}
                 }
             }
+            // Dropped images for the next message; a click takes one off.
+            let mut drop_image = None;
+            for (i, (name, _, _)) in self.images.iter().enumerate() {
+                let style = ChipStyle {
+                    fill: theme::BG_RAISED(),
+                    border: theme::LINE_STRONG(),
+                    text: theme::TEXT_SECONDARY(),
+                    hover_fill: Some(theme::BG_PILL()),
+                };
+                if paint::chip(
+                    ui,
+                    22.0,
+                    style,
+                    ChipGlyph::Dot(theme::GLYPH_MODULE()),
+                    &format!("{name}  ×"),
+                    Sense::click(),
+                    None,
+                )
+                .on_hover_text("Goes with the next message. Click to remove it.")
+                .clicked()
+                {
+                    drop_image = Some(i);
+                }
+            }
+            if let Some(i) = drop_image {
+                self.images.remove(i);
+            }
+            // Follow (M11): the editor goes where the agent's tools point.
+            let style = ChipStyle {
+                fill: Color32::TRANSPARENT,
+                border: theme::LINE_STRONG(),
+                text: theme::TEXT_SECONDARY(),
+                hover_fill: Some(theme::BG_RAISED()),
+            };
+            let dot = if self.follow {
+                theme::ACCENT()
+            } else {
+                theme::TEXT_MUTED()
+            };
+            if paint::chip(
+                ui,
+                22.0,
+                style,
+                ChipGlyph::Dot(dot),
+                "Follow",
+                Sense::click(),
+                None,
+            )
+            .on_hover_text(if self.follow {
+                "The editor follows the agent. Click to stop."
+            } else {
+                "Make the editor follow the agent's tools"
+            })
+            .clicked()
+            {
+                self.follow = !self.follow;
+                self.followed = None;
+            }
             let (queued, usage) = self.session.as_ref().map_or((0, None), |s| {
                 (s.queued(), s.usage.as_ref().map(usage_text))
             });
@@ -1928,6 +2140,71 @@ impl AgentPanel {
                 }
             });
         });
+    }
+}
+
+/// Replaces the `@` word being typed with `@{with} `.
+fn complete_mention(composer: &mut String, with: &str) {
+    let cut = composer.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    composer.truncate(cut);
+    composer.push_str(&format!("@{with} "));
+}
+
+impl AgentPanel {
+    /// What the `@` being typed can become: the special words, then matching files.
+    fn mention_options(&self) -> Vec<String> {
+        let Some(q) = mention_query(&self.composer) else {
+            return Vec::new();
+        };
+        let q = q.to_lowercase();
+        MENTION_WORDS
+            .iter()
+            .filter(|w| w.starts_with(&q))
+            .map(|w| w.to_string())
+            .chain(self.mentions.iter().cloned())
+            .take(8)
+            .collect()
+    }
+
+    /// Images dropped over the panel go with the next message (M11).
+    fn take_drops(&mut self, ui: &Ui, rect: Rect, out: &mut Vec<PanelEvent>) {
+        let dropped = ui.ctx().input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() || !ui.rect_contains_pointer(rect) {
+            return;
+        }
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.is_live() && !s.info.image)
+        {
+            out.push(PanelEvent::Status(
+                "This agent doesn't take images".into(),
+                true,
+            ));
+            return;
+        }
+        for f in dropped {
+            let path = f.path().to_path_buf();
+            let Some(mime) = image_mime(&path) else {
+                continue;
+            };
+            match std::fs::read(&path) {
+                Ok(data) if data.len() <= 8 * 1024 * 1024 => self.images.push((
+                    path.file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+                    mime.to_owned(),
+                    data,
+                )),
+                Ok(_) => out.push(PanelEvent::Status(
+                    format!("{} is over 8 MB", path.display()),
+                    true,
+                )),
+                Err(e) => out.push(PanelEvent::Status(
+                    format!("Couldn't read {}: {e}", path.display()),
+                    true,
+                )),
+            }
+        }
     }
 }
 
@@ -3037,6 +3314,84 @@ mod tests {
             e.text_of(&file).as_deref(),
             Some("local a = 2 -- by the agent\n")
         );
+    }
+
+    /// M11: `@` mentions name files of the folder (with an optional line), the problems and
+    /// the selection; the mention being typed completes in place.
+    #[test]
+    fn mentions_parse_and_complete() {
+        let folder = temp_folder("mentions");
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/a.luau"), "return 1\n").unwrap();
+        assert_eq!(mention_query("look at @src/a"), Some("src/a"));
+        assert_eq!(mention_query("look at @src/a.luau "), None);
+        assert_eq!(mention_query("no mention"), None);
+        let (att, sel) = mentioned(
+            "fix @src/a.luau:3, see @problems and @selection; @missing.luau @src/a.luau",
+            &folder,
+            "a.luau:3:1: error x",
+        );
+        assert!(sel);
+        assert_eq!(
+            att,
+            vec![
+                acp::Attachment::File(folder.join("src/a.luau")),
+                acp::Attachment::Text {
+                    label: "Problems".into(),
+                    text: "a.luau:3:1: error x".into()
+                },
+            ]
+        );
+        let mut c = "please read @sr".to_owned();
+        complete_mention(&mut c, "src/a.luau");
+        assert_eq!(c, "please read @src/a.luau ");
+        assert_eq!(image_mime(Path::new("shot.PNG")), Some("image/png"));
+        assert_eq!(image_mime(Path::new("notes.txt")), None);
+    }
+
+    /// M11: with Follow on, a new tool location opens in the editor, once.
+    #[test]
+    fn follow_jumps_to_new_tool_locations_once() {
+        use acp_schema::{SessionUpdate, ToolCallLocation};
+        let folder = temp_folder("follow");
+        let mut e = Editors::new();
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        let mut p = panel_with(&folder, s);
+        p.follow = true;
+        let call = ToolCall::new("t9", "Edit")
+            .locations(vec![ToolCallLocation::new(folder.join("a.luau")).line(12)]);
+        p.session
+            .as_mut()
+            .unwrap()
+            .thread
+            .apply(SessionUpdate::ToolCall(call));
+        let jumps = |out: Vec<PanelEvent>| {
+            out.into_iter()
+                .filter(|e| matches!(e, PanelEvent::Jump(..)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            jumps(p.poll(&mut e)),
+            vec![PanelEvent::Jump(folder.join("a.luau"), 12)]
+        );
+        assert!(jumps(p.poll(&mut e)).is_empty(), "each location once");
+    }
+
+    /// M11: the thread shown at quit opens again from its file.
+    #[test]
+    fn resume_reopens_the_thread() {
+        let folder = temp_folder("resume");
+        let dir = folder.join("threads");
+        let mut t = Thread::new("claude", &folder, Some(&dir));
+        t.begin_turn("hello", None);
+        t.end_turn(Ok(StopReason::EndTurn), None);
+        t.flush().unwrap();
+        let file = t.file().unwrap().to_path_buf();
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), None);
+        let _ = p.resume(&file);
+        assert_eq!(p.session.as_ref().unwrap().thread.meta.id, t.meta.id);
+        assert_eq!(p.thread_file(), Some(file));
     }
 
     #[test]

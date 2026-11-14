@@ -31,6 +31,9 @@ pub struct Session {
     pub show_agent: bool,
     #[serde(default)]
     pub agent_width: Option<f32>,
+    /// The thread the agent panel showed, reopened after a restart (M11).
+    #[serde(default)]
+    pub agent_thread: Option<PathBuf>,
 }
 
 /// One open tab.
@@ -164,6 +167,7 @@ mod tests {
             bottom_height: None,
             show_agent: true,
             agent_width: Some(480.0),
+            agent_thread: Some(a.join("thread.jsonl")),
         };
         assert_eq!(load(&state, &a), None);
         let mut w = Writer::start(state.clone());

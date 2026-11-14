@@ -303,6 +303,11 @@ impl Thread {
         out
     }
 
+    /// The file the thread is kept in.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
     pub fn is_turn_running(&self) -> bool {
         self.turn_start.is_some()
     }

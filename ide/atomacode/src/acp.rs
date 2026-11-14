@@ -182,6 +182,8 @@ pub struct Info {
     pub version: Option<String>,
     pub load_session: bool,
     pub embedded_context: bool,
+    /// The agent takes images in prompts (promptCapabilities.image).
+    pub image: bool,
     /// The args of each terminal login method, appended to the agent's own command.
     pub login: Vec<Vec<String>>,
 }
@@ -591,6 +593,7 @@ async fn session(
         version: init.agent_info.as_ref().map(|i| i.version.clone()),
         load_session: init.agent_capabilities.load_session,
         embedded_context: init.agent_capabilities.prompt_capabilities.embedded_context,
+        image: init.agent_capabilities.prompt_capabilities.image,
         login: init
             .auth_methods
             .iter()
@@ -916,6 +919,65 @@ fn prompt_blocks(text: &str, sel: Option<&Selection>, embedded: bool) -> Vec<Con
     blocks
 }
 
+/// Something a message brings besides its text (M11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attachment {
+    /// A file of the folder, `@path` in the message.
+    File(PathBuf),
+    /// Labelled text, such as the problems list (`@problems`).
+    Text { label: String, text: String },
+    /// An image file the user dropped on the panel.
+    Image {
+        name: String,
+        mime: String,
+        data: Vec<u8>,
+    },
+}
+
+/// Files up to this size go embedded when the agent takes embedded context; bigger ones,
+/// and any non-text file, go as a link the agent reads itself.
+const EMBED_MAX: u64 = 256 * 1024;
+
+/// The content blocks for a message's attachments.
+fn attachment_blocks(attachments: &[Attachment], embedded: bool, image: bool) -> Vec<ContentBlock> {
+    use acp::v1::schema::{ImageContent, ResourceLink};
+    use base64::Engine as _;
+    let mut out = Vec::new();
+    for a in attachments {
+        match a {
+            Attachment::File(path) => {
+                let uri = file_uri(path);
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                let text = (embedded
+                    && std::fs::metadata(path).is_ok_and(|m| m.len() <= EMBED_MAX))
+                .then(|| std::fs::read_to_string(path).ok())
+                .flatten();
+                out.push(match text {
+                    Some(t) => ContentBlock::Resource(EmbeddedResource::new(
+                        EmbeddedResourceResource::TextResourceContents(TextResourceContents::new(
+                            t, uri,
+                        )),
+                    )),
+                    None => ContentBlock::ResourceLink(ResourceLink::new(name, uri)),
+                });
+            }
+            Attachment::Text { label, text } => out.push(ContentBlock::Text(TextContent::new(
+                format!("\n\n{label}:\n```\n{text}\n```"),
+            ))),
+            Attachment::Image { mime, data, .. } if image => {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(data);
+                out.push(ContentBlock::Image(ImageContent::new(b64, mime.clone())));
+            }
+            // The UI only takes images for agents that accept them.
+            Attachment::Image { .. } => {}
+        }
+    }
+    out
+}
+
 /// Answers a terminal request whose id the session doesn't know.
 fn unknown_term<T: acp::JsonRpcResponse>(responder: Responder<T>, id: &str) {
     let msg = format!("No terminal {id}");
@@ -948,12 +1010,12 @@ pub struct Session {
     /// The agent's session options, such as the model (`config_option_update`).
     pub config: Vec<acp::v1::schema::SessionConfigOption>,
     /// Messages sent while a turn ran, sent in order as each turn ends (M11).
-    later: std::collections::VecDeque<(String, Option<Selection>)>,
+    later: std::collections::VecDeque<(String, Option<Selection>, Vec<Attachment>)>,
     conn: Option<Connection>,
     /// Permission requests not answered yet, by item index.
     pending: Vec<(usize, Responder<RequestPermissionResponse>)>,
     /// A prompt sent before the session was ready.
-    queued: Option<(String, Option<Selection>)>,
+    queued: Option<(String, Option<Selection>, Vec<Attachment>)>,
     /// `session/load` is replaying history the thread already has.
     loading: bool,
     /// The agent's commands (ACP `terminal/*`), by terminal id.
@@ -1044,12 +1106,24 @@ impl Session {
 
     /// Sends a message, or queues it until the session is ready, or until the running turn
     /// ends (M11). `false` with no agent attached.
+    #[cfg(test)]
     pub fn prompt(&mut self, text: &str, selection: Option<Selection>) -> bool {
+        self.prompt_with(text, selection, Vec::new())
+    }
+
+    /// [`Session::prompt`] with mentioned files, text and images (M11).
+    pub fn prompt_with(
+        &mut self,
+        text: &str,
+        selection: Option<Selection>,
+        attachments: Vec<Attachment>,
+    ) -> bool {
         if self.conn.is_none() {
             return false;
         }
         if self.thread.is_turn_running() {
-            self.later.push_back((text.to_owned(), selection));
+            self.later
+                .push_back((text.to_owned(), selection, attachments));
             return true;
         }
         self.thread
@@ -1057,9 +1131,9 @@ impl Session {
         // A live agent that said "not logged in" at a prompt (Claude) may be logged in now.
         if matches!(self.state, State::Ready | State::NotLoggedIn) {
             self.state = State::Ready;
-            self.send_prompt(text, selection.as_ref());
+            self.send_prompt(text, selection.as_ref(), &attachments);
         } else {
-            self.queued = Some((text.to_owned(), selection));
+            self.queued = Some((text.to_owned(), selection, attachments));
         }
         true
     }
@@ -1076,9 +1150,14 @@ impl Session {
         }
     }
 
-    fn send_prompt(&self, text: &str, selection: Option<&Selection>) {
+    fn send_prompt(&self, text: &str, selection: Option<&Selection>, attachments: &[Attachment]) {
         if let Some(c) = &self.conn {
-            let blocks = prompt_blocks(text, selection, self.info.embedded_context);
+            let mut blocks = prompt_blocks(text, selection, self.info.embedded_context);
+            blocks.extend(attachment_blocks(
+                attachments,
+                self.info.embedded_context,
+                self.info.image,
+            ));
             c.send(Cmd::Prompt(blocks));
         }
     }
@@ -1162,9 +1241,9 @@ impl Session {
             // The next queued message goes once this turn has ended well (M11).
             if ok
                 && self.is_live()
-                && let Some((text, selection)) = self.later.pop_front()
+                && let Some((text, selection, attachments)) = self.later.pop_front()
             {
-                self.prompt(&text, selection);
+                self.prompt_with(&text, selection, attachments);
             } else if !ok {
                 self.later.clear();
             }
@@ -1215,8 +1294,8 @@ impl Session {
                 self.config = config;
                 self.state = State::Ready;
                 self.loading = false;
-                if let Some((text, sel)) = self.queued.take() {
-                    self.send_prompt(&text, sel.as_ref());
+                if let Some((text, sel, attachments)) = self.queued.take() {
+                    self.send_prompt(&text, sel.as_ref(), &attachments);
                 }
             }
             Event::NotLoggedIn(info) => {
@@ -1880,6 +1959,48 @@ pub(crate) mod tests {
                 stop: Some(StopReason::EndTurn)
             }
         );
+    }
+
+    /// M11: mentioned files go embedded when the agent takes embedded context, else as
+    /// links; images only to agents that take them.
+    #[test]
+    fn attachments_become_blocks() {
+        let folder = temp_folder("attach");
+        let f = folder.join("a.luau");
+        std::fs::write(&f, "return 1\n").unwrap();
+        let atts = vec![
+            Attachment::File(f.clone()),
+            Attachment::Text {
+                label: "Problems".into(),
+                text: "none".into(),
+            },
+            Attachment::Image {
+                name: "x.png".into(),
+                mime: "image/png".into(),
+                data: vec![1, 2, 3],
+            },
+        ];
+        let kinds = |b: &[ContentBlock]| -> Vec<&'static str> {
+            b.iter()
+                .map(|b| match b {
+                    ContentBlock::Resource(_) => "resource",
+                    ContentBlock::ResourceLink(_) => "link",
+                    ContentBlock::Text(_) => "text",
+                    ContentBlock::Image(_) => "image",
+                    _ => "other",
+                })
+                .collect()
+        };
+        assert_eq!(
+            kinds(&attachment_blocks(&atts, true, true)),
+            ["resource", "text", "image"]
+        );
+        assert_eq!(
+            kinds(&attachment_blocks(&atts, false, false)),
+            ["link", "text"]
+        );
+        let json = serde_json::to_string(&attachment_blocks(&atts[2..], false, true)).unwrap();
+        assert!(json.contains("AQID"), "base64 of 1 2 3: {json}");
     }
 
     /// M11: a message sent while a turn runs waits, then goes as the next turn.

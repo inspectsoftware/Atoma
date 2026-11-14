@@ -571,6 +571,17 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Usage:** `usage_update` shown as context in use / window, plus cost, beside Send.
     - **Plan:** the running turn's latest plan pinned above the composer, as "Plan · n of m" and the step in progress.
     - **Tests:** 216 pass. New ones: the queue sends in order, commands, usage and config reach the session through a fake agent, a set option round-trips, plus the command filter and usage text. 17 ignored. Clippy and fmt are clean.
+  - **M11d, context, follow and resume, 2026-11-14:**
+    - **Mentions:** typing `@` in the composer lists `@problems`, `@selection`, and folder files ranked by the Go to file index (only when the query changes). Click or Tab completes one.
+    - **What mentions send:**
+      - `@path` or `@path:line` sends the file, embedded when the agent takes embedded context and it is 256 KB or less, else as a resource link;
+      - `@problems` sends the diagnostics list;
+      - `@selection` attaches the selection.
+    - **Images:** dropped on the panel (PNG, JPEG, GIF or WebP, up to 8 MB), shown as chips, and sent base64 only to agents whose `promptCapabilities.image` is set.
+    - **Follow:** with the Follow chip on, each new tool location opens in the editor, once.
+    - **Resume:** the shown thread's file is saved in the session and reopened with the folder. Sending re-attaches it through `session/load`.
+    - **Tests:** 220 pass (4 new: mention parsing and completion, attachment blocks, follow, resume; the session round trip now carries the thread); 17 ignored. Clippy and fmt are clean.
+    - **M11 roadmap checks not run:** the three real agents calling `get_diagnostics`, and the harness checklist (they need the owner's logins).
   - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.
