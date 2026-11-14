@@ -135,6 +135,9 @@ pub struct Decorations {
     pub bulb: Option<usize>,
     /// Lines changed against git's index (ADR 0014 decision 4): 0-based line ranges, sorted.
     pub git: Vec<(Range<usize>, crate::git::Mark)>,
+    /// The last test run's outcome for the tests declared in this file (ADR 0021 decision 6):
+    /// the 0-based line of each declaration.
+    pub tests: Vec<(usize, crate::testrun::Outcome)>,
 }
 
 /// A fold chevron centred at `c`: pointing right when folded, down when open (§4.29).
@@ -1306,6 +1309,26 @@ impl CodeView {
                     3.0,
                     theme::WARN(),
                 );
+            } else if let Some((_, outcome)) = self.decorations.tests.iter().find(|(t, _)| *t == l)
+            {
+                // A test's last outcome, in the bulb's place. Each has its own shape, so the
+                // colour is not the only sign: a dot passed, a cross failed, a ring skipped.
+                use crate::testrun::Outcome;
+                let c = pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0);
+                match outcome {
+                    Outcome::Passed => {
+                        painter.circle_filled(c, 3.0, theme::ACCENT());
+                    }
+                    Outcome::Failed => {
+                        let s = egui::Stroke::new(1.6, theme::ERROR());
+                        painter.line_segment([c + vec2(-3.0, -3.0), c + vec2(3.0, 3.0)], s);
+                        painter.line_segment([c + vec2(-3.0, 3.0), c + vec2(3.0, -3.0)], s);
+                    }
+                    Outcome::Skipped => {
+                        let s = egui::Stroke::new(1.0, theme::TEXT_GUTTER());
+                        painter.circle_stroke(c, 2.5, s);
+                    }
+                }
             }
         }
 

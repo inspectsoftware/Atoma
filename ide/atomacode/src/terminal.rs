@@ -192,6 +192,10 @@ pub struct Terminal {
     pub exited: Option<String>,
     /// The exit code, once the shell is gone and gave one (tasks, M12).
     pub code: Option<i32>,
+    /// The shell is gone and everything it wrote is in the grid. The exit is reported
+    /// first, and what was still in the pipe is read after it [measured: a task that ended
+    /// within a frame was read with its output missing].
+    drained: bool,
     /// Goes up each time [`Terminal::poll`] takes something in: a task's output is read
     /// again for problems when it changed (ADR 0021 decision 4).
     pub changes: u64,
@@ -274,6 +278,7 @@ impl Terminal {
             title: name,
             exited: None,
             code: None,
+            drained: false,
             changes: 0,
             term,
             tx,
@@ -289,6 +294,11 @@ impl Terminal {
             #[cfg(windows)]
             _job: job,
         })
+    }
+
+    /// The shell is gone and all its output is in the grid: a task's output can be read.
+    pub fn ended(&self) -> bool {
+        self.exited.is_some() && self.drained
     }
 
     /// Sends bytes to the shell, as typed.
@@ -339,8 +349,12 @@ impl Terminal {
                         None => "exited".to_owned(),
                     });
                 }
-                TermEvent::Exit if self.exited.is_none() => {
-                    self.exited = Some("exited".to_owned());
+                // The I/O thread is done: the pipe was read to its end.
+                TermEvent::Exit => {
+                    self.drained = true;
+                    if self.exited.is_none() {
+                        self.exited = Some("exited".to_owned());
+                    }
                 }
                 _ => {}
             }
@@ -388,31 +402,8 @@ impl Terminal {
     /// Every line written, scrollback included: wrapped rows joined, trailing spaces trimmed
     /// (a task's output for its problem matcher, M12).
     pub fn all_text(&self) -> String {
-        let term = self.term.lock();
-        let grid = term.grid();
-        let cols = grid.columns();
-        let mut out = String::new();
-        for l in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
-            let row = &grid[Line(l)];
-            let mut s = String::new();
-            // Up to the last cell in use: a task's output is read often (ADR 0021 decision 4),
-            // and most rows are far shorter than the grid is wide.
-            for c in 0..row.line_length().0 {
-                let cell = &row[Column(c)];
-                if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    s.push(cell.c);
-                }
-            }
-            if row[Column(cols - 1)].flags.contains(Flags::WRAPLINE) {
-                out += &s;
-            } else {
-                out += s.trim_end();
-                out.push('\n');
-            }
-        }
-        out.trim_end().to_owned()
+        grid_text(&self.term.lock(), cfg!(windows))
     }
-
     /// The grid position under `p`, for selection.
     fn point_at(&self, p: Pos2, origin: Pos2, display_offset: usize) -> (Point, Side) {
         let x = (p.x - origin.x) / self.cell.0;
@@ -1123,7 +1114,46 @@ pub fn mouse_report(code: u8, col: usize, row: usize, pressed: bool, sgr: bool) 
     Some(vec![0x1b, b'[', b'M', 32 + code, at(col)?, at(row)?])
 }
 
-/// Pasted text: line breaks as the shell expects (CR), inside bracketed-paste markers when/// the shell asked for them.
+/// Every line of `term`, scrollback included: wrapped rows joined, trailing spaces trimmed.
+///
+/// `unmarked_wraps`: the terminal sits behind Windows' ConPTY, which wraps a long line
+/// itself and doesn't mark the wrap [measured on Windows 10 19044: a 90-character line came
+/// as two rows with no wrap flag]. Then a row filled to its last cell, or to one short of
+/// it, is taken to go on in the next row. One short, because ConPTY drops a space that
+/// ends a row. This joins two lines wrongly when the first is exactly that long: rare, and
+/// better than every long line cut in two. A newer ConPTY marks its wraps.
+fn grid_text(term: &Term<Listener>, unmarked_wraps: bool) -> String {
+    let grid = term.grid();
+    let cols = grid.columns();
+    let mut out = String::new();
+    for l in -(grid.history_size() as i32)..grid.screen_lines() as i32 {
+        let row = &grid[Line(l)];
+        let mut s = String::new();
+        // Up to the last cell in use: a task's output is read often (ADR 0021 decision 4),
+        // and most rows are far shorter than the grid is wide.
+        let used = row.line_length().0;
+        for c in 0..used {
+            let cell = &row[Column(c)];
+            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                s.push(cell.c);
+            }
+        }
+        if row[Column(cols - 1)].flags.contains(Flags::WRAPLINE) {
+            out += &s;
+        } else if unmarked_wraps && used + 1 >= cols {
+            out += &s;
+            // The cells it left empty were the line's own spaces.
+            out.extend(std::iter::repeat_n(' ', cols - used));
+        } else {
+            out += s.trim_end();
+            out.push('\n');
+        }
+    }
+    out.trim_end().to_owned()
+}
+
+/// Pasted text: line breaks as the shell expects (CR), inside bracketed-paste markers when
+/// the shell asked for them.
 fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let t = text.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
@@ -1273,6 +1303,31 @@ mod tests {
         let many: String = (0..30).map(|i| format!("line {i}\r\n")).collect();
         let t = grid(10, 5, many.as_bytes());
         assert!(t.grid().history_size() >= 25);
+    }
+
+    /// A task's output as its matcher reads it: a marked wrap is one line everywhere; behind
+    /// ConPTY a row filled to its end, or one short of it, goes on in the next row.
+    #[test]
+    fn a_long_line_is_read_as_one_line() {
+        // The terminal wraps it itself: the wrap is marked.
+        let t = grid(10, 4, b"0123456789abc\r\nnext");
+        assert_eq!(grid_text(&t, false), "0123456789abc\nnext");
+        assert_eq!(grid_text(&t, true), "0123456789abc\nnext");
+        // ConPTY wrapped it: full rows, each ended with CR LF and no mark.
+        let t = grid(
+            10,
+            5,
+            b"0123456789\r\nabc\r\nnine char \r\nmore\r\nshort\r\nlast",
+        );
+        assert_eq!(
+            grid_text(&t, false),
+            "0123456789\nabc\nnine char\nmore\nshort\nlast"
+        );
+        // The space that ended the second line's first row is put back.
+        assert_eq!(
+            grid_text(&t, true),
+            "0123456789abc\nnine char more\nshort\nlast"
+        );
     }
 
     /// xterm's mouse reports, in both encodings (ADR 0021 decision 5).

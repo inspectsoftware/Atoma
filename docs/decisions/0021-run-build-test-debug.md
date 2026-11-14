@@ -72,6 +72,28 @@
    - **The wheel on the alternate screen** (a pager or an editor that did not ask for the mouse) sends Up and Down arrow keys, when the program left that mode on (DECSET 1007, on by default). There is no scrollback there to scroll.
    - **At most 20 wheel steps per frame** are sent, so a flick can't flood the program.
    - **Windows 10 as installed does not pass the request on** [V: measured on Windows 10 19044 with a real shell]. Its own ConPTY handles `DECSET 1000` and the alternate screen itself and tells the terminal nothing. So on that system the mouse and the pager wheel behave as before this decision. `alacritty_terminal` loads a newer `conpty.dll` when one is beside the program [V: read in its source]; bundling Microsoft's `conpty.dll` and `OpenConsole.exe` is left to the owner, as a new dependency.
+6. **The test runner** (M15e).
+   - **Three commands:** the test at the caret (F6), the tests in this file (Shift+F6), and all the folder's tests (Ctrl+Shift+F6), in the Run menu and the palette [choice: the keys].
+   - **A run is a task** (`tasks::Runner`): it has a terminal tab, its compiler errors go to Problems through the task's matcher, and it runs beside other tasks. The file is saved first. The trust gate applies as for tasks; a lone file with no folder open may run its own tests, as with Run (decision 2).
+   - **The tool** comes from the folder's build files for "all" (Cargo, then Go, then Python, then Node), and from the file's ending for a file or one test:
+
+     | Tool | All | A file | One test |
+     |---|---|---|---|
+     | Cargo | `cargo test --no-fail-fast --message-format=short` | adds `-p <package>` from the nearest `Cargo.toml`, then `--test <name>` for `tests/<name>.rs`, `--bin <name>` for `src/bin/`, or the module path (`geo::shapes` for `src/geo/shapes.rs`) as the filter | the test's name as the filter |
+     | Go | `go test -v ./...` | `go test -v ./<dir>` | adds `-run ^Name$` |
+     | pytest | `python -m pytest -v` | adds the file | adds `file::Class::test` |
+     | Node | the package's `test` script, else `node --test` | `npx vitest run`, `npx jest` or `npx mocha` with the file when the package names one of them; else `node --test <file>` | adds `-t "name"` (`-g` for mocha; `--test-name-pattern=` for node) |
+
+   - **The tests of a file** are found by reading its text: `fn` after a `#[test]`-like attribute; `func Test…(`; `def test…` at the top level or in a `class Test…`; `it('…')` and `test('…')`.
+   - **Results** are read from the run's output while it runs, with the task's readings (decision 4): each test's outcome, and for a failure the place and the first line of the message when the tool prints them.
+     - **Gutter:** a mark beside each test the last run named, on the line of its declaration: a dot (passed), a cross (failed), a ring (skipped). The shapes differ, so colour is not the only sign.
+     - **Problems:** each failure with a place, under the source `tests`.
+     - **Status bar:** `Tests: 5 passed, 2 failed, 1 skipped` when the run ends.
+   - **A result is matched to a file's test by name:** the same name, or a longer one that ends with `::name`; for Rust, results under the file's own module path come first.
+   - **Verified** [V]: cargo's and node's output formats are the real output of `cargo test` and `node --test` (v24) on small projects on the development machine. Go's and pytest's are from their documentation [U]; vitest's, jest's and mocha's marks are from memory [U].
+   - **Verified end to end** [V]: an ignored test runs real `cargo test` (all, and one test in a `tests/` target) and real `node --test` (a file, and one test) through the tasks runner in a real terminal 80 columns wide, and reads the results back. Its first runs found two faults in reading a task's output, both older than this decision and both fixed with it:
+     - **Windows' ConPTY wraps long lines and doesn't mark the wrap,** so every long line reached the matchers cut in two. On Windows the reader now takes a row filled to its last cell, or to one short of it, to go on in the next row (`terminal::grid_text`). It is a guess: KNOWN_ISSUES has its limits.
+     - **A task that ended within a frame was read before its last output was in the grid:** the exit is reported before the pipe is read to its end. The runner now waits for the terminal's own end signal (`Terminal::ended`).
 
 ## Consequences
 

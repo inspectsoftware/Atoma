@@ -37,6 +37,12 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
 
 - [ ] LSP: diagnostics, go to definition, completion after `game:`, hover, rename, code actions, format.
 - [ ] Terminal: a shell, a command and a link.
+- [ ] Test runner (ADR 0021 decision 6). None of this was run from the app during development:
+  - in a Cargo project with a passing and a failing test: F6 in the failing one runs it; a cross appears beside it, the failure is in Problems at the assertion's line, and the status bar says `Tests: 1 failed`;
+  - Shift+F6 runs the file's tests and marks each; Ctrl+Shift+F6 runs all;
+  - type in the file: the marks leave, and come back after a pause;
+  - a Go, a pytest and a vitest or jest project, one run each: this is their first real run;
+  - an untrusted folder: the status bar says how to trust it, and nothing runs.
 - [ ] Terminal mouse and links (ADR 0021 decision 5). None of this was clicked during development:
   - `cd` into a sub-folder, run a build that prints a relative `path:line`, and Ctrl+Click it: the file opens at the line;
   - in a program that uses the mouse (vim with `:set mouse=a`, htop, `less --mouse`): a click moves the cursor, a drag selects in the program, the wheel scrolls it;

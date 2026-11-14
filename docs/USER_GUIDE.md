@@ -93,6 +93,13 @@ Extensions live in the `extensions` folder of AtomaCode's state folder (see "Whe
 - A task of your own with the same name replaces a detected one. Your own `default = true` or `run = true` task takes Build or Run.
 - The compiler's errors and warnings join the Problems tab when the task ends.
 
+## Tests
+
+- **Test: Run the test at the caret** (F6) runs the test the caret is in. **Test: Run the tests in this file** (Shift+F6) and **Test: Run all tests** (Ctrl+Shift+F6) do what they say. All three are in the Run menu.
+- AtomaCode knows Cargo, Go, pytest and Node (its own `node --test`, and vitest, jest or mocha when the package names one).
+- The run shows in a terminal tab. Afterwards each test in the open file has a mark in the gutter: a dot when it passed, a cross when it failed, a ring when it was skipped. Failures are also in the Problems tab, and the status bar sums the run up.
+- The marks are those of the last run. They leave while you type and come back when you pause.
+
 ## Tasks
 
 Put build, lint and serve commands in `.atomacode/tasks.toml`:

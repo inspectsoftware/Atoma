@@ -81,6 +81,11 @@ pub enum Command {
     RunBuildTask,
     /// F5: the folder's run task, else the open file with its interpreter (ADR 0021).
     Run,
+    /// The test runner (ADR 0021 decision 6): the test at the caret, the open file's tests,
+    /// and all the folder's tests.
+    TestAtCaret,
+    TestFile,
+    TestAll,
     /// §4.32: files, tabs and the window.
     NewFile,
     NewFolder,
@@ -200,6 +205,10 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
                 Some(Run),
                 Some(RunBuildTask),
                 Some(RunTask),
+                None,
+                Some(TestAtCaret),
+                Some(TestFile),
+                Some(TestAll),
                 None,
                 Some(NewTerminal),
                 Some(KillTerminal),
@@ -581,6 +590,24 @@ pub const COMMANDS: &[Entry] = &[
         id: "run",
         title: "Run",
         keys: &[key(NONE, Key::F5)],
+    },
+    Entry {
+        command: Command::TestAtCaret,
+        id: "test_at_caret",
+        title: "Test: Run the test at the caret",
+        keys: &[key(NONE, Key::F6)],
+    },
+    Entry {
+        command: Command::TestFile,
+        id: "test_file",
+        title: "Test: Run the tests in this file",
+        keys: &[key(SHIFT, Key::F6)],
+    },
+    Entry {
+        command: Command::TestAll,
+        id: "test_all",
+        title: "Test: Run all tests",
+        keys: &[key(CMD_SHIFT, Key::F6)],
     },
     Entry {
         command: Command::AgentSlash,

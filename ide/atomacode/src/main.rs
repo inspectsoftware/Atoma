@@ -48,6 +48,7 @@ mod session;
 mod settings;
 mod tasks;
 mod terminal;
+mod testrun;
 mod theme;
 mod thread;
 mod vsix;

@@ -99,6 +99,31 @@ struct PendingEdit {
     then: Option<lsp_types::Command>,
 }
 
+/// The test run whose results are shown (ADR 0021 decision 6).
+struct TestRun {
+    /// Its task's name, to pick its output out of the runner's readings.
+    task: String,
+    kind: crate::testrun::Kind,
+    /// Where it runs: the paths it prints start here.
+    dir: PathBuf,
+    /// The latest output read, waiting to be turned into results.
+    output: Option<String>,
+    /// The summary was shown: the run is over.
+    done: bool,
+}
+
+/// What `Test: …` runs.
+#[derive(Clone, Copy, PartialEq)]
+enum TestScope {
+    All,
+    File,
+    Caret,
+}
+
+/// A file with more lines gets no test marks in its gutter: its tests are looked for on the
+/// UI thread.
+const TEST_MARKS_MAX_LINES: usize = 20_000;
+
 /// A chain waiting for the answers to its `${input:Label}` placeholders (ADR 0021
 /// decision 4).
 struct TaskInput {
@@ -184,6 +209,15 @@ pub struct App {
     /// the next question with that label starts from.
     task_input: Option<TaskInput>,
     task_answers: std::collections::HashMap<String, String>,
+    /// The last test run (ADR 0021 decision 6), what it said about each test, and a number
+    /// that changes with the results.
+    test_run: Option<TestRun>,
+    test_results: Vec<crate::testrun::TestResult>,
+    test_gen: u64,
+    /// The gutter's test marks: what they were made for (file, revision, results), and
+    /// since when that has been the state, so marks wait for the text to rest.
+    test_marks_for: Option<(PathBuf, u64, u64)>,
+    test_marks_seen: Option<((PathBuf, u64, u64), Instant)>,
     side_tab: usize,
     show_side: bool,
     show_output: bool,
@@ -288,6 +322,11 @@ impl App {
             task_list: Vec::new(),
             task_input: None,
             task_answers: Default::default(),
+            test_run: None,
+            test_results: Vec::new(),
+            test_gen: 0,
+            test_marks_for: None,
+            test_marks_seen: None,
             side_tab: 0,
             show_side: true,
             show_output: true,
@@ -1735,19 +1774,217 @@ impl App {
     }
 
     /// Once per frame: moves the running tasks on (`tasks::Runner`), with their problems
-    /// going to Problems. Returns whether a task's output waits to be read, so the caller
-    /// asks for a frame in `tasks::PROBLEMS_EVERY`.
+    /// going to Problems and a test run's output to the test runner. Returns whether a
+    /// task's output waits to be read, so the caller asks for a frame in
+    /// `tasks::PROBLEMS_EVERY`.
     fn tick_tasks(&mut self) -> bool {
-        let lsp = &mut self.lsp;
+        let (lsp, test) = (&mut self.lsp, &mut self.test_run);
         let tick = self
             .task_runner
-            .tick(&mut self.terminals, &mut |name, found| {
-                lsp.set_external(name, found)
+            .tick(&mut self.terminals, &mut |name, output, found| {
+                lsp.set_external(name, found);
+                if let Some(t) = test.as_mut().filter(|t| t.task == name) {
+                    t.output = Some(output.to_owned());
+                }
             });
         for (text, error) in tick.status {
             self.set_status(text, error);
         }
+        self.read_test_results();
         tick.waiting
+    }
+
+    /// `Test: …` (ADR 0021 decision 6): runs the tests of `scope` as a task, whose output
+    /// gives each test's result.
+    fn run_tests(&mut self, scope: TestScope) {
+        use crate::testrun::Scope;
+        if self.folder.is_some() && !self.trusted {
+            self.set_status(
+                "Tests run programs: trust this folder first (command palette: Trust this folder)",
+                true,
+            );
+            return;
+        }
+        let file = self.editors.active_path().map(Path::to_path_buf);
+        let root = match (&self.folder, &file) {
+            (Some(f), _) => f.root.clone(),
+            // A lone file's tests run from its own folder, as Run does.
+            (None, Some(p)) if scope != TestScope::All => {
+                p.parent().map(Path::to_path_buf).unwrap_or_default()
+            }
+            _ => {
+                self.set_status("Open a folder to run its tests.", true);
+                return;
+            }
+        };
+        let name: Option<String>;
+        let what = match (scope, &file) {
+            (TestScope::All, _) => Scope::All,
+            (_, None) => {
+                self.set_status("Open a test file first.", true);
+                return;
+            }
+            (TestScope::File, Some(p)) => Scope::File(p),
+            (TestScope::Caret, Some(p)) => {
+                // The test declared at the caret's line, or the nearest one above it.
+                let found = self.editors.active.and_then(|i| {
+                    let b = &self.editors.bufs[i];
+                    let line = b
+                        .text
+                        .rope()
+                        .char_to_line(b.text.selections().primary().head);
+                    let tests = crate::testrun::find(p, &b.text.text());
+                    tests.into_iter().rfind(|t| t.line <= line)
+                });
+                name = found.map(|t| t.name);
+                match &name {
+                    Some(n) => Scope::One(p, n),
+                    None => {
+                        self.set_status("Put the caret in a test, or below its first line.", true);
+                        return;
+                    }
+                }
+            }
+        };
+        let Some((kind, task)) = crate::testrun::task(&root, what) else {
+            let text = match &file {
+                Some(p) if scope != TestScope::All => {
+                    format!("AtomaCode knows no test tool for {}.", file_name(p))
+                }
+                _ => "AtomaCode found no test tool for this folder (Cargo, Go, pytest or Node)."
+                    .to_owned(),
+            };
+            self.set_status(text, true);
+            return;
+        };
+        if self.task_runner.running(&task.name) {
+            self.set_status(format!("{} is already running", task.name), true);
+            return;
+        }
+        // The file as it is on screen is what gets tested.
+        if let Some(p) = &file
+            && self.editors.is_dirty(p)
+            && let Some(s) = self.editors.save_active()
+        {
+            self.post(s);
+        }
+        self.test_results.clear();
+        self.test_gen += 1;
+        self.lsp.set_external("tests", Default::default());
+        self.test_run = Some(TestRun {
+            task: task.name.clone(),
+            kind,
+            dir: root.clone(),
+            output: None,
+            done: false,
+        });
+        let name = task.name.clone();
+        self.start_chain(&name, vec![task], root);
+    }
+
+    /// Turns the test run's latest output into results: the gutter marks follow them, each
+    /// failure with a place goes to Problems, and the run's end is summed up in the status
+    /// bar.
+    fn read_test_results(&mut self) {
+        let Some(run) = self.test_run.as_mut() else {
+            return;
+        };
+        let over = !self.task_runner.running(&run.task);
+        if let Some(output) = run.output.take() {
+            let results = crate::testrun::results(run.kind, &output);
+            if results != self.test_results {
+                let mut found: std::collections::HashMap<PathBuf, Vec<lsp_types::Diagnostic>> =
+                    Default::default();
+                for r in &results {
+                    let Some((printed, line, col)) = &r.at else {
+                        continue;
+                    };
+                    // As printed from the run's folder; else the one file the path ends.
+                    let direct = run.dir.join(printed);
+                    let path = if direct.is_file() {
+                        direct
+                    } else {
+                        let ends = self.folder.as_ref().map_or_else(Vec::new, |f| {
+                            crate::index::ending_with(f.index.entries(), printed)
+                        });
+                        match ends.as_slice() {
+                            [one] => one.path.clone(),
+                            _ => continue,
+                        }
+                    };
+                    let message = format!("{}: {}", r.name, r.message);
+                    let severity = lsp_types::DiagnosticSeverity::ERROR;
+                    let d = crate::tasks::diag(*line, *col, severity, &message, "tests");
+                    found.entry(path).or_default().push(d);
+                }
+                self.lsp.set_external("tests", found);
+                self.test_results = results;
+                self.test_gen += 1;
+            }
+        }
+        if over && !run.done {
+            run.done = true;
+            let summary = crate::testrun::summary(&self.test_results);
+            let failed = self
+                .test_results
+                .iter()
+                .any(|r| r.outcome == crate::testrun::Outcome::Failed);
+            if !summary.is_empty() {
+                self.set_status(format!("Tests: {summary}"), failed);
+            }
+        }
+    }
+
+    /// The last test run's outcome beside each test declared in the active file (ADR 0021
+    /// decision 6). An edit moves the lines, so the marks go at once and come back when the
+    /// text has rested 300 ms, as the git gutter's do.
+    fn test_marks(&mut self, ctx: &egui::Context) {
+        let Some(b) = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+        else {
+            return;
+        };
+        let key = (b.path.clone(), b.text.revision(), self.test_gen);
+        if self.test_marks_for.as_ref() == Some(&key) {
+            return;
+        }
+        let none = self.test_results.is_empty()
+            || crate::testrun::Kind::of_file(&b.path).is_none()
+            || b.text.rope().len_lines() > TEST_MARKS_MAX_LINES;
+        if none {
+            b.view.decorations.tests.clear();
+            self.test_marks_for = Some(key);
+            return;
+        }
+        let rest = Duration::from_millis(300);
+        match &self.test_marks_seen {
+            Some((k, at)) if *k == key && at.elapsed() >= rest => {}
+            Some((k, at)) if *k == key => {
+                ctx.request_repaint_after(rest.saturating_sub(at.elapsed()));
+                return;
+            }
+            _ => {
+                b.view.decorations.tests.clear();
+                self.test_marks_seen = Some((key, Instant::now()));
+                ctx.request_repaint_after(rest);
+                return;
+            }
+        }
+        let module = self
+            .folder
+            .as_ref()
+            .and_then(|f| crate::testrun::module_of(&f.root, &b.path));
+        let results = &self.test_results;
+        b.view.decorations.tests = crate::testrun::find(&b.path, &b.text.text())
+            .into_iter()
+            .filter_map(|t| {
+                let outcome = crate::testrun::outcome_of(results, module.as_deref(), &t.name)?;
+                Some((t.line, outcome))
+            })
+            .collect();
+        self.test_marks_for = Some(key);
     }
     /// Hands the agent composer what its `@` mentions need (M11): the folder files matching
     /// the mention being typed, ranked when the query changes; and the problems list, at
@@ -2174,6 +2411,9 @@ impl App {
                 }
             }
             Command::Run => self.run_default(),
+            Command::TestAtCaret => self.run_tests(TestScope::Caret),
+            Command::TestFile => self.run_tests(TestScope::File),
+            Command::TestAll => self.run_tests(TestScope::All),
             Command::RunBuildTask => {
                 if let Some(tasks) = self.load_tasks() {
                     match tasks.iter().find(|t| t.default) {
@@ -3839,6 +4079,7 @@ impl eframe::App for App {
             let bulb = self.intel.bulb.as_ref().filter(|(p, _)| *p == b.path);
             b.view.decorations.bulb = bulb.map(|(_, line)| *line);
         }
+        self.test_marks(&ctx);
 
         self.sheet_ui(&ctx);
         self.confirm_replace_ui(&ctx);

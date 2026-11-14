@@ -63,6 +63,10 @@ pub struct Task {
     /// A regex, for a task that watches the files and builds again. A line that matches
     /// starts a new build: problems are read from the output after the last such line.
     pub problems_after: Option<String>,
+    /// Its output is read while it runs even with no problem matcher: the test runner reads
+    /// the results from it (ADR 0021 decision 6). Not a key of `tasks.toml`.
+    #[serde(skip)]
+    pub watch: bool,
 }
 
 /// The built-in problem matchers, by name.
@@ -301,6 +305,7 @@ pub(crate) fn made(name: &str, program: &str, args: &[&str], matcher: Option<&st
         problem_matcher: matcher.map(|m| Matcher::Builtin(m.to_owned())),
         env: BTreeMap::new(),
         problems_after: None,
+        watch: false,
     }
 }
 
@@ -564,9 +569,9 @@ pub struct Tick {
     pub waiting: bool,
 }
 
-/// Where a task's problems go: the task's name, and its problems by file. An empty map
-/// clears them.
-pub type Sink<'a> = &'a mut dyn FnMut(&str, HashMap<PathBuf, Vec<Diagnostic>>);
+/// Where a task's readings go: the task's name, the output read (empty when the task is
+/// about to start), and its problems by file. An empty map clears them.
+pub type Sink<'a> = &'a mut dyn FnMut(&str, &str, HashMap<PathBuf, Vec<Diagnostic>>);
 
 /// The task chains that are running. Several run side by side (ADR 0021 decision 4); each
 /// step is a terminal tab. A step with a problem matcher has its output read while it runs.
@@ -629,16 +634,20 @@ impl Runner {
             let Some(t) = terminals.by_id(w.id) else {
                 return false;
             };
-            let ended = t.exited.is_some();
+            let ended = t.ended();
             let changed = t.changes != w.seen;
             if ended || (changed && w.at.elapsed() >= every) {
-                if let Some(m) = &w.task.problem_matcher {
-                    let text = t.all_text();
-                    let from = latest(&text, w.task.problems_after.as_deref());
-                    let max = if ended { usize::MAX } else { LIVE_MAX };
-                    let found = problems_up_to(m, from, &w.dir, &w.task.name, max);
-                    sink(&w.task.name, found);
-                }
+                let text = t.all_text();
+                let from = latest(&text, w.task.problems_after.as_deref());
+                let max = if ended { usize::MAX } else { LIVE_MAX };
+                let found = w
+                    .task
+                    .problem_matcher
+                    .as_ref()
+                    .map_or_else(HashMap::new, |m| {
+                        problems_up_to(m, from, &w.dir, &w.task.name, max)
+                    });
+                sink(&w.task.name, from, found);
                 (w.seen, w.at) = (t.changes, Instant::now());
             } else {
                 waiting |= changed;
@@ -662,7 +671,7 @@ impl Runner {
                 status.push((format!("Task {} was closed", task.name), true));
                 return None;
             };
-            if t.exited.is_none() {
+            if !t.ended() {
                 return Some(run);
             }
             // Its problems were read by `read_problems`, in this same tick.
@@ -676,7 +685,7 @@ impl Runner {
             run.current = None;
         }
         while let Some(task) = run.steps.pop_front() {
-            sink(&task.name, HashMap::new());
+            sink(&task.name, "", HashMap::new());
             let shell = match terminals.shell.clone() {
                 Some(s) => s,
                 None => match crate::terminal::default_shell() {
@@ -697,7 +706,7 @@ impl Runner {
                     return None;
                 }
             };
-            if task.problem_matcher.is_some() {
+            if task.problem_matcher.is_some() || task.watch {
                 self.watch.push(Watch {
                     task: task.clone(),
                     id,
@@ -716,7 +725,7 @@ impl Runner {
         None
     }
 }
-fn diag(
+pub(crate) fn diag(
     line: usize,
     col: usize,
     severity: DiagnosticSeverity,
@@ -1012,6 +1021,7 @@ depends_on = ["build"]
             problem_matcher: None,
             env: BTreeMap::new(),
             problems_after: None,
+            watch: false,
         };
         let shell = |p: &str| ShellSpec {
             program: p.into(),
@@ -1064,6 +1074,7 @@ depends_on = ["build"]
             problem_matcher: Some(Matcher::Builtin("luau".into())),
             env: BTreeMap::from([("ATOMA_TASK_TEST".to_owned(), "from env".to_owned())]),
             problems_after: None,
+            watch: false,
         };
         let dir = std::env::temp_dir();
         let run = |terms: &mut crate::terminal::Terminals, t: &Task| -> (Option<i32>, String) {
@@ -1074,7 +1085,7 @@ depends_on = ["build"]
             loop {
                 terms.poll(&ctx);
                 let term = terms.by_id(id).unwrap();
-                if term.exited.is_some() {
+                if term.ended() {
                     return (term.code, term.all_text());
                 }
                 assert!(Instant::now() < until, "the task didn't end");
@@ -1476,7 +1487,7 @@ depends_on = ["serve"]
             .any(|n| runner.running(n))
         {
             terms.poll(&ctx);
-            let tick = runner.tick(&mut terms, &mut |name, p| {
+            let tick = runner.tick(&mut terms, &mut |name, _, p| {
                 found.insert(name.to_owned(), p.values().map(Vec::len).sum());
             });
             status.extend(tick.status.into_iter().map(|(s, _)| s));

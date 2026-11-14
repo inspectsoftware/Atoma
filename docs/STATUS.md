@@ -588,6 +588,17 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **M15e, the test runner, 2026-11-14** (ADR 0021 decision 6; gap 4):
+    - **Commands:** the test at the caret (F6), the tests in this file (Shift+F6), all tests (Ctrl+Shift+F6); in the Run menu.
+    - **`testrun.rs`:** finds a file's tests by reading its text; makes the task for a scope (Cargo, Go, pytest, Node with vitest, jest, mocha or `node --test`); reads each test's outcome, and a failure's place and message, from the run's output.
+    - **In the app:** a run is a task in a terminal tab. Its results give gutter marks (dot passed, cross failed, ring skipped), failures in Problems under `tests`, and a summary in the status bar.
+    - **Two older faults in reading a task's output, found by the real run and fixed:**
+      - Windows' ConPTY wraps long lines without marking the wrap, so long lines reached matchers cut in two. The reader now joins a row filled to its end (or one short) with the next row on Windows. This is a guess with known limits (KNOWN_ISSUES).
+      - A task that ended within a frame was read before its last output was in the grid. The runner now waits for the terminal's end signal.
+    - **Tests:** 284 pass (6 new), 24 ignored (1 new, the real run), plus 2 integration tests. Clippy and fmt are clean.
+    - **Measured:** cargo's and node's formats are real output. The ignored test `runs_real_cargo_and_node_tests` runs real `cargo test` and `node --test` through the runner in an 80-column terminal and reads the results back; it passes.
+    - **Not measured:** Go and pytest (their formats are from documentation); vitest, jest and mocha (from memory, never run).
+    - **Not checked in the running app:** the three commands, the gutter marks on screen, the Problems entries.
   - **Security fix, 2026-11-14: a `conpty.dll` in the start folder was loaded.** Found while testing M15d; the fault is as old as the terminal (M8).
     - **The fault** [measured with a marker library]: `alacritty_terminal` asks Windows for `conpty.dll` by name, and Windows also looks in the process's current folder. AtomaCode kept the folder it was started in, so `cd project; atomacode .` ran a `conpty.dll` from that project when the first terminal started. The trust gate did not apply.
     - **The fix:** on Windows `main` moves the process into the program's own folder (`leave_start_folder`), after which relative command-line paths are made whole from the start folder (`Args::rooted`). No `unsafe` code and no new dependency. A terminal with no folder open starts in the home folder (`App::terminal_dir`).

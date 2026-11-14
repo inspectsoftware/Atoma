@@ -110,6 +110,10 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 ## AtomaCode tasks and the language registry (ADR 0018, M12)
 
 - **A running task's problems are read at most once a second** (ADR 0021 decision 4), from what the terminal kept (10,000 lines). Longer output loses its first lines.
+- **A long line in a task's output is put back together by a guess on Windows.** Windows' own ConPTY wraps a line at the terminal's width and doesn't mark the wrap [measured, Windows 10 19044], so matchers and the test runner saw every long line cut in two. Now a row filled to its last cell, or to one short of it, is read as going on in the next row.
+  - A line that is exactly that long, followed by another line, is read as one line with the next. The second line's problem or test result is then missed.
+  - A line cut where it had two or more spaces is still read as two lines.
+  - A newer `conpty.dll` beside the program marks its wraps, and then no guess is made for them (see the terminal section). macOS and Linux mark wraps.
 - **A watching task needs `problems_after`** to drop the problems of its earlier builds; without it they stay until the terminal is closed. No watcher's start line is built in.
 - **A watcher that redraws the screen** (a full-screen program) is read as the screen shows it, which may cut a long message.
 - **Closing a task's terminal keeps its last problems** in Problems until the task runs again.
@@ -119,6 +123,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **`cargo run` in a workspace with several binaries** fails with cargo's own message. Write a task with `run = true` that names the binary.
 - **Run (F5) on a file knows a fixed list of interpreters.** Python's and Node's error traces aren't in the shape the `generic` matcher reads, so they don't reach Problems; Ctrl+Click on the path in the terminal opens the place.
 - **The `tsc` matcher on `dotnet build` output and the `go` matcher were checked against lines from the tools' documentation,** not against a run: neither toolchain is on the development machine.
+- **The test runner (ADR 0021 decision 6):**
+  - **Only cargo's and node's output were read from a real run.** Go and pytest follow their documentation; vitest, jest and mocha were not run at all. A tool that prints differently gives no marks, and the run still shows in its terminal.
+  - **One Rust test by name** is a filter: `cargo test adds` also runs `adds_wrong` and same-named tests in other modules of the package. A crate's root file (`lib.rs`, `main.rs`) has no module filter, so "the tests in this file" runs the package's tests.
+  - **Tests are found by reading the text,** not by the compiler: a test made by a macro, a parametrised test's cases, and `describe` blocks in JavaScript are not seen. A JavaScript test in a `describe` is found by its own name only.
+  - **A JavaScript test whose name needs escaping in a shell** runs its whole file.
+  - **A file over 20,000 lines gets no test marks.**
+  - **The marks are the last run's.** A run of one test clears the others' marks. Nothing re-runs tests when a file changes.
+  - **There is no test list or tree,** and no way to debug a test.
 - **Semantic tokens are asked for whole,** once the text has rested 300 ms, with no `range` or `delta` requests. A line edited since keeps only the lexer's colours until the next answer. Only the active buffer is asked.
 - **Semantic colours apply to identifiers the lexer left plain;** keywords, strings, numbers and comments keep the lexer's colours.
 
