@@ -1555,6 +1555,7 @@ impl App {
                     self.palette.show(Mode::Branches);
                 }
             }
+            Command::AgentSlash => self.palette.show(Mode::AgentCommands),
             Command::BlameLine | Command::DiffHead => {
                 let (Some(f), Some(b)) = (
                     self.folder.as_ref(),
@@ -2771,7 +2772,13 @@ impl eframe::App for App {
         self.intel
             .workspace_symbols(&ctx, &mut self.lsp, &self.editors, folder_query.as_deref());
         let lines = self.editors.active_lines();
+        let agent_commands = if self.palette.open && self.palette.mode() == Mode::AgentCommands {
+            self.agent.slash_commands()
+        } else {
+            Vec::new()
+        };
         let src = Sources {
+            agent_commands: &agent_commands,
             keymap: &self.keymap,
             index: self.folder.as_ref().map(|f| &f.index),
             recent: &self.recent,
@@ -2809,6 +2816,10 @@ impl eframe::App for App {
                 if let Some(f) = self.folder.as_mut() {
                     f.git.switch(name, create);
                 }
+            }
+            Some(Pick::AgentCommand(name)) => {
+                self.show_agent = true;
+                self.agent.use_command(&name);
             }
             None => {}
         }

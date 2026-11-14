@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, PermissionOption, PermissionOptionKind, PlanEntry, PlanEntryStatus, StopReason,
-    ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
+    self as acp_schema, ContentBlock, PermissionOption, PermissionOptionKind, PlanEntry,
+    PlanEntryStatus, StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
 };
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
@@ -166,6 +166,8 @@ enum Click {
     RejectHunk(usize, usize, usize),
     /// Show background thread `.0` (M11).
     SwitchThread(usize),
+    /// Set the agent's session option `.0` (the model, say) to `.1`.
+    SetConfig(String, acp_schema::SessionConfigOptionValue),
 }
 
 /// A file's text now: the open buffer's, else the disk's; `None` when there is no file.
@@ -239,6 +241,25 @@ fn waiting(s: &Session) -> bool {
 }
 
 impl AgentPanel {
+    /// The shown thread's slash commands, as (name, description), for the palette (M11).
+    pub fn slash_commands(&self) -> Vec<(String, String)> {
+        self.session
+            .as_ref()
+            .map(|s| {
+                s.commands
+                    .iter()
+                    .map(|c| (c.name.clone(), c.description.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Puts `/name ` in the composer and focuses it (a slash command picked in the palette).
+    pub fn use_command(&mut self, name: &str) {
+        self.composer = format!("/{name} ");
+        self.focus = true;
+    }
+
     /// Offers AtomaCode's MCP server to the sessions started from now on.
     pub fn set_mcp(&mut self, mcp: Option<crate::mcp::Handle>) {
         self.mcp = mcp;
@@ -650,7 +671,8 @@ impl AgentPanel {
 
     fn send(&mut self, ctx: &egui::Context, editors: &Editors, out: &mut Vec<PanelEvent>) {
         let text = self.composer.trim().to_owned();
-        if text.is_empty() || self.folder.is_none() || self.running() {
+        // While a turn runs the session queues it (M11).
+        if text.is_empty() || self.folder.is_none() {
             return;
         }
         if self.session.is_none() {
@@ -1003,6 +1025,11 @@ impl AgentPanel {
                 }
             }
             Click::SwitchThread(i) => self.switch_to(i, out),
+            Click::SetConfig(id, value) => {
+                if let Some(s) = &mut self.session {
+                    s.set_config(&id, value);
+                }
+            }
             Click::NewWorktreeThread(id) => self.new_worktree_thread(&id, out),
             Click::ApplyWorktree => self.apply_worktree(out),
             Click::RemoveWorktree => self.remove_worktree(out),
@@ -1573,8 +1600,16 @@ impl AgentPanel {
             // stops a running turn or goes back to the editor.
             let (enter, esc) =
                 ui.input_mut(|i| (take_bare_key(i, Key::Enter), take_bare_key(i, Key::Escape)));
-            if enter && !running {
+            // While a turn runs, Enter queues the message for after it (M11).
+            if enter {
                 clicks.push(Click::Send);
+            }
+            // Tab completes the first matching slash command.
+            if let Some(s) = &self.session
+                && let Some(c) = command_matches(&s.commands, &self.composer).first()
+                && ui.input_mut(|i| take_bare_key(i, Key::Tab))
+            {
+                self.composer = format!("/{} ", c.name);
             }
             if esc {
                 if running {
@@ -1586,10 +1621,102 @@ impl AgentPanel {
             }
         }
         let hint = if running {
-            format!("{name} is working…")
+            format!("{name} is working… Enter queues a message for after this turn")
         } else {
-            format!("Ask {name}…")
+            format!("Ask {name}…  / for its commands")
         };
+        // The running turn's latest plan, pinned (M11): it scrolls away in the transcript.
+        if running
+            && let Some(plan) = self.session.as_ref().and_then(|s| {
+                s.thread.items.iter().rev().find_map(|i| match i {
+                    Item::Plan { plan } => Some(plan.clone()),
+                    Item::User { .. } => Some(agent_client_protocol::v1::schema::Plan::new(vec![])),
+                    _ => None,
+                })
+            })
+            && !plan.entries.is_empty()
+        {
+            let done = plan
+                .entries
+                .iter()
+                .filter(|e| e.status == PlanEntryStatus::Completed)
+                .count();
+            let now = plan
+                .entries
+                .iter()
+                .find(|e| e.status == PlanEntryStatus::InProgress)
+                .map(|e| e.content.clone());
+            let list: Vec<String> = plan
+                .entries
+                .iter()
+                .map(|e| {
+                    let mark = match e.status {
+                        PlanEntryStatus::Completed => "■",
+                        PlanEntryStatus::InProgress => "▶",
+                        _ => "□",
+                    };
+                    format!("{mark} {}", e.content)
+                })
+                .collect();
+            ui.horizontal(|ui| {
+                paint::micro_label(
+                    ui,
+                    &format!("Plan · {done} of {}", plan.entries.len()),
+                    theme::TEXT_MUTED(),
+                )
+                .on_hover_text(list.join("\n"));
+                if let Some(now) = now {
+                    ui.add(
+                        Label::new(
+                            RichText::new(now)
+                                .font(theme::ui_font(theme::SMALL))
+                                .color(theme::TEXT_SECONDARY()),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+            ui.add_space(4.0);
+        }
+        // The agent's slash commands for what is typed (M11).
+        let matches: Vec<(String, String)> = self
+            .session
+            .as_ref()
+            .map(|s| {
+                command_matches(&s.commands, &self.composer)
+                    .into_iter()
+                    .map(|c| (c.name.clone(), c.description.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (cmd, desc) in &matches {
+            let row = ui
+                .horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("/{cmd}"))
+                            .font(theme::mono(theme::SMALL))
+                            .color(theme::TEXT_PRIMARY()),
+                    );
+                    ui.add(
+                        Label::new(
+                            RichText::new(desc)
+                                .font(theme::ui_font(theme::SMALL))
+                                .color(theme::TEXT_MUTED()),
+                        )
+                        .truncate(),
+                    );
+                })
+                .response
+                .interact(Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if row.clicked() {
+                self.composer = format!("/{cmd} ");
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+        }
+        if !matches.is_empty() {
+            ui.add_space(4.0);
+        }
         ScrollArea::vertical()
             .id_salt("agent-composer-scroll")
             .max_height(10.0 * 18.0 + 12.0)
@@ -1675,6 +1802,90 @@ impl AgentPanel {
                     }
                 });
             }
+            // The agent's own options, such as the model (ACP session config, M11).
+            let config = self
+                .session
+                .as_ref()
+                .map(|s| s.config.clone())
+                .unwrap_or_default();
+            for opt in &config {
+                let style = ChipStyle {
+                    fill: theme::BG_RAISED(),
+                    border: theme::LINE_STRONG(),
+                    text: theme::TEXT_SECONDARY(),
+                    hover_fill: Some(theme::BG_PILL()),
+                };
+                match &opt.kind {
+                    acp_schema::SessionConfigKind::Select(sel) => {
+                        let options: Vec<acp_schema::SessionConfigSelectOption> = match &sel.options
+                        {
+                            acp_schema::SessionConfigSelectOptions::Ungrouped(v) => v.clone(),
+                            acp_schema::SessionConfigSelectOptions::Grouped(g) => {
+                                g.iter().flat_map(|g| g.options.clone()).collect()
+                            }
+                            _ => Vec::new(),
+                        };
+                        let shown = options
+                            .iter()
+                            .find(|o| o.value == sel.current_value)
+                            .map_or_else(|| sel.current_value.0.to_string(), |o| o.name.clone());
+                        let chip = paint::chip(
+                            ui,
+                            22.0,
+                            style,
+                            ChipGlyph::Chevron,
+                            &shown,
+                            Sense::click(),
+                            None,
+                        )
+                        .on_hover_text(&opt.name);
+                        egui::Popup::menu(&chip).show(|ui| {
+                            for o in &options {
+                                if ui
+                                    .selectable_label(o.value == sel.current_value, &o.name)
+                                    .clicked()
+                                {
+                                    clicks.push(Click::SetConfig(
+                                        opt.id.0.to_string(),
+                                        o.value.clone().into(),
+                                    ));
+                                }
+                            }
+                        });
+                    }
+                    acp_schema::SessionConfigKind::Boolean(b) => {
+                        let label = format!(
+                            "{}: {}",
+                            opt.name,
+                            if b.current_value { "on" } else { "off" }
+                        );
+                        if paint::chip(
+                            ui,
+                            22.0,
+                            style,
+                            ChipGlyph::Dot(if b.current_value {
+                                theme::ACCENT()
+                            } else {
+                                theme::TEXT_MUTED()
+                            }),
+                            &label,
+                            Sense::click(),
+                            None,
+                        )
+                        .clicked()
+                        {
+                            clicks.push(Click::SetConfig(
+                                opt.id.0.to_string(),
+                                (!b.current_value).into(),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let (queued, usage) = self.session.as_ref().map_or((0, None), |s| {
+                (s.queued(), s.usage.as_ref().map(usage_text))
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if running {
                     let (label, kind) = if self.stopping {
@@ -1684,6 +1895,17 @@ impl AgentPanel {
                     };
                     if paint::pill(ui, label, kind, PillSize::Inline).clicked() {
                         clicks.push(Click::Stop);
+                    }
+                    if !self.composer.trim().is_empty()
+                        && paint::pill(ui, "Queue", PillKind::Primary, PillSize::Inline)
+                            .on_hover_text("Send it when this turn ends (Enter)")
+                            .clicked()
+                    {
+                        clicks.push(Click::Send);
+                    }
+                    if queued > 0 {
+                        paint::micro_label(ui, &format!("{queued} queued"), theme::TEXT_MUTED())
+                            .on_hover_text("Sent in order as each turn ends. Stop drops them.");
                     }
                 } else {
                     let ready = !blocked && !self.composer.trim().is_empty();
@@ -1696,9 +1918,53 @@ impl AgentPanel {
                         clicks.push(Click::Send);
                     }
                 }
+                if let Some(u) = usage {
+                    ui.label(
+                        RichText::new(u)
+                            .font(theme::ui_font(theme::CAPTION))
+                            .color(theme::TEXT_MUTED()),
+                    )
+                    .on_hover_text("Context in use / context window, and the session's cost");
+                }
             });
         });
     }
+}
+
+/// The context window and cost as the composer shows them: `53k / 200k · 0.05 USD`.
+fn usage_text(u: &acp_schema::UsageUpdate) -> String {
+    let k = |n: u64| {
+        if n >= 1000 {
+            format!("{}k", (n + 500) / 1000)
+        } else {
+            n.to_string()
+        }
+    };
+    let mut s = format!("{} / {}", k(u.used), k(u.size));
+    if let Some(c) = &u.cost {
+        s += &format!(" · {:.2} {}", c.amount, c.currency);
+    }
+    s
+}
+
+/// The agent's slash commands matching what is typed: a `/` then the start of a name, with
+/// no space yet (M11). At most 8.
+fn command_matches<'a>(
+    commands: &'a [acp_schema::AvailableCommand],
+    text: &str,
+) -> Vec<&'a acp_schema::AvailableCommand> {
+    let Some(typed) = text.strip_prefix('/') else {
+        return Vec::new();
+    };
+    if typed.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let typed = typed.to_lowercase();
+    commands
+        .iter()
+        .filter(|c| c.name.to_lowercase().starts_with(&typed))
+        .take(8)
+        .collect()
 }
 
 /// Removes a press of `key` with no modifier held and says whether there was one.
@@ -2771,6 +3037,31 @@ mod tests {
             e.text_of(&file).as_deref(),
             Some("local a = 2 -- by the agent\n")
         );
+    }
+
+    #[test]
+    fn slash_commands_and_usage_text() {
+        use acp_schema::{AvailableCommand, Cost, UsageUpdate};
+        let cmds = vec![
+            AvailableCommand::new("review", "Review"),
+            AvailableCommand::new("Release", "Ship"),
+            AvailableCommand::new("init", "Start"),
+        ];
+        let names = |t: &str| -> Vec<String> {
+            command_matches(&cmds, t)
+                .iter()
+                .map(|c| c.name.clone())
+                .collect()
+        };
+        assert_eq!(names("/re"), ["review", "Release"]);
+        assert_eq!(names("/"), ["review", "Release", "init"]);
+        assert!(names("/review now").is_empty(), "a space ends the name");
+        assert!(names("review").is_empty());
+        assert_eq!(
+            usage_text(&UsageUpdate::new(53_400, 200_000).cost(Cost::new(0.045, "USD"))),
+            "53k / 200k · 0.04 USD"
+        );
+        assert_eq!(usage_text(&UsageUpdate::new(900, 8_000)), "900 / 8k");
     }
 
     /// Roadmap M11: four live threads at once, each with its own agent and transcript; the

@@ -121,6 +121,8 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **The agent menu can't show `Not logged in`** before an agent is used. Login is known only from the agent's own error.
 - **Tool cards don't show terminal output.** ACP `terminal` stays off until M8, and the card says `Terminal output isn't shown yet.`
 - **Background threads end with the window.** Live threads run in parallel (M11b), but closing AtomaCode or opening another folder stops every agent; a thread is resumed later through `session/load`.
+- **Queued messages are dropped** when the turn is stopped or fails, and when AtomaCode closes. Only text and the selection are queued.
+- **Usage, slash commands and config options appear only when the agent sends them.** ACP leaves all three optional.
 - **Attention badges are per window.** A background thread that waits or finishes shows on its chip and in the status bar, with no OS notification.
 - **Agent Output channels:**
   - They appear on an agent's first line and are not remembered across restarts.

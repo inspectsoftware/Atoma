@@ -190,6 +190,7 @@ enum Cmd {
     Prompt(Vec<ContentBlock>),
     Cancel,
     SetMode(String),
+    SetConfig(String, acp::v1::schema::SessionConfigOptionValue),
 }
 
 /// What the connection thread tells the UI.
@@ -198,7 +199,10 @@ enum Event {
         info: Info,
         session_id: String,
         modes: Option<SessionModeState>,
+        config: Vec<acp::v1::schema::SessionConfigOption>,
     },
+    /// `session/set_config_option` answered with every option's new value.
+    ConfigSet(Result<Vec<acp::v1::schema::SessionConfigOption>, acp::Error>),
     /// `session/new` (or `session/load`) failed with `-32000`.
     NotLoggedIn(Info),
     /// A past session was to be reloaded, but the agent has no `session/load`.
@@ -608,14 +612,20 @@ async fn session(
             )
             .block_task()
             .await
-            .map(|r| (id, r.modes)),
+            .map(|r| (id, r.modes, r.config_options.unwrap_or_default())),
         None => cx
             .send_request(NewSessionRequest::new(start.folder.clone()).mcp_servers(servers))
             .block_task()
             .await
-            .map(|r| (r.session_id.0.to_string(), r.modes)),
+            .map(|r| {
+                (
+                    r.session_id.0.to_string(),
+                    r.modes,
+                    r.config_options.unwrap_or_default(),
+                )
+            }),
     };
-    let (sid, mut modes) = match opened {
+    let (sid, mut modes, config) = match opened {
         Ok(o) => o,
         Err(e) if e.code == ErrorCode::AUTH_REQUIRED => {
             ev.send(Event::NotLoggedIn(info));
@@ -638,6 +648,7 @@ async fn session(
         info,
         session_id: sid.clone(),
         modes,
+        config,
     });
     // Checkpoints run on this thread, before the prompt goes out and after it ends, so the
     // agent is idle and the UI never waits (ADR 0016).
@@ -686,6 +697,19 @@ async fn session(
                         .block_task()
                         .await;
                     ev2.send(Event::ModeSet(r.map(|_| id)));
+                    Ok(())
+                })?;
+            }
+            Cmd::SetConfig(id, value) => {
+                let (cx2, ev2, sid2) = (cx.clone(), ev.clone(), sid.clone());
+                cx.spawn(async move {
+                    let r = cx2
+                        .send_request(acp::v1::schema::SetSessionConfigOptionRequest::new(
+                            sid2, id, value,
+                        ))
+                        .block_task()
+                        .await;
+                    ev2.send(Event::ConfigSet(r.map(|r| r.config_options)));
                     Ok(())
                 })?;
             }
@@ -917,6 +941,14 @@ pub struct Session {
     pub state: State,
     pub info: Info,
     pub modes: Option<SessionModeState>,
+    /// The agent's slash commands (`available_commands_update`, M11).
+    pub commands: Vec<acp::v1::schema::AvailableCommand>,
+    /// The context window and cost, as the agent last reported them (`usage_update`).
+    pub usage: Option<acp::v1::schema::UsageUpdate>,
+    /// The agent's session options, such as the model (`config_option_update`).
+    pub config: Vec<acp::v1::schema::SessionConfigOption>,
+    /// Messages sent while a turn ran, sent in order as each turn ends (M11).
+    later: std::collections::VecDeque<(String, Option<Selection>)>,
     conn: Option<Connection>,
     /// Permission requests not answered yet, by item index.
     pending: Vec<(usize, Responder<RequestPermissionResponse>)>,
@@ -938,6 +970,10 @@ impl Session {
             state: State::Idle,
             info: Info::default(),
             modes: None,
+            commands: Vec::new(),
+            usage: None,
+            config: Vec::new(),
+            later: std::collections::VecDeque::new(),
             conn: None,
             pending: Vec::new(),
             queued: None,
@@ -1006,11 +1042,15 @@ impl Session {
         self.conn.is_some()
     }
 
-    /// Sends a message, or queues it until the session is ready. `false` with no agent
-    /// attached or while a turn runs.
+    /// Sends a message, or queues it until the session is ready, or until the running turn
+    /// ends (M11). `false` with no agent attached.
     pub fn prompt(&mut self, text: &str, selection: Option<Selection>) -> bool {
-        if self.conn.is_none() || self.thread.is_turn_running() {
+        if self.conn.is_none() {
             return false;
+        }
+        if self.thread.is_turn_running() {
+            self.later.push_back((text.to_owned(), selection));
+            return true;
         }
         self.thread
             .begin_turn(text, selection.as_ref().map(Selection::label));
@@ -1024,6 +1064,18 @@ impl Session {
         true
     }
 
+    /// How many messages wait for the running turn to end.
+    pub fn queued(&self) -> usize {
+        self.later.len()
+    }
+
+    /// Sets one of the agent's session options (`session/set_config_option`).
+    pub fn set_config(&mut self, id: &str, value: acp::v1::schema::SessionConfigOptionValue) {
+        if let Some(c) = &self.conn {
+            c.send(Cmd::SetConfig(id.to_owned(), value));
+        }
+    }
+
     fn send_prompt(&self, text: &str, selection: Option<&Selection>) {
         if let Some(c) = &self.conn {
             let blocks = prompt_blocks(text, selection, self.info.embedded_context);
@@ -1034,6 +1086,8 @@ impl Session {
     /// Stops the running turn: `session/cancel`, and every pending permission request is
     /// answered `cancelled`, as ACP requires.
     pub fn cancel(&mut self) {
+        // Stopping drops what was queued behind the turn too.
+        self.later.clear();
         if self.queued.take().is_some() {
             self.finish(Ok(StopReason::Cancelled));
             return;
@@ -1103,7 +1157,17 @@ impl Session {
         turn: Option<crate::checkpoint::Turn>,
     ) {
         if self.thread.is_turn_running() {
+            let ok = result.is_ok();
             self.thread.end_turn(result, turn);
+            // The next queued message goes once this turn has ended well (M11).
+            if ok
+                && self.is_live()
+                && let Some((text, selection)) = self.later.pop_front()
+            {
+                self.prompt(&text, selection);
+            } else if !ok {
+                self.later.clear();
+            }
         }
     }
 
@@ -1142,11 +1206,13 @@ impl Session {
                 info,
                 session_id,
                 modes,
+                config,
             } => {
                 let mode = modes.as_ref().map(|m| m.current_mode_id.0.to_string());
                 self.thread.set_session(&session_id, mode);
                 self.info = info;
                 self.modes = modes;
+                self.config = config;
                 self.state = State::Ready;
                 self.loading = false;
                 if let Some((text, sel)) = self.queued.take() {
@@ -1166,10 +1232,20 @@ impl Session {
                 self.finish(Err("This thread can't be continued.".into()));
             }
             Event::Update(u) => {
-                if let SessionUpdate::CurrentModeUpdate(m) = &u
-                    && let Some(modes) = &mut self.modes
-                {
-                    modes.current_mode_id = m.current_mode_id.clone();
+                match &u {
+                    SessionUpdate::CurrentModeUpdate(m) => {
+                        if let Some(modes) = &mut self.modes {
+                            modes.current_mode_id = m.current_mode_id.clone();
+                        }
+                    }
+                    SessionUpdate::AvailableCommandsUpdate(c) => {
+                        self.commands = c.available_commands.clone();
+                    }
+                    SessionUpdate::UsageUpdate(usage) => self.usage = Some(usage.clone()),
+                    SessionUpdate::ConfigOptionUpdate(c) => {
+                        self.config = c.config_options.clone();
+                    }
+                    _ => {}
                 }
                 if !self.loading {
                     self.thread.apply(u);
@@ -1297,6 +1373,11 @@ impl Session {
             Event::ModeSet(Err(e)) => {
                 self.thread
                     .error(format!("Couldn't change the mode: {}", e.message));
+            }
+            Event::ConfigSet(Ok(config)) => self.config = config,
+            Event::ConfigSet(Err(e)) => {
+                self.thread
+                    .error(format!("Couldn't change the setting: {}", e.message));
             }
             Event::Closed(reason) => {
                 self.cancel_pending();
@@ -1430,6 +1511,24 @@ pub(crate) mod tests {
                                     _cx| {
                             l2.lock().unwrap().push(format!("mode {}", r.mode_id.0));
                             responder.respond(SetSessionModeResponse::new())
+                        },
+                        acp::on_receive_request!(),
+                    )
+                    .on_receive_request(
+                        async move |r: acp::v1::schema::SetSessionConfigOptionRequest,
+                                    responder: Responder<
+                            acp::v1::schema::SetSessionConfigOptionResponse,
+                        >,
+                                    _cx| {
+                            let value = match r.value {
+                                acp::v1::schema::SessionConfigOptionValue::ValueId { value } => {
+                                    value.0.to_string()
+                                }
+                                _ => "?".to_owned(),
+                            };
+                            responder.respond(acp::v1::schema::SetSessionConfigOptionResponse::new(
+                                vec![model_option(&value)],
+                            ))
                         },
                         acp::on_receive_request!(),
                     )
@@ -1643,6 +1742,28 @@ pub(crate) mod tests {
                 say(format!("blocks={} resource={resource}", r.prompt.len()))?;
                 Ok(StopReason::EndTurn)
             }
+            // Session extras (M11): slash commands, usage and a model option.
+            "extras" => {
+                use acp::v1::schema::{
+                    AvailableCommand, AvailableCommandsUpdate, ConfigOptionUpdate, Cost,
+                    UsageUpdate,
+                };
+                for u in [
+                    SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+                        AvailableCommand::new("review", "Review the changes"),
+                        AvailableCommand::new("init", "Write a CLAUDE.md"),
+                    ])),
+                    SessionUpdate::UsageUpdate(
+                        UsageUpdate::new(53_000, 200_000).cost(Cost::new(0.045, "USD")),
+                    ),
+                    SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(vec![model_option(
+                        "small",
+                    )])),
+                ] {
+                    cx.send_notification(SessionNotification::new(sid.clone(), u))?;
+                }
+                Ok(StopReason::EndTurn)
+            }
             // Writes straight to disk, as a shell would: no `fs/write_text_file`.
             "disk" => {
                 std::fs::write(cwd.join("by-shell.luau"), "written by a shell\r\n").unwrap();
@@ -1653,6 +1774,24 @@ pub(crate) mod tests {
                 format!("unknown {other}"),
             )),
         }
+    }
+
+    /// The fake agent's one session option: a model picker set to `current`.
+    fn model_option(current: &str) -> acp::v1::schema::SessionConfigOption {
+        use acp::v1::schema::{
+            SessionConfigKind, SessionConfigOption, SessionConfigSelect, SessionConfigSelectOption,
+        };
+        SessionConfigOption::new(
+            "model",
+            "Model",
+            SessionConfigKind::Select(SessionConfigSelect::new(
+                current.to_owned(),
+                vec![
+                    SessionConfigSelectOption::new("small", "Small"),
+                    SessionConfigSelectOption::new("large", "Large"),
+                ],
+            )),
+        )
     }
 
     pub(crate) fn temp_folder(name: &str) -> PathBuf {
@@ -1740,6 +1879,59 @@ pub(crate) mod tests {
             Item::TurnEnd {
                 stop: Some(StopReason::EndTurn)
             }
+        );
+    }
+
+    /// M11: a message sent while a turn runs waits, then goes as the next turn.
+    #[test]
+    fn messages_queue_behind_a_running_turn() {
+        let folder = temp_folder("queue");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        assert!(s.prompt("stream first", None));
+        assert!(s.prompt("stream second", None));
+        assert_eq!(s.queued(), 1);
+        pump(&mut s, |s| turn_done(s) && s.queued() == 0, |_| {});
+        let users: Vec<&str> = s
+            .thread
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users, ["stream first", "stream second"]);
+        assert_eq!(
+            s.thread
+                .items
+                .iter()
+                .filter(|i| matches!(i, Item::TurnEnd { .. }))
+                .count(),
+            2
+        );
+    }
+
+    /// M11: the agent's slash commands, usage and session options reach the session, and
+    /// setting an option comes back with the agent's new values.
+    #[test]
+    fn commands_usage_and_config_options() {
+        let folder = temp_folder("extras");
+        let (mut s, _) = connect(Fake::default(), &folder, start(&folder), false);
+        assert!(s.prompt("extras", None));
+        pump(&mut s, turn_done, |_| {});
+        let names: Vec<&str> = s.commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["review", "init"]);
+        let u = s.usage.as_ref().unwrap();
+        assert_eq!((u.used, u.size), (53_000, 200_000));
+        assert_eq!(s.config.len(), 1);
+        s.set_config("model", "large".into());
+        pump(
+            &mut s,
+            |s| {
+                matches!(&s.config[0].kind,
+                    acp::v1::schema::SessionConfigKind::Select(sel) if &*sel.current_value.0 == "large")
+            },
+            |_| {},
         );
     }
 

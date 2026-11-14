@@ -564,6 +564,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Strip:** a row of chips under the panel header, one per live thread, switches between them. Opening a thread that is live in the background shows that one.
     - **Shutdown** stops them all. Removing a worktree stops only its own thread's agent.
     - **Test:** four fake agents at once, with no cross-talk; the background ones marked finished; one killed while the other three finish their next turn; switching and shutdown.
+  - **M11c, turn controls, 2026-11-14:**
+    - **Queuing:** a message sent while a turn runs (Enter, or the Queue button) waits, and goes out in order as each turn ends well. Stop or a failed turn drops the queue; the composer shows "N queued".
+    - **Slash commands** (`available_commands_update`): typing `/` lists the agent's commands under the composer (click, or Tab for the first). The palette has "Agent: Run a slash command".
+    - **Model and config pickers:** the agent's session options (`config_options` from `session/new` and `session/load`, and `config_option_update`) as chips beside the mode chip. Select options open a menu; boolean ones toggle. Both go through `session/set_config_option`.
+    - **Usage:** `usage_update` shown as context in use / window, plus cost, beside Send.
+    - **Plan:** the running turn's latest plan pinned above the composer, as "Plan · n of m" and the step in progress.
+    - **Tests:** 216 pass. New ones: the queue sends in order, commands, usage and config reach the session through a fake agent, a set option round-trips, plus the command filter and usage text. 17 ignored. Clippy and fmt are clean.
   - **Redesign check, 2026-11-14:** `--screenshot` with a restored session showed two tabs, the code view and the agent panel in both prints. The active tab opens into the sheet under its ink line.
   - **Redesign R1 (ADR 0015), 2026-11-14:**
     - **Prints:** the Paper and Negative palettes. Tokens are functions over one flag.
