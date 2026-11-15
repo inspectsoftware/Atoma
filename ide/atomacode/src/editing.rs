@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use ropey::Rope;
 
-use crate::buffer::{ChangeSet, Document, EditKind, Selection};
+use crate::buffer::{Assoc, ChangeSet, Document, EditKind, Selection, Selections};
 use crate::luau::{self, LexState, Tok};
 
 /// Brackets and quotes typed in pairs.
@@ -863,10 +863,101 @@ pub fn keep_primary(doc: &mut Document) -> bool {
     true
 }
 
+/// A snippet's tab stops once it is in the text (§4.28): Tab selects the next one and
+/// Shift+Tab the one before, until the last is reached or the caret leaves the snippet.
+pub struct Stops {
+    /// Each stop's char ranges (several when the snippet repeats its number), in Tab
+    /// order. The last is where the snippet ends.
+    groups: Vec<Vec<Range<usize>>>,
+    /// The stop the selections were last put on.
+    cur: usize,
+    /// The document revision the ranges are mapped to.
+    rev: u64,
+}
+
+impl Stops {
+    /// Selects the first of `stops`, the ranges within a snippet that starts at char
+    /// `base`. With more than one stop, it returns what Tab goes on with.
+    pub fn start(doc: &mut Document, base: usize, stops: Vec<Vec<Range<usize>>>) -> Option<Self> {
+        let at = |r: Range<usize>| r.start + base..r.end + base;
+        let groups = stops
+            .into_iter()
+            .map(|g| g.into_iter().map(at).collect())
+            .collect();
+        let s = Stops {
+            groups,
+            cur: 0,
+            rev: doc.revision(),
+        };
+        s.select(doc);
+        (s.groups.len() > 1).then_some(s)
+    }
+
+    fn select(&self, doc: &mut Document) {
+        let sels = self.groups[self.cur].iter().map(|r| Selection {
+            anchor: r.start,
+            head: r.end,
+        });
+        doc.set_selections(Selections::new(sels.collect(), 0));
+    }
+
+    /// Maps the stops through the document's changes since the last call. `false` when the
+    /// snippet is left behind: the primary caret is outside it, its text is gone (an undo),
+    /// or the changes are no longer known.
+    pub fn sync(&mut self, doc: &Document) -> bool {
+        let Some(changes) = doc.changes_since(self.rev) else {
+            return false;
+        };
+        for cs in changes {
+            for (i, g) in self.groups.iter_mut().enumerate() {
+                for r in g {
+                    // Typing grows the stop it is in, and pushes the others along.
+                    let (a, b) = if i == self.cur {
+                        (Assoc::Before, Assoc::After)
+                    } else if r.start == r.end {
+                        (Assoc::After, Assoc::After)
+                    } else {
+                        (Assoc::After, Assoc::Before)
+                    };
+                    let start = cs.map_pos(r.start, a);
+                    *r = start..cs.map_pos(r.end, b).max(start);
+                }
+            }
+        }
+        self.rev = doc.revision();
+        let all = || self.groups.iter().flatten();
+        let lo = all().map(|r| r.start).min().unwrap_or(0);
+        let hi = all().map(|r| r.end).max().unwrap_or(0);
+        lo < hi && (lo..=hi).contains(&doc.selections().primary().head)
+    }
+
+    /// Tab, or Shift+Tab (`back`): selects the next stop, or the one before. `false` when
+    /// the snippet is left behind ([`Stops::sync`]): the key then does its usual work.
+    pub fn step(&mut self, doc: &mut Document, back: bool) -> bool {
+        if !self.sync(doc) {
+            return false;
+        }
+        let next = if back {
+            self.cur.checked_sub(1)
+        } else {
+            Some(self.cur + 1)
+        };
+        if let Some(n) = next.filter(|n| *n < self.groups.len()) {
+            self.cur = n;
+            self.select(doc);
+        }
+        true
+    }
+
+    /// Whether the last stop is reached: the snippet is done.
+    pub fn done(&self) -> bool {
+        self.cur + 1 >= self.groups.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::buffer::Selections;
 
     /// A document from text with `|` marking carets (and `[`…`]` a selection, anchor first).
     fn doc(marked: &str) -> Document {
@@ -979,6 +1070,48 @@ mod tests {
         let mut d = doc("{\n    a,\n    }|");
         dedent_closer(&mut d, Indent::Luau, 0.0);
         assert_eq!(shown(&d), "{\n    a,\n}|");
+    }
+
+    #[test]
+    fn tab_steps_through_a_snippets_stops() {
+        // `for i = 1, 10 do … end`, inserted at char 2: its stops are `i`, `1`, `10`, `$0`.
+        let mut d = Document::new("  for i = 1, 10 do\n\t\nend\n");
+        let stops = vec![vec![4..5], vec![8..9], vec![11..13], vec![18..18]];
+        let mut s = Stops::start(&mut d, 2, stops).expect("more than one stop");
+        assert_eq!(shown(&d), "  for «i» = 1, 10 do\n\t\nend\n");
+        // Typing replaces the stop; the others move along.
+        d.insert("n", 0.0);
+        d.insert("o", 0.0);
+        assert!(s.step(&mut d, false));
+        assert_eq!(shown(&d), "  for no = «1», 10 do\n\t\nend\n");
+        assert!(s.step(&mut d, true), "Shift+Tab goes back");
+        assert_eq!(
+            shown(&d),
+            "  for «no» = 1, 10 do\n\t\nend\n",
+            "what was typed"
+        );
+        assert!(s.step(&mut d, true) && !s.done(), "the first stop stays");
+        assert!(s.step(&mut d, false) && s.step(&mut d, false));
+        assert_eq!(shown(&d), "  for no = 1, «10» do\n\t\nend\n");
+        assert!(s.step(&mut d, false) && s.done());
+        assert_eq!(shown(&d), "  for no = 1, 10 do\n\t|\nend\n");
+
+        // A repeated number is typed at every place at once.
+        let mut d = Document::new("a = a + 1");
+        let mut s = Stops::start(&mut d, 0, vec![vec![0..1, 4..5], vec![9..9]]).unwrap();
+        d.insert("x", 0.0);
+        assert_eq!(d.text(), "x = x + 1");
+        // The caret outside the snippet, or its text undone, leaves it behind.
+        d.set_selections(Selections::single(Selection::caret(9)));
+        assert!(s.sync(&d), "the end is still inside");
+        let mut d = Document::new("f(x) tail");
+        let mut s = Stops::start(&mut d, 0, vec![vec![2..3], vec![4..4]]).unwrap();
+        d.set_selections(Selections::single(Selection::caret(8)));
+        assert!(!s.step(&mut d, false), "Tab is Tab again");
+        // One stop only is no session: the caret just goes there.
+        let mut d = Document::new("print()");
+        assert!(Stops::start(&mut d, 0, vec![vec![6..6]]).is_none());
+        assert_eq!(shown(&d), "print(|)");
     }
 
     /// Luau's keywords mean nothing in another language's file.

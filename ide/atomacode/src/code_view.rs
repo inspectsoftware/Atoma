@@ -130,6 +130,8 @@ pub struct CodeView {
     shrink: bool,
     /// Events from a menu command (§4.32), handled with the next frame's own.
     queued: Vec<Event>,
+    /// The tab stops of the snippet last inserted, while the caret is still in it (§4.28).
+    pub snippet: Option<editing::Stops>,
 }
 
 /// What other parts of AtomaCode draw over the code.
@@ -227,6 +229,7 @@ impl CodeView {
             preedit: None,
             shrink: false,
             queued: Vec::new(),
+            snippet: None,
         }
     }
 
@@ -645,15 +648,19 @@ impl CodeView {
 
         let mut follow = self.mouse(ui, doc, &response, origin, &m.font);
         follow |= std::mem::take(&mut self.reveal);
+        // A snippet is left behind as soon as the caret is outside it (§4.28).
+        if self.snippet.as_mut().is_some_and(|s| !s.sync(doc)) {
+            self.snippet = None;
+        }
         let focused = response.has_focus();
         if focused {
             let filter = EventFilter {
                 tab: true,
                 horizontal_arrows: true,
                 vertical_arrows: true,
-                // Esc is the view's only while there are extra carets to drop (§4.29);
-                // otherwise it leaves the editor.
-                escape: doc.selections().iter().nth(1).is_some(),
+                // Esc is the view's only while there are extra carets to drop (§4.29) or a
+                // snippet to leave; otherwise it leaves the editor.
+                escape: doc.selections().iter().nth(1).is_some() || self.snippet.is_some(),
             };
             ui.memory_mut(|mem| mem.set_focus_lock_filter(self.id, filter));
             follow |= self.keyboard(ui, doc, filter, &m.font);
@@ -991,7 +998,8 @@ impl CodeView {
                 editing::add_caret_line(doc, key == Key::ArrowUp);
             }
             Key::Escape => {
-                if !editing::keep_primary(doc) {
+                let left = self.snippet.take().is_some();
+                if !editing::keep_primary(doc) && !left {
                     return false;
                 }
             }
@@ -1004,7 +1012,16 @@ impl CodeView {
                 }
             }
             Key::Enter => editing::newline(doc, self.indent, now),
-            Key::Tab => tab(doc, m.shift, now),
+            Key::Tab => {
+                // In a snippet, Tab goes to its next stop, until the last one (§4.28).
+                let stepped = self.snippet.as_mut().is_some_and(|s| s.step(doc, m.shift));
+                if !stepped || self.snippet.as_ref().is_some_and(editing::Stops::done) {
+                    self.snippet = None;
+                }
+                if !stepped {
+                    tab(doc, m.shift, now);
+                }
+            }
             Key::Backspace => {
                 let kind = delete_kind(doc, word, EditKind::Deleting);
                 delete_ranges(doc, now, kind, |rope, r| {
@@ -1973,6 +1990,39 @@ mod tests {
         h.frame(vec![]);
         assert_eq!(h.doc.text(), " two");
         assert_eq!(h.copied, ["one"]);
+    }
+
+    /// A snippet's stops (§4.28): Tab steps through them, Esc leaves them, and a caret
+    /// moved out of the snippet makes Tab a Tab again.
+    #[test]
+    fn tab_and_esc_in_a_snippet() {
+        let stops = || vec![vec![2..3], vec![5..6], vec![7..7]];
+        let mut h = Harness::new("f(a, b)\nrest");
+        h.view.snippet = editing::Stops::start(&mut h.doc, 0, stops());
+        h.typed("x");
+        h.key(Key::Tab, NONE);
+        h.typed("y");
+        assert_eq!(h.doc.text(), "f(x, y)\nrest");
+        h.key(Key::Tab, Modifiers::SHIFT);
+        assert_eq!(h.doc.selections().primary().range(), 2..3, "back on `x`");
+        h.key(Key::Tab, NONE);
+        h.key(Key::Tab, NONE);
+        assert_eq!(h.caret(), 7, "the end of the snippet");
+        assert!(h.view.snippet.is_none());
+        h.key(Key::Tab, NONE);
+        assert_eq!(h.doc.text(), "f(x, y)\t\nrest", "a plain Tab from here on");
+        // Esc leaves the snippet and keeps the focus.
+        let mut h = Harness::new("f(a, b)\nrest");
+        h.view.snippet = editing::Stops::start(&mut h.doc, 0, stops());
+        h.frame(vec![]);
+        h.key(Key::Escape, NONE);
+        h.frame(vec![]);
+        assert!(h.view.snippet.is_none() && h.focused());
+        // So does moving the caret out of it.
+        h.view.snippet = editing::Stops::start(&mut h.doc, 0, stops());
+        h.set_caret(10);
+        h.frame(vec![]);
+        assert!(h.view.snippet.is_none());
     }
 
     #[test]

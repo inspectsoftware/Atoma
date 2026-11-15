@@ -1182,7 +1182,14 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **Keys:** Up and Down move. Enter or Tab inserts. Esc closes. Typing a character that isn't a word character closes it, unless it is a trigger character.
 - **Inserting:**
   - the item's `textEdit`, or its `insertText`, or its label, plus `additionalTextEdits`, all as one undo step;
-  - snippets become plain text: placeholders keep their text, and the caret goes to `$0` or the end (ADR 0012 decision 7).
+  - a snippet goes in with its placeholders' text (ADR 0012 decision 7, as amended).
+- **Snippet stops (M16a).** A snippet's `$1`, `${2:name}` and so on are its stops.
+  - The first stop is selected when the snippet lands, so typing replaces its placeholder.
+  - Tab selects the next stop and Shift+Tab the one before. The last is `$0`, or the end of the snippet; reaching it ends the snippet, and Tab is a plain Tab again.
+  - A number used more than once is one stop with a caret at each place, and a bare `$1` shows the text of its `${1:name}`.
+  - Esc ends the snippet and keeps the focus. So does moving the caret out of the snippet's text.
+  - With the completion list open, Tab still accepts its selected item.
+  - A snippet with no numbered stop has nothing to step through: the caret goes to `$0`, or to the end.
 
 **Signature help.**
 - A 1-line card above the caret, in the hover card's frame: `name(a: number, b: string): number`.

@@ -331,8 +331,9 @@ Sizes are estimates: S is small, M medium, L large.
 ### M16: gap fixes (added by the owner on 2026-11-15)
 - **Each fix** is its own small change with tests, the docs and a commit. A fix that changes an ADR's decision amends that ADR first.
 - **M16a, the editor:**
-  - built on 2026-11-15 (STATUS): Undo, Redo, Cut, Copy, Paste and Select all in the Edit menu; Delete presses grouped for undo; bracket matching that tells strings and comments from code; auto-indent by the file's own language; folds kept across restarts;
-  - still to build: Tab moves between a snippet's placeholders (amends ADR 0012 decision 7).
+  - Undo, Redo, Cut, Copy, Paste and Select all in the Edit menu; Delete presses grouped for undo; bracket matching that tells strings and comments from code; auto-indent by the file's own language; folds kept across restarts;
+  - Tab moves between a snippet's placeholders (ADR 0012 decision 7, amended).
+  - **Status:** all built on 2026-11-15 (STATUS).
 - **M16b, the Files tree:** several rows selected at once; files dropped in from the OS; marks on folders whose files changed.
 - **M16c, git:** unstage a hunk.
 - **M16d, the terminal:** search in the scrollback; OSC 52; keys passed through to the shell; links underlined on hover. Mouse reporting on Windows 10 waits for the owner's word on bundling `conpty.dll` and `OpenConsole.exe`.

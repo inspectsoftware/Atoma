@@ -58,6 +58,8 @@ AtomaCode reads extensions in VS Code's format and uses their data: languages an
 
 An extension's snippets appear in the completion list of their language, also in a file with no language server: type the first letters of a snippet's name, or press Ctrl+Space, then Enter or Tab.
 
+A snippet lands with its first placeholder selected: type over it, then press Tab for the next one and Shift+Tab for the one before. Esc leaves the snippet. A language server's snippets work the same way.
+
 ### Colour themes
 
 A theme extension recolours the code. Search for one in the Extensions view (for example `monokai`, or `theme-defaults` for VS Code's own themes), install it, and choose **Use** under it in the list of installed extensions. **Use AtomaCode's colours** at the top of that list goes back.

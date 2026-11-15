@@ -77,6 +77,7 @@
      - Shown in AtomaCode's own popup, filtered as you type.
      - Enter or Tab accepts.
      - **Snippets:** `${1:name}` becomes its placeholder text, and the caret goes to `$0`, or to the end. Tab does not move between tab stops in v1.
+       - **Amended 2026-11-15** (roadmap M16a; the owner chose to fix the gaps before v1): Tab does move between the stops. The first stop is selected when the snippet lands. Tab selects the next and Shift+Tab the one before; the last is `$0`, or the end. A number used more than once is one stop with a caret at each place. Esc, or a caret moved out of the snippet, ends it. A choice still takes its first option, and variables are still not filled in. Design spec §4.28.
      - The item command `editor.action.triggerParameterHints` opens signature help; other item commands are ignored [V, S2 §2.8].
    - **Hover:** after the mouse rests 500 ms, or Ctrl+K Ctrl+I. Markdown through `markdown.rs`.
    - **Signature help:** on the server's trigger characters, `(` and `,` for luau-lsp.

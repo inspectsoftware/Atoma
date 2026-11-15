@@ -114,6 +114,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - a `.c` file with no clangd: the sheet says where to get LLVM and has no Run button.
 - [ ] Built-in colours (ADR 0020 decision 11), with no extension installed: open a `.py`, `.js`, `.ts`, `.rs`, `.go`, `.c`, `.cpp`, `.cs`, `.java`, `.html`, `.css` and `.sh` file; each has coloured keywords, strings and comments. An HTML file with a `<style>` and a `<script>` block colours those too.
 - [ ] Snippets (ADR 0020 decision 9): with `vscode.markdown` installed, type `link` in a `.md` file and accept the snippet; in a `.ts` file with `vscode.typescript` installed, type `for` inside an indented block: the snippet's lines follow the indentation.
+  - Snippet stops (M16a), not done by hand: the first placeholder is selected; type over it and every repeat of it changes; Tab goes to the next, Shift+Tab back; after the last, Tab indents again; Esc in the middle leaves the snippet and the typing stays in the code.
 - [ ] Colour themes (ADR 0020 decision 8):
   - install `vscode.theme-monokai` and choose **Use**: the open code takes Monokai's colours at once, and the status bar says what follows at the next start;
   - restart: the whole window is dark;

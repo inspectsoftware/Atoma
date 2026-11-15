@@ -25,7 +25,7 @@ use lsp_types::{
 use serde_json::{Value, json};
 
 use crate::agent_ui::take_bare_key;
-use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
+use crate::buffer::{ChangeSet, Document, EditKind};
 use crate::commands::Symbol;
 use crate::editor::{Buffer, Editors};
 use crate::lsp::{Lsp, ReqId, path_to_uri, uri_to_path};
@@ -217,12 +217,59 @@ fn doc_position(path: &Path, doc: &Document, at: usize) -> Value {
     json!({"textDocument": {"uri": path_to_uri(path)}, "position": position(doc, at)})
 }
 
-/// A snippet (`${1:name}`, `$1`, `${2|a,b|}`, `$0`, `\$`) as plain text: placeholders keep
-/// their text, choices their first option. Returns the text and where the caret goes: `$0`,
-/// else the end (ADR 0012 decision 7).
-pub fn plain_snippet(s: &str) -> (String, usize) {
-    let mut out = String::new();
-    let mut caret = None;
+/// A snippet (`${1:name}`, `$1`, `${2|a,b|}`, `$0`, `\$`) as its text and its tab stops
+/// (ADR 0012 decision 7): placeholders keep their text, choices their first option.
+///
+/// The stops are char ranges in the text, in the order Tab visits them: `$1`, `$2`, and so
+/// on, then `$0`, or the end of the text when there is no `$0`. A number used more than once
+/// gives one stop with several ranges.
+pub fn snippet(s: &str) -> (String, Vec<Vec<Range<usize>>>) {
+    let (mut out, mut stops) = (String::new(), Vec::new());
+    expand_snippet(s, &mut out, &mut stops);
+    // A bare `$1` that repeats a `${1:name}` shows the same text. Last first, so the
+    // offsets before each one stay right.
+    let mut chars: Vec<char> = out.chars().collect();
+    let mut bare: Vec<usize> = (0..stops.len())
+        .filter(|&i| stops[i].1.is_empty())
+        .collect();
+    bare.sort_by_key(|&i| std::cmp::Reverse(stops[i].1.start));
+    for i in bare {
+        let (n, at) = (stops[i].0, stops[i].1.start);
+        let Some(named) = stops.iter().find(|(m, r)| *m == n && !r.is_empty()) else {
+            continue;
+        };
+        let text = chars[named.1.clone()].to_vec();
+        for (j, (_, r)) in stops.iter_mut().enumerate() {
+            if j == i {
+                r.end += text.len();
+            } else if r.start >= at {
+                *r = r.start + text.len()..r.end + text.len();
+            } else if r.end > at {
+                r.end += text.len();
+            }
+        }
+        chars.splice(at..at, text);
+    }
+    let out: String = chars.into_iter().collect();
+    let ranges = |n: u32| -> Vec<Range<usize>> {
+        let of_n = stops.iter().filter(|(m, _)| *m == n);
+        of_n.map(|(_, r)| r.clone()).collect()
+    };
+    let mut numbers: Vec<u32> = stops.iter().map(|(n, _)| *n).filter(|n| *n > 0).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let mut groups: Vec<Vec<Range<usize>>> = numbers.into_iter().map(ranges).collect();
+    let end = out.chars().count();
+    let mut last = ranges(0);
+    if last.is_empty() {
+        last.push(end..end);
+    }
+    groups.push(last);
+    (out, groups)
+}
+
+/// Appends a snippet's text to `out` and its stops, by number, to `stops`.
+fn expand_snippet(s: &str, out: &mut String, stops: &mut Vec<(u32, Range<usize>)>) {
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -235,9 +282,9 @@ pub fn plain_snippet(s: &str) -> (String, usize) {
             while j < chars.len() && chars[j].is_ascii_digit() {
                 j += 1;
             }
-            if chars[i + 1..j].iter().collect::<String>() == "0" {
-                caret = Some(out.chars().count());
-            }
+            let n: String = chars[i + 1..j].iter().collect();
+            let at = out.chars().count();
+            stops.extend(n.parse().ok().map(|n| (n, at..at)));
             i = j;
         } else if c == '$' && chars.get(i + 1) == Some(&'{') {
             // ${n}, ${n:placeholder}, ${n|a,b|}; the placeholder may hold nested snippets.
@@ -257,11 +304,9 @@ pub fn plain_snippet(s: &str) -> (String, usize) {
                 k += 1;
             }
             let inner: String = chars[j..k.saturating_sub(1)].iter().collect();
-            if n == "0" {
-                caret = Some(out.chars().count());
-            }
+            let at = out.chars().count();
             if let Some(p) = inner.strip_prefix(':') {
-                out.push_str(&plain_snippet(p).0);
+                expand_snippet(p, out, stops);
             } else if let Some(choices) = inner.strip_prefix('|') {
                 out.push_str(
                     choices
@@ -271,14 +316,14 @@ pub fn plain_snippet(s: &str) -> (String, usize) {
                         .unwrap_or(""),
                 );
             }
+            // A variable (`${TM_FILENAME}`) has no number: it is no stop.
+            stops.extend(n.parse().ok().map(|n| (n, at..out.chars().count())));
             i = k;
         } else {
             out.push(c);
             i += 1;
         }
     }
-    let end = out.chars().count();
-    (out, caret.unwrap_or(end))
 }
 
 /// AtomaCode's own note on the word at `word` (chars), when it is a keyword of the file's
@@ -1194,7 +1239,7 @@ impl Intel {
                     .unwrap_or_else(|| item.label.clone()),
             ),
         };
-        let (text, caret_in) = if item.insert_text_format == Some(InsertTextFormat::SNIPPET) {
+        let (text, stops) = if item.insert_text_format == Some(InsertTextFormat::SNIPPET) {
             // An extension's snippet is written from column 0: its later lines take the
             // indentation of the line it lands on. A server's snippet is inserted as it is.
             let own = item.data.as_ref().and_then(|d| d.as_str()) == Some(OWN_SNIPPET);
@@ -1206,13 +1251,13 @@ impl Intel {
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect();
             if own && !indent.is_empty() {
-                plain_snippet(&new_text.replace('\n', &format!("\n{indent}")))
+                snippet(&new_text.replace('\n', &format!("\n{indent}")))
             } else {
-                plain_snippet(&new_text)
+                snippet(&new_text)
             }
         } else {
             let n = new_text.chars().count();
-            (new_text, n)
+            (new_text, vec![vec![n..n]])
         };
         let mut edits: Vec<(std::ops::Range<usize>, String)> = vec![(start..end, text)];
         for e in item.additional_text_edits.iter().flatten() {
@@ -1231,8 +1276,9 @@ impl Intel {
             return;
         };
         doc.edit(cs, EditKind::Other, 0.0);
-        let caret = (start as isize + shift) as usize + caret_in;
-        doc.set_selections(Selections::single(Selection::caret(caret)));
+        // The first stop is selected; with more than one, Tab goes on through them (§4.28).
+        let base = (start as isize + shift) as usize;
+        b.view.snippet = crate::editing::Stops::start(doc, base, stops);
         b.dirty = true;
         b.view.request_focus();
         if item
@@ -2281,25 +2327,44 @@ fn references(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::buffer::{Selection, Selections};
 
     #[test]
-    fn snippets_become_plain_text() {
+    fn snippets_give_their_text_and_stops() {
+        // The text, and where the snippet ends: `$0`, else the end of the text.
+        let plain = |s: &str| {
+            let (text, stops) = snippet(s);
+            (text, stops.last().unwrap()[0].start)
+        };
         assert_eq!(
-            plain_snippet("GetService(${1:className})$0"),
+            plain("GetService(${1:className})$0"),
             ("GetService(className)".into(), 21)
         );
-        assert_eq!(plain_snippet("print($1)"), ("print()".into(), 7));
+        assert_eq!(plain("print($1)"), ("print()".into(), 7));
         assert_eq!(
-            plain_snippet("for ${1:i} = ${2:1}, ${3:10} do\n\t$0\nend"),
+            plain("for ${1:i} = ${2:1}, ${3:10} do\n\t$0\nend"),
             ("for i = 1, 10 do\n\t\nend".into(), 18)
         );
-        assert_eq!(plain_snippet("${1|a,b|}x"), ("ax".into(), 2));
-        assert_eq!(plain_snippet(r"cost \$5"), ("cost $5".into(), 7));
+        assert_eq!(plain("${1|a,b|}x"), ("ax".into(), 2));
+        assert_eq!(plain(r"cost \$5"), ("cost $5".into(), 7));
+        assert_eq!(plain("${1:outer ${2:inner}}"), ("outer inner".into(), 11));
+        assert_eq!(plain("plain"), ("plain".into(), 5));
+        assert_eq!(plain("${TM_FILENAME} $1"), (" ".into(), 1), "no variables");
+        // The stops, in Tab order whatever their order in the text.
         assert_eq!(
-            plain_snippet("${1:outer ${2:inner}}"),
-            ("outer inner".into(), 11)
+            snippet("for ${2:i} = ${1:1}, ${3:10} do\n\t$0\nend").1,
+            vec![vec![8..9], vec![4..5], vec![11..13], vec![18..18]]
         );
-        assert_eq!(plain_snippet("plain"), ("plain".into(), 5));
+        assert_eq!(
+            snippet("${1:outer ${2:inner}}").1,
+            vec![vec![0..11], vec![6..11], vec![11..11]]
+        );
+        // A number used again is one stop; its bare repeats take the named one's text.
+        assert_eq!(
+            snippet("$1 = ${1:é} + $1$0"),
+            ("é = é + é".into(), vec![vec![0..1, 4..5, 8..9], vec![9..9]])
+        );
+        assert_eq!(snippet("$1, $1").1, vec![vec![0..0, 2..2], vec![2..2]]);
     }
 
     #[test]
@@ -2402,10 +2467,8 @@ mod tests {
         assert_eq!(c.items[c.shown[0]].label, "add");
         intel.accept(&mut e, &mut lsp);
         assert_eq!(e.bufs[0].text.text(), "local Util = {}\nUtil.add(a, b)");
-        assert_eq!(
-            e.bufs[0].text.selections().primary().head,
-            e.bufs[0].text.rope().len_chars()
-        );
+        // The snippet's first placeholder, `a`, is selected (§4.28).
+        assert_eq!(e.bufs[0].text.selections().primary().range(), 25..26);
         // One undo takes the whole insertion away, back to what was typed.
         let _ = e.bufs[0].text.undo();
         assert_eq!(e.bufs[0].text.text(), "local Util = {}\nUtil.ad");
@@ -2453,12 +2516,19 @@ mod tests {
         frame(&ctx, &mut intel, &mut lsp, &mut e);
         intel.accept(&mut e, &mut lsp);
         // Its placeholders become their text, its later lines take the line's indentation,
-        // and the caret is at `$0`.
+        // and its first stop is selected.
         assert_eq!(
             e.bufs[0].text.text(),
             "fn main {\n    for x in list {\n    \t\n    }\n}\n"
         );
-        assert_eq!(e.bufs[0].text.selections().primary().head, 35);
+        let b = &mut e.bufs[0];
+        assert_eq!(b.text.selections().primary().range(), 18..19);
+        // Tab goes on: `list`, then `$0`, where the snippet is done.
+        let stops = b.view.snippet.as_mut().expect("the snippet's stops");
+        assert!(stops.step(&mut b.text, false));
+        assert_eq!(b.text.selections().primary().range(), 23..27);
+        assert!(stops.step(&mut b.text, false) && stops.done());
+        assert_eq!(b.text.selections().primary(), Selection::caret(35));
 
         // A Luau file: the server's two items and the snippet, in one list.
         let luau = root.join("M.luau");

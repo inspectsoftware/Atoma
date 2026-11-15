@@ -61,7 +61,9 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - The programs of an extension are allowed all together, in the Extensions view. Nothing asks at the moment a file opens.
   - A missing known server is looked for again only after the settings or the extensions change, a folder opens, **Restart language server**, or an install started from its chip.
 - **Snippets, problem matchers and tasks (ADR 0020 decisions 9 and 10):**
-  - A snippet inserts its placeholders' text and puts the caret at `$0`; Tab does not move between tab stops, and a choice takes its first option (as for LSP snippets, ADR 0012).
+  - Tab moves between a snippet's stops (M16a). A choice (`${1|a,b|}`) takes its first option and is then a plain stop: there is no list to pick from.
+  - A stop inside another (`${1:outer ${2:inner}}`) that sits at the very start or end of the outer one, and takes its text from a repeat, can fall just outside the outer selection.
+  - One snippet at a time: accepting a snippet while another's stops are open ends the first.
   - Snippet variables such as `$TM_FILENAME` and `$CLIPBOARD` are not filled in. A tab in a snippet stays a tab, whatever the file's indentation.
   - A snippet reaches only simple file endings of its language, not `.d.ts` or a file known by its whole name.
   - A problem matcher with several patterns (a message over several lines) is left out, and so is one whose JavaScript regular expression the `regex` crate refuses (lookbehind, backreferences). Its default `severity` and its `fileLocation` are not used: a problem without a severity group is an error, and a relative path is taken from the folder's root.
@@ -253,7 +255,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - `Show hover` has no default key: default bindings are single keys, and Ctrl+K Ctrl+I is a chord. `keymap.toml` can bind `"ctrl+k ctrl+i"` to `show_hover`.
   - Ctrl+hover doesn't underline the word.
   - Signature help closes on any caret move without an edit, not only when the caret leaves the call.
-  - Snippet placeholders become plain text (ADR 0012 decision 7), so Tab doesn't move between them.
   - The rename field opens with the caret after the word, not the word selected (`intel.rs`, `shortcut:`). egui 0.37 collapsed the preset selection in a headless test; the cause isn't pinned down.
   - The light bulb shows only for quick fixes and preferred actions. luau-lsp 1.70.1 offers `Sort requires`, `Sort services` and the Extract actions on every line, so "any action" would light every line. Ctrl+. still lists them all.
 - **luau-lsp 1.70.1 renames locals, not table fields** [measured]: renaming `add` in `Util.add` answers `Unable to find symbol to rename`, shown as `Couldn't rename add: …`.

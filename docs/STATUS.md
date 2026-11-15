@@ -589,6 +589,16 @@ Record each decision as an ADR in `docs/decisions/`.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **More owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the release is for Windows only, for now; the licence is MIT (`LICENSE`), with the names and the logo kept out of it (`README.md`); Windows signing waits on SignPath; the agent window replaces the agent panel.
+  - **M16a part 2, Tab through a snippet's stops, 2026-11-15** (ADR 0012 decision 7, amended; design spec §4.28). **M16a is complete.**
+    - **`intel::snippet`** gives a snippet's text and its stops, as char ranges in Tab order: `$1`, `$2` and so on, then `$0` or the end. A number used more than once is one stop with several ranges, and a bare `$1` takes the text of its `${1:name}`. It replaces `plain_snippet`.
+    - **`editing::Stops`** holds the stops of the snippet last inserted and maps them through the edit journal: typing grows the stop it is in and moves the others along.
+    - **In the code view:** the first stop is selected when the snippet lands. Tab selects the next and Shift+Tab the one before; at the last one the snippet is done and Tab indents again. Esc ends the snippet and keeps the focus. A caret moved out of the snippet's text ends it too, and so does undoing the snippet.
+    - **Both kinds of snippet** go this way: a language server's and an extension's.
+    - **Tests:** 302 pass (2 new: the stops through typing, Shift+Tab, a repeated number and a caret that leaves; Tab and Esc through the code view), 28 ignored, plus 2 integration tests. The parser's test grew (Tab order, nesting, repeats, variables), and the two tests that accept a snippet now find its first placeholder selected. Clippy and fmt are clean.
+    - **Not measured:** no benchmark was run for this step. A frame without an open snippet does one `Option` check more.
+    - **Not checked in the running app:** any of it by hand, and no real language server's snippet.
+    - **Not built:** a list to pick a choice from (`${1|a,b|}` takes its first option), and snippet variables.
   - **M16a part 1, five editor gaps, 2026-11-15** (design spec §4.29 and §4.32):
     - **Indentation by language.** Luau's keywords open and close blocks only in `.luau` and `.lua` files. A Python file indents after a line ending in `:`; every other file after an open bracket. Before, typing `end` in any file stepped the line out, and a line with `do` or `then` in a text file indented the next one.
       - Pairs: in another language the code view's colours say whether the caret is in a string or a comment. Before, the Luau lexer read every file, so an apostrophe (`fn f<'a>`, `don't`) stopped pairs for the rest of the line.
