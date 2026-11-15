@@ -336,7 +336,8 @@ Sizes are estimates: S is small, M medium, L large.
   - **Status:** all built on 2026-11-15 (STATUS).
 - **M16b, the Files tree:** several rows selected at once; files dropped in from the OS; marks on folders whose files changed.
 - **M16c, git:** unstage a hunk.
-- **M16d, the terminal:** search in the scrollback; OSC 52; keys passed through to the shell; links underlined on hover. Mouse reporting on Windows 10 waits for the owner's word on bundling `conpty.dll` and `OpenConsole.exe`.
+- **M16d, the terminal:** search in the scrollback; OSC 52; keys passed through to the shell; links underlined on hover.
+  - Built on 2026-11-15: the Windows installer bundles Microsoft's `conpty.dll` and `OpenConsole.exe`, after a trial (ADR 0013, amended). Mouse reporting and marked wraps on Windows 10 come with them.
 - **M16e, extensions:** turn one off; updates; a download checked against the registry's hash; more than 30 results and a result's own page; plist grammars and `.tmTheme` colours; files known by their first line or a name pattern.
 - **M16f, language servers:** format selection; format on save through the server; `workspace/applyEdit` and file operations in edits; a list when there are several definitions.
 - **M16g, the debugger:** conditions, log points and exception breakpoints; breakpoints that follow edits and survive a restart; a watch list and hover values; the thread list; attach; standard input; Go through Delve.

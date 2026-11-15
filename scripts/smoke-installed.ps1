@@ -82,4 +82,17 @@ if ($r.Code -ne 0 -or $r.Text.Trim() -ne $pinned) {
     throw "smoke: '$lsp --version' exited $($r.Code) with: $($r.Text) (want $pinned)"
 }
 Write-Host "smoke: bundled luau-lsp $pinned ok"
+
+# The terminal's console host (ADR 0013, amended): Windows only, beside the program, where
+# the terminal loads it from, at the pinned version.
+if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+    $pinned = (Get-Content (Join-Path $PSScriptRoot '..\installer\conpty.txt') | Where-Object { $_ -like 'version=*' }) -replace '^version=', ''
+    foreach ($name in 'conpty.dll', 'OpenConsole.exe') {
+        $file = Join-Path $dir $name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "smoke: no bundled $name next to $Exe" }
+        $found = (Get-Item -LiteralPath $file).VersionInfo.ProductVersion
+        if ($found -ne $pinned) { throw "smoke: $file is version $found (want $pinned)" }
+    }
+    Write-Host "smoke: bundled console host $pinned ok"
+}
 Write-Host "smoke: $Exe passed"

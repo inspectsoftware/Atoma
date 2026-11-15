@@ -137,10 +137,10 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 ## AtomaCode tasks and the language registry (ADR 0018, M12)
 
 - **A running task's problems are read at most once a second** (ADR 0021 decision 4), from what the terminal kept (10,000 lines). Longer output loses its first lines.
-- **A long line in a task's output is put back together by a guess on Windows.** Windows' own ConPTY wraps a line at the terminal's width and doesn't mark the wrap [measured, Windows 10 19044], so matchers and the test runner saw every long line cut in two. Now a row filled to its last cell, or to one short of it, is read as going on in the next row.
+- **A long line in a task's output is put back together by a guess in a Windows build that is not installed.** Windows' own ConPTY wraps a line at the terminal's width and doesn't mark the wrap [measured, Windows 10 19044], so matchers and the test runner saw every long line cut in two. There a row filled to its last cell, or to one short of it, is read as going on in the next row.
   - A line that is exactly that long, followed by another line, is read as one line with the next. The second line's problem or test result is then missed.
   - A line cut where it had two or more spaces is still read as two lines.
-  - A newer `conpty.dll` beside the program marks its wraps, and then no guess is made for them (see the terminal section). macOS and Linux mark wraps.
+  - The installed AtomaCode makes no guess: the console host beside it marks its wraps [measured] (ADR 0013, amended). macOS and Linux mark wraps.
 - **A watching task needs `problems_after`** to drop the problems of its earlier builds; without it they stay until the terminal is closed. No watcher's start line is built in.
 - **A watcher that redraws the screen** (a full-screen program) is read as the screen shows it, which may cut a long message.
 - **Closing a task's terminal keeps its last problems** in Problems until the task runs again.
@@ -180,16 +180,18 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 ## AtomaCode terminal (ADR 0013)
 
 - **AtomaCode's shortcuts win over the shell's,** for example Ctrl+P and Ctrl+B. There is no list of keys to pass through yet.
-- **Mouse reporting (ADR 0021 decision 5) does not work on Windows 10 as installed** [measured, Windows 10 19044]. The ConPTY that ships with Windows keeps a program's request for the mouse to itself, so AtomaCode never learns the program wants it. The same holds for the alternate screen, so the wheel in a pager scrolls AtomaCode's scrollback there.
-  - `alacritty_terminal` loads a newer `conpty.dll` (with its `OpenConsole.exe`, from Microsoft's Windows Terminal project) when one is beside `atomacode.exe`. Shipping those two files is the fix; it needs the owner's approval, as a new bundled dependency. It was not tried.
+- **Mouse reporting (ADR 0021 decision 5) needs the console host the installer bundles** (ADR 0013, amended 2026-11-15). The ConPTY that ships with Windows 10 keeps a program's request for the mouse to itself, and the one for the alternate screen [measured, Windows 10 19044]. The installed AtomaCode has Microsoft's newer `conpty.dll` and `OpenConsole.exe` beside it, and with them the request comes through [measured in a test].
+  - A build that is not installed (`cargo run`) has no such files: there the mouse and a pager's wheel behave as on plain Windows 10.
   - On macOS and Linux there is no ConPTY in between [not measured: CI is blocked].
   - Nobody clicked in vim or htop during development. The encodings have tests.
+  - What an AtomaCode crash leaves of the console host was not measured.
   - While a program has the mouse, selecting text needs Shift+drag, and a link needs Ctrl+Shift+Click.
   - The old encoding can't report past column or row 223; such a click is not sent. Programs that ask for the SGR encoding (most do) have no limit.
   - The `urxvt` and UTF-8 encodings (1015, 1005) are not sent.
 - **`conpty.dll` is looked for by name on Windows** (`alacritty_terminal` does this, to use a newer ConPTY when one is installed). Windows searches the program's folder, the system folders, the current folder and then `PATH`.
   - Fixed 2026-11-14: AtomaCode now leaves the folder it was started in, so a `conpty.dll` inside a project is not loaded. Before, `cd project; atomacode .` loaded and ran a `conpty.dll` from that project with the first terminal, whatever the trust gate said [measured with a marker library].
-  - Still true: a `conpty.dll` in a folder on `PATH` is loaded. `PATH` is the user's own, like every program AtomaCode starts by name.
+  - The installed AtomaCode has its own `conpty.dll` in the program's folder (ADR 0013, amended), which Windows finds first.
+  - Still true for a build that is not installed: a `conpty.dll` in a folder on `PATH` is loaded. `PATH` is the user's own, like every program AtomaCode starts by name.
   - A terminal opened with no folder open now starts in the home folder.
 - **Not built:** OSC 52 clipboard; search in the scrollback.
 - **Links** open on Ctrl+Click only; nothing underlines on hover.

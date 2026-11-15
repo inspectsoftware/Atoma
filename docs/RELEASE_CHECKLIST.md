@@ -55,7 +55,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - click in the strip left of the line numbers: a breakpoint appears and goes;
   - a Cargo project with `lldb-dap` or `gdb` installed: Ctrl+F5 builds, then stops at a breakpoint. **This is the first real native session;**
   - with no debugger installed: the status bar says what to install.
-- [ ] Terminal mouse and links (ADR 0021 decision 5). None of this was clicked during development:
+- [ ] Terminal mouse and links (ADR 0021 decision 5; ADR 0013, amended). None of this was clicked during development. Do it in the installed AtomaCode: the mouse needs the console host the installer puts beside the program.
   - `cd` into a sub-folder, run a build that prints a relative `path:line`, and Ctrl+Click it: the file opens at the line;
   - in a program that uses the mouse (vim with `:set mouse=a`, htop, `less --mouse`): a click moves the cursor, a drag selects in the program, the wheel scrolls it;
   - Shift+drag there selects terminal text, and Ctrl+C copies it;

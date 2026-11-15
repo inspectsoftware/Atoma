@@ -402,7 +402,7 @@ impl Terminal {
     /// Every line written, scrollback included: wrapped rows joined, trailing spaces trimmed
     /// (a task's output for its problem matcher, M12).
     pub fn all_text(&self) -> String {
-        grid_text(&self.term.lock(), cfg!(windows))
+        grid_text(&self.term.lock(), cfg!(windows) && !bundled_console())
     }
     /// The grid position under `p`, for selection.
     fn point_at(&self, p: Pos2, origin: Pos2, display_offset: usize) -> (Point, Side) {
@@ -1114,14 +1114,28 @@ pub fn mouse_report(code: u8, col: usize, row: usize, pressed: bool, sgr: bool) 
     Some(vec![0x1b, b'[', b'M', 32 + code, at(col)?, at(row)?])
 }
 
+/// Whether Microsoft's newer console host sits beside the program, as the Windows installer
+/// puts it (ADR 0013, amended 2026-11-15). `alacritty_terminal` then loads it in place of
+/// the one in Windows: a program's request for the mouse and for the alternate screen comes
+/// through, and a long line's wraps come marked.
+fn bundled_console() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let dir = std::env::current_exe().ok();
+        let dir = dir.as_deref().and_then(Path::parent);
+        dir.is_some_and(|d| d.join("conpty.dll").is_file() && d.join("OpenConsole.exe").is_file())
+    })
+}
+
 /// Every line of `term`, scrollback included: wrapped rows joined, trailing spaces trimmed.
 ///
-/// `unmarked_wraps`: the terminal sits behind Windows' ConPTY, which wraps a long line
+/// `unmarked_wraps`: the terminal sits behind Windows' own ConPTY, which wraps a long line
 /// itself and doesn't mark the wrap [measured on Windows 10 19044: a 90-character line came
 /// as two rows with no wrap flag]. Then a row filled to its last cell, or to one short of
 /// it, is taken to go on in the next row. One short, because ConPTY drops a space that
 /// ends a row. This joins two lines wrongly when the first is exactly that long: rare, and
-/// better than every long line cut in two. A newer ConPTY marks its wraps.
+/// better than every long line cut in two. The console host the installer bundles marks
+/// its wraps [measured, `a_long_output_line_comes_marked`], so there nothing is guessed.
 fn grid_text(term: &Term<Listener>, unmarked_wraps: bool) -> String {
     let grid = term.grid();
     let cols = grid.columns();
@@ -1452,12 +1466,14 @@ mod tests {
     /// without it no report would be sent (ADR 0021 decision 5).
     ///
     /// Measured on Windows 10 19044: the ConPTY that ships with Windows keeps the request to
-    /// itself, and the alternate-screen one too, so this fails there (KNOWN_ISSUES).
-    /// `alacritty_terminal` loads a newer `conpty.dll` when one is beside the program.
+    /// itself, and the alternate-screen one too, so this fails there. With the console host
+    /// the installer bundles it passes (ADR 0013, amended): `alacritty_terminal` loads a
+    /// `conpty.dll` from beside the program or from `PATH`. To run it, put the folder the
+    /// installer build made (`target\installer\conpty-<version>\bin`) first on `PATH`.
     #[test]
     #[cfg_attr(
         windows,
-        ignore = "Windows 10's own ConPTY keeps the request; run it beside a newer conpty.dll"
+        ignore = "Windows 10's own ConPTY keeps the request; run it with the bundled console host on PATH"
     )]
     fn a_program_can_ask_for_the_mouse() {
         let shell = default_shell().expect("a shell");
@@ -1487,6 +1503,45 @@ mod tests {
                 std::time::Instant::now() < until,
                 "the mouse mode never arrived: {mode:?}\n{}",
                 t.screen_text()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// A line longer than the grid is wide comes from the real shell with its wraps marked,
+    /// so a task's output needs no guess about them. Windows 10's own ConPTY does not mark
+    /// them [measured on 19044]; the console host the installer bundles does. Run it as the
+    /// mouse test above.
+    #[test]
+    #[cfg_attr(
+        windows,
+        ignore = "Windows 10's own ConPTY doesn't mark wraps; run it with the bundled console host on PATH"
+    )]
+    fn a_long_output_line_comes_marked() {
+        let shell = default_shell().expect("a shell");
+        if shell.program.to_lowercase().contains("cmd") {
+            return;
+        }
+        let dir = std::env::temp_dir();
+        let mut t = Terminal::start(&shell, Some(&dir), None, Id::unique("wrap")).expect("started");
+        // 200 chars made by the shell, so the typed line stays short: three rows of 80.
+        let ask = if cfg!(windows) {
+            "echo ('q' * 200)\r"
+        } else {
+            "printf '%200s\\n' '' | tr ' ' q\r"
+        };
+        t.write(ask.as_bytes().to_vec());
+        let long = "q".repeat(200);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            t.poll();
+            let text = grid_text(&t.term.lock(), false);
+            if text.lines().any(|l| l == long) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "the line never came as one:\n{text}"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

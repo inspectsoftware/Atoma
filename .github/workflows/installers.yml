@@ -116,6 +116,18 @@ jobs:
           if command -v cygpath >/dev/null; then exe=$(cygpath -w "$exe"); fi
           ATOMACODE_LUAU_LSP="$exe" cargo test -p atomacode real_luau -- --ignored
 
+      # ADR 0013 (amended): the console host the Windows installer bundles, on the build's
+      # copy of it. A program's request for the mouse comes through, and a long line's wraps
+      # come marked; with the runner's own ConPTY both tests fail.
+      - name: Bundled console host tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $console = (Get-ChildItem target\installer\conpty-*\bin -Directory | Select-Object -First 1).FullName
+          if (-not $console) { throw 'the build left no console host' }
+          $env:PATH = "$console;$env:PATH"
+          cargo test -p atomacode -- --ignored a_program_can_ask_for_the_mouse a_long_output_line_comes_marked
+
       # Install what was built, the way a user would, check what it installed, and remove it.
       - name: Install and smoke-test (Windows)
         if: runner.os == 'Windows'

@@ -1,5 +1,5 @@
-; AtomaCode for Windows: atomacode.exe and the bundled luau-lsp.exe, installed per user by
-; default.
+; AtomaCode for Windows: atomacode.exe, the bundled luau-lsp.exe and the terminal's console
+; host, installed per user by default.
 ; Build it with scripts\build-installer.ps1, which passes the version and the release build.
 
 #ifndef AppVersion
@@ -17,6 +17,11 @@
 #endif
 #ifndef Notices
   #error Pass /DNotices=<installer\third-party folder>, or build with scripts\build-installer.ps1
+#endif
+; Microsoft's conpty.dll and OpenConsole.exe (ADR 0013, amended), pinned in
+; installer\conpty.txt: the terminal's console host, loaded from beside atomacode.exe.
+#ifndef Console
+  #error Pass /DConsole=<folder with conpty.dll and OpenConsole.exe>, or build with scripts\build-installer.ps1
 #endif
 
 [Setup]
@@ -50,6 +55,8 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm
 [Files]
 Source: "{#Bin}\atomacode.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#LuauLsp}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Console}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Console}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Notices}\*.txt"; DestDir: "{app}\third-party"; Flags: ignoreversion
 Source: "..\ide\atomacode\assets\mark.ico"; DestDir: "{app}"; DestName: "atomacode.ico"; Flags: ignoreversion
 

@@ -46,6 +46,32 @@
 
    The client advertises `terminal: true`. An agent's `auth.terminal` login becomes a `Log in` button that opens a terminal tab running that login.
 
+## Amendment, 2026-11-15: the Windows installer bundles Microsoft's console host
+
+- **Decided by:** the owner, on the recommendation to bundle after a trial ("start with 3").
+- **The problem** [measured on Windows 10 19044, in STATUS M15d and M15e]: the ConPTY that ships with Windows 10 keeps a program's request for the mouse and for the alternate screen to itself, and it wraps a long line without marking the wrap. So vim, htop and a pager's wheel did nothing in the terminal, and a task's long output lines were put back together by a guess.
+- **The decision:**
+  7. The Windows installer puts Microsoft's `conpty.dll` and `OpenConsole.exe` beside `atomacode.exe`. `alacritty_terminal` loads a `conpty.dll` by name, and Windows looks in the program's folder first, so this copy is the one used.
+  8. They come from the NuGet package `Microsoft.Windows.Console.ConPTY`, version 1.25.261109001, of the Windows Terminal project (MIT). `installer/conpty.txt` pins the package and both files by SHA-256, and the build script checks all three. The files ship as Microsoft signed them. Their notice is `installer/third-party/conpty-NOTICE.txt`.
+  9. With the two files beside the program, a task's output is read by its marked wraps alone, with no guess (`terminal::bundled_console`).
+  10. A build that is not installed (`cargo run`, the tests) has no such files and behaves as before.
+- **The trial** [measured 2026-11-15, Windows 10 19044, both files with a valid Microsoft signature]:
+
+  | Check | Windows' own ConPTY | The bundled console host |
+  |---|---|---|
+  | A program's request for the mouse reaches the terminal (`a_program_can_ask_for_the_mouse`) | no: the test fails after its 30 s | yes, in about 1 s |
+  | A 200-char line in an 80-column terminal comes as one line (`a_long_output_line_comes_marked`) | no | yes |
+  | The terminal, task and test-runner tests | pass | 21 pass |
+  | 200,000 lines (`bench_terminal_burst`; gate: no frame over 33 ms) | 7.4 s; CPU ms per frame median 0.64, p95 0.72, max 3.54 | 1.8 to 1.9 s; median 1.17, p95 1.22 to 1.31, max 1.89 to 3.68 |
+  | An `OpenConsole.exe` left after the tests | | none |
+
+- **Consequences:**
+  - The installer grows by the two files, 1.2 MB before compression.
+  - The package says it works from Windows 10.0.17763 on. AtomaCode's installer asks for Windows 10; a build older than 17763 was not tried.
+  - A new console host version is a reviewed change of `installer/conpty.txt`, as for luau-lsp.
+  - CI runs the two tests above on the build's copy of the files, on Windows.
+- **Not measured:** what is left running when AtomaCode crashes with a terminal open; a real mouse program (vim, htop) by hand; Windows 11.
+
 ## Verification (roadmap M8)
 
 - VT-to-grid tests: bytes fed to `Term` give the expected grid text and colours.

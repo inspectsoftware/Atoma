@@ -90,8 +90,34 @@ if (-not (& $hashOk)) {
 Expand-Archive -Force $zip $lspDir
 $luauLsp = Join-Path $lspDir 'luau-lsp.exe'
 
+# The terminal's console host (ADR 0013, amended 2026-11-15): Microsoft's conpty.dll and
+# OpenConsole.exe from the pinned NuGet package, checked by SHA-256. The two files go into
+# one folder: conpty.dll starts the OpenConsole.exe that is beside it.
+$pins = @{}
+foreach ($line in Get-Content "$root\installer\conpty.txt") {
+    if ($line -match '^([^=]+)=(.+)$') { $pins[$Matches[1]] = $Matches[2] }
+}
+$conptyDir = Join-Path $targetDir "conpty-$($pins['version'])"
+$zip = Join-Path $conptyDir 'conpty.zip'
+New-Item -ItemType Directory -Force $conptyDir | Out-Null
+$sha = { param($File, $Pin) (Test-Path $File) -and (Get-FileHash $File -Algorithm SHA256).Hash -eq $pins[$Pin].ToUpper() }
+if (-not (& $sha $zip 'package')) {
+    $id = 'microsoft.windows.console.conpty'
+    $url = "https://api.nuget.org/v3-flatcontainer/$id/$($pins['version'])/$id.$($pins['version']).nupkg"
+    Invoke-Native 'curl.exe' @('-fsSL', '--retry', '2', '-o', $zip, $url) "download $url yourself to $zip"
+    if (-not (& $sha $zip 'package')) { Stop-Build 'the ConPTY package does not match its SHA-256 in installer\conpty.txt' 'check the download; never change the pinned hash without reviewing the new release' }
+}
+Expand-Archive -Force $zip (Join-Path $conptyDir 'package')
+$console = Join-Path $conptyDir 'bin'
+New-Item -ItemType Directory -Force $console | Out-Null
+Copy-Item (Join-Path $conptyDir 'package\runtimes\win-x64\native\conpty.dll') $console -Force
+Copy-Item (Join-Path $conptyDir 'package\build\native\runtimes\x64\OpenConsole.exe') $console -Force
+foreach ($name in 'conpty.dll', 'OpenConsole.exe') {
+    if (-not (& $sha (Join-Path $console $name) $name)) { Stop-Build "$name does not match its SHA-256 in installer\conpty.txt" 'the package holds other files than the pinned ones: review it' }
+}
+
 Invoke-Sign $exe
-Invoke-Native $iscc @('/Q', "/DAppVersion=$version", "/DBin=$bin", "/DLuauLsp=$luauLsp", "/DNotices=$root\installer\third-party", "$root\installer\AtomaCode.iss") 'run ISCC yourself on installer\AtomaCode.iss to see the error'
+Invoke-Native $iscc @('/Q', "/DAppVersion=$version", "/DBin=$bin", "/DLuauLsp=$luauLsp", "/DConsole=$console", "/DNotices=$root\installer\third-party", "$root\installer\AtomaCode.iss") 'run ISCC yourself on installer\AtomaCode.iss to see the error'
 
 $setup = Get-Item (Join-Path $root "dist\AtomaCode-Setup-$version.exe")
 Invoke-Sign $setup.FullName
