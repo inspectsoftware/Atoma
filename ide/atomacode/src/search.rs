@@ -328,6 +328,8 @@ pub struct SearchView {
     replace_open: bool,
     globs_open: bool,
     results: Vec<Shown>,
+    /// The print the results' colours are from (`theme::generation`), once drawn.
+    generation: Option<u64>,
     collapsed: HashSet<PathBuf>,
     /// The keyboard cursor: (file, match), kept by index.
     cursor: Option<(usize, Option<usize>)>,
@@ -593,6 +595,12 @@ impl SearchView {
     }
 
     fn results_ui(&mut self, ui: &mut Ui) -> Option<SearchAction> {
+        let now = theme::generation(ui.ctx());
+        if self.generation.replace(now).is_some_and(|g| g != now) {
+            // The print changed: each result row again, in its colours.
+            let results = std::mem::take(&mut self.results);
+            self.results = results.into_iter().map(|s| Shown::new(s.file)).collect();
+        }
         let mut keys: Vec<(usize, Option<usize>)> = Vec::new();
         let mut rows: Vec<TreeRow<'_>> = Vec::new();
         for (fi, s) in self.results.iter().enumerate() {

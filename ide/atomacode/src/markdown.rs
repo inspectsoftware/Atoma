@@ -579,6 +579,8 @@ pub struct Markdown {
     heights: Vec<f32>,
     /// Pictures are shown, links open, and HTML is read ([`Markdown::rich`]).
     rich: bool,
+    /// The print the blocks' colours are from (`theme::generation`), once drawn.
+    generation: Option<u64>,
 }
 
 impl Markdown {
@@ -663,6 +665,17 @@ impl Markdown {
     /// [`Markdown::ui`] for a rich view: `picture` is asked for each picture that comes
     /// into view, by the address the document gives it.
     pub fn ui_with(&mut self, ui: &mut Ui, picture: &mut dyn FnMut(&str) -> Picture) {
+        let now = theme::generation(ui.ctx());
+        if self.generation.is_some_and(|g| g != now) {
+            // The print or the fonts changed: every block again, in their colours.
+            let source = std::mem::take(&mut self.source);
+            *self = Markdown {
+                rich: self.rich,
+                ..Default::default()
+            };
+            self.push_str(&source);
+        }
+        self.generation = Some(now);
         let width = ui.available_width();
         let gaps = GAP * self.blocks.len().saturating_sub(1) as f32;
         let total: f32 = self.heights.iter().sum::<f32>() + gaps;
@@ -1005,6 +1018,38 @@ mod tests {
         // No wider than the page (600, less the scroll bar), with its proportions.
         assert!((290.0..=300.0).contains(&m.heights[0]), "{}", m.heights[0]);
         assert!(asked.iter().all(|a| a == "a.png"), "{asked:?}");
+    }
+
+    /// A change of print (`theme::choose`) lays every block out again, in the new colours,
+    /// with the same text; a rich view stays rich.
+    #[test]
+    fn a_change_of_print_lays_the_blocks_out_again() {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let mut m = Markdown::rich("# Title\n\nSome **bold** text.\n\n![p](a.png)\n");
+        let before = kinds(&m)
+            .into_iter()
+            .map(|(k, i, mk, t)| (k, i, mk.map(str::to_owned), t.to_owned()))
+            .collect::<Vec<_>>();
+        let draw = |m: &mut Markdown| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                m.ui_with(ui, &mut |_| Picture::Failed);
+            });
+            out.textures_delta.clear();
+        };
+        draw(&mut m);
+        let seen = m.generation.expect("drawn");
+        assert_eq!(seen, theme::generation(&ctx));
+        // The same print chosen again still counts: it may have new fonts.
+        theme::choose(&ctx, false);
+        draw(&mut m);
+        assert_eq!(m.generation, Some(seen + 1), "laid out again");
+        let after: Vec<_> = kinds(&m)
+            .into_iter()
+            .map(|(k, i, mk, t)| (k, i, mk.map(str::to_owned), t.to_owned()))
+            .collect();
+        assert_eq!(after, before);
+        assert!(m.rich && m.blocks.iter().any(|b| b.image.is_some()));
     }
 
     /// Streaming in small pieces ends with the same blocks as parsing the whole text once.

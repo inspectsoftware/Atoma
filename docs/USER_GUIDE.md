@@ -19,7 +19,7 @@ Agents keep their own logins. If the agent chip shows the warning colour, use **
 
 ## Settings
 
-**Open settings** (Ctrl+,, or the File menu) opens the Settings window. Pick a page on the left, or type in **Search settings**. A change is saved at once and applies at once; nothing needs a restart except the light or dark look.
+**Open settings** (Ctrl+,, or the File menu) opens the Settings window. Pick a page on the left, or type in **Search settings**. A change is saved at once and applies at once; nothing needs a restart.
 
 | Page | What you set there |
 |---|---|
@@ -44,7 +44,7 @@ The window writes plain files, and you can edit them yourself too: **Open settin
 
 ```toml
 [editor]
-theme = "system"        # "light" or "dark"; applies on the next start
+theme = "system"        # "light" or "dark"; "system" follows the OS while AtomaCode runs
 auto_save = "off"       # "after_delay" or "focus_change"
 hot_exit = true
 font_size = 14          # the code's size, 8 to 40

@@ -1550,7 +1550,7 @@ A result row is laid out as an installed row:
 
 While a theme is in use, the header has, 8px under the install pill: `Colour theme: {label}` in small text.secondary, and an outlined inline pill `USE ATOMACODE'S COLOURS`.
 
-**Status messages:** `Using {label}.`; `Using {label}. The rest of AtomaCode turns {dark|light} when it next starts.`; `Using AtomaCode's own colours.`; `{label} couldn't be loaded. See Output › AtomaCode.`
+**Status messages:** `Using {label}.` (the rest of the window turns to the theme's kind at once); `Using AtomaCode's own colours.`; `{label} couldn't be loaded. See Output › AtomaCode.`
 
 **Programs (ADR 0020 decision 3).** An installed extension that names language servers, formatters or tasks has, above its `UNINSTALL` pill, one small line for each with its whole command line (a task as `task {name}: {command}`), and one pill for all of them:
 
@@ -1719,7 +1719,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 | [Search settings]| Appearance                                        (17px semibold)
 |                |--------------------------------------------------------------|
 | | Appearance   | Light or dark                                (13px semibold) |
-|   Editor       | AtomaCode's own look. It is read when…     (12px secondary) |
+|   Editor       | AtomaCode's own look. It changes at once. (12px secondary) |
 |   Saving       | [AS THE SYSTEM] [LIGHT] [DARK]                               |
 |   Languages    |--------------------------------------------------------------|
 |   Terminal     | Zoom                                                         |

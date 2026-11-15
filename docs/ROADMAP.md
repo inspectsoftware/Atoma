@@ -343,7 +343,7 @@ Sizes are estimates: S is small, M medium, L large.
 - **M16g, the debugger:** conditions, log points and exception breakpoints; breakpoints that follow edits and survive a restart; a watch list and hover values; the thread list; attach; standard input; Go through Delve.
 - **M16h, the test runner:** a test list; debug a test; run again when a file changes.
 - **M16i, Markdown:** links that open; images; aligned tables.
-- **M16j, the app:** light and dark switched without a restart; an icon in `atomacode.exe`; accessible names for Output rows, terminal tabs and agent cards; the shown Output channel remembered.
+- **M16j, the app:** light and dark switched without a restart (built 2026-11-15); an icon in `atomacode.exe`; accessible names for Output rows, terminal tabs and agent cards; the shown Output channel remembered.
   - Built on 2026-11-15, at the owner's request: AtomaCode's own icons for files, folders, instances and completion kinds, in place of the squares and dots (design spec §3.7).
 - **Not in M16:** the "Out of v1" list below (soft wrap, bidi, tree-sitter and the rest) stays out unless the owner adds an item.
 

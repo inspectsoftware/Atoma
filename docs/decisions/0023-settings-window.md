@@ -54,7 +54,7 @@
 
    | Page | What is on it |
    |---|---|
-   | Appearance | light or dark (read at start, ADR 0015); zoom; code size; the colour theme of the code, from the installed extensions (ADR 0020 decision 8) |
+   | Appearance | light or dark (applied at once since 2026-11-15, ADR 0015); zoom; code size; the colour theme of the code, from the installed extensions (ADR 0020 decision 8) |
    | Editor | line numbers; the caret's line; bracket pairs; indentation of a new file |
    | Saving | auto-save and its pause; hot exit; trim line ends; final line break; format on save |
    | Languages | StyLua's program; the largest file for a language server; every language server with a switch (`[lsp.<name>] enabled`), its command line, its file endings, and `not installed` when its program is not on `PATH` |
@@ -87,7 +87,6 @@
 
 - A font of the user's own. egui stops the program on a font file it can't read, so a font setting needs the file checked first.
 - Soft wrap, a minimap, ligatures, whitespace marks, rulers: the code view has none of them (roadmap, "Out of v1").
-- Light and dark switched without a restart (roadmap M16j).
 - Settings per language or per file type.
 - Writing the folder's settings file from the window, and a list of every key a folder overrides.
 - A chord recorded from the window; a `when` chosen from the window.

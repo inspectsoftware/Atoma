@@ -268,6 +268,8 @@ pub struct Output {
     pub name: String,
     /// The rustudio channel: the header and empty states follow the link.
     studio: bool,
+    /// The print the rows' colours are from (`theme::generation`), once drawn.
+    generation: Option<u64>,
 }
 
 impl Output {
@@ -294,6 +296,7 @@ impl Output {
             want_focus: false,
             waiting_since: None,
             id: Id::unique(("output", name)),
+            generation: None,
         }
     }
 
@@ -734,6 +737,15 @@ impl Output {
     }
 
     fn rows_ui(&mut self, ui: &mut Ui, body: Rect) -> Option<OutputAction> {
+        let now = theme::generation(ui.ctx());
+        if self.generation.replace(now).is_some_and(|g| g != now) {
+            // The print changed: each message again, in its colours.
+            for row in &mut self.rows {
+                if let RowKind::Line { line, job } = &mut row.kind {
+                    *job = message_job(line);
+                }
+            }
+        }
         let mut area = ScrollArea::both()
             .id_salt(self.id.with("rows"))
             .auto_shrink([false; 2])

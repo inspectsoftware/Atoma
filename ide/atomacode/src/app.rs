@@ -738,8 +738,8 @@ impl App {
     }
 
     /// Puts a colour theme to use in the code view, or AtomaCode's own colours for `None`.
-    /// The code is recoloured at once. AtomaCode's own light or dark look is chosen at
-    /// start (ADR 0015), so it follows a theme of the other kind the next time.
+    /// The code is recoloured at once, and the rest of the window follows a theme of the
+    /// other kind on the next frame (`apply_print`).
     fn use_theme(&mut self, choice: Option<crate::ext::ThemeChoice>) {
         let Some(config) = self.config.clone() else {
             return;
@@ -753,18 +753,14 @@ impl App {
             .as_ref()
             .and_then(|c| crate::ext::find_theme(&self.extensions, c))
             .map(|t| t.dark);
-        let (text, error) = match (&self.colour_theme, choice, dark) {
-            (Some(t), _, Some(dark)) if dark != theme::is_dark() => {
-                let kind = if dark { "dark" } else { "light" };
-                let rest = format!("The rest of AtomaCode turns {kind} when it next starts.");
-                (format!("Using {}. {rest}", t.label), false)
-            }
-            (Some(t), _, _) => (format!("Using {}.", t.label), false),
-            (None, Some(c), _) => {
+        let _ = dark;
+        let (text, error) = match (&self.colour_theme, choice) {
+            (Some(t), _) => (format!("Using {}.", t.label), false),
+            (None, Some(c)) => {
                 let text = format!("{} couldn't be loaded. See Output › AtomaCode.", c.label);
                 (text, true)
             }
-            (None, None, _) => ("Using AtomaCode's own colours.".to_owned(), false),
+            (None, None) => ("Using AtomaCode's own colours.".to_owned(), false),
         };
         self.set_status(text, error);
     }
@@ -4435,6 +4431,32 @@ impl App {
         }
     }
 
+    /// Light or dark (ADR 0015, amended 2026-11-15): a colour theme in use decides, then
+    /// `[editor] theme`, where `system` follows the OS while AtomaCode runs. A change applies
+    /// at once: the style and fonts again, and the caches with colours lay out again
+    /// (`theme::generation`).
+    fn apply_print(&mut self, ctx: &egui::Context) {
+        let themed = self
+            .colour_theme
+            .as_ref()
+            .and_then(|c| crate::ext::find_theme(&self.extensions, c))
+            .map(|t| t.dark);
+        let dark = themed.unwrap_or_else(|| match self.settings.theme {
+            settings::ThemeSetting::Light => false,
+            settings::ThemeSetting::Dark => true,
+            settings::ThemeSetting::System => ctx.system_theme() == Some(egui::Theme::Dark),
+        });
+        if dark == theme::is_dark() {
+            return;
+        }
+        theme::choose(ctx, dark);
+        // A colour theme's colours with alpha were laid on the old background.
+        if themed.is_some() {
+            self.load_extensions();
+        }
+        ctx.request_repaint();
+    }
+
     /// Writes one key of the user's `settings.toml` (ADR 0023) and applies it at once.
     fn write_setting(&mut self, key: &str, value: Option<&settings::Value>) -> Result<(), String> {
         let config = self
@@ -4801,6 +4823,7 @@ impl eframe::App for App {
         if self.show_agent {
             self.agent_window(&ctx);
         }
+        self.apply_print(&ctx);
         if self.zoom != self.settings.zoom {
             self.zoom = self.settings.zoom;
             ctx.set_zoom_factor(self.zoom);

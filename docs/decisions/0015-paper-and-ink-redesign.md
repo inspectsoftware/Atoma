@@ -21,11 +21,11 @@
    - **The primary button is an ink fill.**
    - Each text and background pair meets WCAG AA (4.5:1). The ratios were computed from the hex values, not measured on a build.
 2. **Tokens are functions** (`theme::TEXT_PRIMARY()`) that read one process-wide flag.
-3. **The print is chosen once per run,** never switched live.
+3. **The print is chosen at start, and again whenever its setting, the OS's theme (with `system`) or a colour theme of the other kind asks for the other one** (amended 2026-11-15, the owner's word to build the "not built"). `theme::choose` installs the style and fonts again and gives the egui context a new generation; Markdown, Output and Search, which keep layouts with colours in them, lay out again when they see it. The code view lays its lines out each frame and needs nothing. Until then the print was never switched live.
    - The choice comes from `[editor] theme = "system" | "light" | "dark"` in the user settings file. `system` is the default, and it falls back to Paper when the OS doesn't report a theme.
    - eframe reports the OS theme only with the first frame. So `main.rs` sets the print on the first frame and builds the app on the second, once the new fonts are in.
    - **Why not live:** the Output, Markdown, Search and code-view caches bake colours into their layouts. A switch mid-run would leave them in the old print.
-   - A changed setting or OS theme applies on the next start.
+- A changed setting or OS theme applies at once (since 2026-11-15).
 4. **The fonts are bundled** in the binary under the SIL OFL 1.1, with their notices in `installer/third-party`. They add about 630 KB.
    - Geist Regular and SemiBold for the interface, and Geist Mono for code.
    - Martian Mono Narrow Medium for the uppercase micro labels.

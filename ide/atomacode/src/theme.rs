@@ -14,9 +14,30 @@ const fn hex(rgb: u32) -> Color32 {
 
 static NEGATIVE: AtomicBool = AtomicBool::new(false);
 
-/// True when this run uses the Negative (dark) print.
+/// True when the Negative (dark) print is in use.
 pub fn is_dark() -> bool {
     NEGATIVE.load(Ordering::Relaxed)
+}
+
+/// Where a context keeps its print's generation.
+fn generation_id() -> egui::Id {
+    egui::Id::unique("atomacode-print-generation")
+}
+
+/// How many times the print or the fonts were chosen for `ctx` (ADR 0015, amended
+/// 2026-11-15). What keeps colours or text from when it was laid out (Markdown, Output,
+/// Search) lays itself out again when this changes.
+pub fn generation(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp::<u64>(generation_id()))
+        .unwrap_or(0)
+}
+
+/// The print or the fonts of `ctx` changed.
+fn new_generation(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        let g = d.get_temp::<u64>(generation_id()).unwrap_or(0);
+        d.insert_temp(generation_id(), g + 1);
+    });
 }
 
 fn set_dark(dark: bool) {
@@ -318,10 +339,12 @@ fn fonts() -> FontDefinitions {
     defs
 }
 
-/// Picks this run's print, then installs the fonts and its style. Call once, on the first
-/// frame (when egui knows the OS theme) and before anything caches a coloured layout.
+/// Picks the print, then installs the fonts and its style: on the first frame (when egui
+/// knows the OS theme), and again whenever the print changes. [`generation`] then tells the
+/// caches with colours in them to lay out again.
 pub fn choose(ctx: &egui::Context, dark: bool) {
     set_dark(dark);
+    new_generation(ctx);
     let theme = if dark { Theme::Dark } else { Theme::Light };
     ctx.set_fonts(fonts());
     ctx.set_theme(theme);

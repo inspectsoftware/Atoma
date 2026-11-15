@@ -69,7 +69,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - An extension's task is offered by one test only: a file in the folder's root. Extensions can't detect tasks from a project's content, as VS Code's code can.
 - **Colour themes (ADR 0020 decision 8):**
   - A theme recolours the code view only. Its other UI colours are not used, so the panels around the code keep AtomaCode's look.
-  - With a theme of the other kind (a dark theme in the light look), the rest of the window changes only at the next start.
+  - A theme of the other kind (a dark theme in the light look) turns the rest of the window to match at once, and decides light or dark while it is in use.
   - Bold and underline are not drawn. Themes whose colours are in a `.tmTheme` file don't load. A theme's `semanticTokenColors` are ignored.
   - Luau and semantic colours take one theme colour for each of AtomaCode's eight classes; a class the theme has no rule for keeps AtomaCode's colour, which may not suit the theme's background.
   - The find-match outline, the jump band, squiggles and the caret keep AtomaCode's colours. Their contrast on a theme's background was not checked.
@@ -246,7 +246,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Line diffs (`diff.rs`)** split lines at `\n`. A file with only CR line breaks diffs as one line, which is correct but coarse.
 - **The edit journal keeps the last 1,024 changes,** including whole-file ones such as a reload. A large reloaded file is held there, as well as in undo.
 - **The redesign's header command field opens the command palette only.** Ctrl+P (files) and the other modes are reached by their keys.
-- **Light or dark is chosen once per run** (ADR 0015 decision 3). Changing `[editor] theme` or the OS theme applies on the next start, because the Output, Markdown, Search and code-view caches bake colours into their layouts.
+- **Light or dark switches while AtomaCode runs** (ADR 0015 decision 3, amended 2026-11-15). The style, the fonts, Markdown, Output and Search lay out again; a switch reads the system's fallback fonts from disk once more (a few MB).
 - **`atomacode.exe` has no icon resource,** so Explorer shows a generic icon for the file itself. The window, taskbar, shortcuts, uninstall entry and setup show the mark. Embedding it needs a resource step in the build (a build dependency or `rc.exe`), which is not added yet.
 - **The shown Output channel is not remembered across restarts.** The panel shows local times; the log file keeps UTC times.
 - **The edit journal and `rpc.rs` are used by the LSP client since M6.** `proc.rs`, `diff.rs` and `markdown.rs` are used by the agent harness since M5.
@@ -334,7 +334,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **The code's size changes the terminal's too** (one smaller); the terminal has no size of its own. Output, the trees and the panels follow the zoom only.
   - **There is no setting for a font, soft wrap, a minimap, whitespace marks or rulers,** and none per language.
   - **`Trim line ends on save` trims every line,** also inside a multi-line string, and Markdown's two-space line break.
-  - **Light and dark still need a restart.**
   - **The window is not kept across restarts,** nor its size or page.
 - **Each session write copies the full text of every unsaved buffer on the UI thread.**
   - The file write itself runs on a background thread. A write happens at most every 2 s while something changes.

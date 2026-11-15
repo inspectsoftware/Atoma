@@ -141,7 +141,7 @@ const ROWS: &[Row] = &[
         APPEARANCE,
         "editor.theme",
         "Light or dark",
-        "AtomaCode's own look. It is read when AtomaCode starts.",
+        "AtomaCode's own look. It changes at once; \"As the system\" follows the system's setting.",
         Kind::Choice(
             "system",
             &[
