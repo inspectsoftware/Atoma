@@ -39,6 +39,11 @@ const SHOWN: (u32, u32) = (1200, 2400);
 /// those on screen load again.
 const MAX_PICTURES: usize = 128;
 const MAX_PICTURE_BYTES: usize = 192 << 20;
+/// An animation keeps at most this many frames, and its frames at most this many bytes.
+const MAX_FRAMES: usize = 300;
+const MAX_ANIMATION_BYTES: usize = 64 << 20;
+/// A frame's delay under this is read as 100 ms, as browsers do.
+const MIN_DELAY: Duration = Duration::from_millis(20);
 
 /// One search result.
 #[derive(Clone, Debug, PartialEq)]
@@ -359,31 +364,142 @@ fn details(namespace: &str, name: &str) -> Result<Details, String> {
     Ok(d)
 }
 
-/// A picture's bytes as an image egui can show: PNG or JPEG, told by its first bytes, never
-/// by its name. One wider or taller than [`SHOWN`] is made smaller.
-pub fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
+/// A picture's frames, each with how long it shows. A still picture has one.
+pub type Frames = Vec<(egui::ColorImage, Duration)>;
+
+/// The limits a picture's decoder works under: [`MAX_SIDE`] a side.
+fn limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(u64::from(MAX_SIDE) * u64::from(MAX_SIDE) * 4);
-    reader.limits(limits);
-    let mut image = reader.decode().map_err(|e| e.to_string())?;
-    if image.width() > SHOWN.0 || image.height() > SHOWN.1 {
-        image = image.resize(SHOWN.0, SHOWN.1, image::imageops::FilterType::Triangle);
-    }
+    limits
+}
+
+/// A decoded image as egui's, made smaller when it is wider or taller than [`SHOWN`].
+fn shown(image: image::DynamicImage) -> egui::ColorImage {
+    let image = if image.width() > SHOWN.0 || image.height() > SHOWN.1 {
+        image.resize(SHOWN.0, SHOWN.1, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
     let rgba = image.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
-    Ok(egui::ColorImage::from_rgba_unmultiplied(
+    egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())
+}
+
+/// An animation's frames, as many as [`MAX_FRAMES`] and [`MAX_ANIMATION_BYTES`] allow.
+fn animation<'a>(decoder: impl image::AnimationDecoder<'a>) -> Result<Frames, String> {
+    let mut out = Frames::new();
+    let mut bytes = 0;
+    for frame in decoder.into_frames().take(MAX_FRAMES) {
+        let frame = frame.map_err(|e| e.to_string())?;
+        let (n, d) = frame.delay().numer_denom_ms();
+        let delay = Duration::from_millis(u64::from(n) / u64::from(d.max(1)));
+        let delay = if delay < MIN_DELAY {
+            Duration::from_millis(100)
+        } else {
+            delay
+        };
+        let image = shown(image::DynamicImage::ImageRgba8(frame.into_buffer()));
+        bytes += image.pixels.len() * 4;
+        if bytes > MAX_ANIMATION_BYTES && !out.is_empty() {
+            break;
+        }
+        out.push((image, delay));
+    }
+    if out.is_empty() {
+        return Err("it has no frame".to_owned());
+    }
+    Ok(out)
+}
+
+/// What an SVG may use: AtomaCode's own fonts for its text, and no file on this machine.
+fn svg_options() -> &'static resvg::usvg::Options<'static> {
+    static OPTIONS: std::sync::OnceLock<resvg::usvg::Options<'static>> = std::sync::OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        let mut o = resvg::usvg::Options::default();
+        // An `<image href>` to a path would read a file of this machine: none is read.
+        o.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        let db = o.fontdb_mut();
+        for bytes in crate::theme::BUNDLED_FONTS {
+            db.load_font_data(bytes.to_vec());
+        }
+        db.set_sans_serif_family("Geist");
+        db.set_serif_family("Geist");
+        db.set_monospace_family("Geist Mono");
+        o.font_family = "Geist".to_owned();
+        o
+    })
+}
+
+/// Whether `bytes` read as an SVG document.
+fn is_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_lowercase();
+    let head = head.trim_start_matches('\u{feff}').trim_start();
+    (head.starts_with("<svg") || head.starts_with("<?xml") || head.starts_with("<!--"))
+        && head.contains("<svg")
+}
+
+/// An SVG drawn at its own size, made smaller to fit [`SHOWN`].
+fn svg(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let tree = resvg::usvg::Tree::from_data(bytes, svg_options()).map_err(|e| e.to_string())?;
+    let size = tree.size();
+    let scale = (SHOWN.0 as f32 / size.width())
+        .min(SHOWN.1 as f32 / size.height())
+        .min(1.0);
+    let w = (size.width() * scale).ceil().max(1.0) as u32;
+    let h = (size.height() * scale).ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or("it has no size")?;
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let size = [w as usize, h as usize];
+    Ok(egui::ColorImage::from_rgba_premultiplied(
         size,
-        rgba.as_raw(),
+        pixmap.data(),
     ))
 }
 
+/// A picture's bytes as frames egui can show: PNG, JPEG, GIF, WebP or SVG, told by the
+/// bytes, never by a name. GIF and WebP may move. One wider or taller than [`SHOWN`] is made
+/// smaller; one that claims more than [`MAX_SIDE`] a side is refused before its pixels are
+/// made.
+pub fn decode(bytes: &[u8]) -> Result<Frames, String> {
+    use image::ImageDecoder;
+    let still = |image: egui::ColorImage| vec![(image, Duration::ZERO)];
+    let format = image::guess_format(bytes).ok();
+    let cursor = || std::io::Cursor::new(bytes);
+    match format {
+        Some(image::ImageFormat::Gif) => {
+            let mut decoder =
+                image::codecs::gif::GifDecoder::new(cursor()).map_err(|e| e.to_string())?;
+            decoder.set_limits(limits()).map_err(|e| e.to_string())?;
+            animation(decoder)
+        }
+        Some(image::ImageFormat::WebP) => {
+            let mut decoder =
+                image::codecs::webp::WebPDecoder::new(cursor()).map_err(|e| e.to_string())?;
+            decoder.set_limits(limits()).map_err(|e| e.to_string())?;
+            if decoder.has_animation() {
+                return animation(decoder);
+            }
+            let image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+            Ok(still(shown(image)))
+        }
+        Some(_) => {
+            let mut reader = image::ImageReader::new(cursor())
+                .with_guessed_format()
+                .map_err(|e| e.to_string())?;
+            reader.limits(limits());
+            let image = reader.decode().map_err(|e| e.to_string())?;
+            Ok(still(shown(image)))
+        }
+        None if is_svg(bytes) => svg(bytes).map(still),
+        None => Err("it is not a picture AtomaCode reads".to_owned()),
+    }
+}
 /// Loads the picture `key` names: `file:` and a path, or an `https` address. Blocks.
-fn load_picture(key: &str) -> Result<egui::ColorImage, String> {
+fn load_picture(key: &str) -> Result<Frames, String> {
     let bytes = match key.strip_prefix("file:") {
         Some(path) => {
             let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
@@ -425,11 +541,12 @@ pub enum Reply {
 /// A picture asked for: on its way, shown, or not to be had.
 enum Slot {
     Loading,
-    Ready(egui::TextureHandle),
+    /// Its frames, each with how long it shows, and the whole loop's length.
+    Ready(Vec<(egui::TextureHandle, Duration)>, Duration),
     Failed,
 }
 
-type Loaded = (String, Result<egui::ColorImage, String>);
+type Loaded = (String, Result<Frames, String>);
 
 /// The two worker threads and their channels: one for the registry's answers, one for
 /// pictures, so a slow picture never holds up a search. Each starts on first use.
@@ -515,7 +632,27 @@ impl Registry {
     /// address. Anything else is not a picture. It is loaded and decoded off the UI thread.
     pub fn picture(&mut self, key: &str) -> Picture {
         match self.pictures.get(key) {
-            Some(Slot::Ready(t)) => return Picture::Ready(t.id(), t.size_vec2()),
+            Some(Slot::Ready(frames, total)) => {
+                // A moving picture shows the frame its loop has reached, and asks for a frame
+                // when the next is due: only while it is drawn.
+                let mut at = Duration::ZERO;
+                if !total.is_zero() {
+                    let now = self.ctx.input(|i| i.time);
+                    at = Duration::from_secs_f64(now % total.as_secs_f64());
+                }
+                let mut end = Duration::ZERO;
+                let shown = frames
+                    .iter()
+                    .find(|(_, delay)| {
+                        end += *delay;
+                        at < end
+                    })
+                    .unwrap_or(&frames[0]);
+                if !total.is_zero() {
+                    self.ctx.request_repaint_after(end.saturating_sub(at));
+                }
+                return Picture::Ready(shown.0.id(), shown.0.size_vec2());
+            }
             Some(Slot::Loading) => return Picture::Loading,
             Some(Slot::Failed) => return Picture::Failed,
             None => {}
@@ -563,10 +700,25 @@ impl Registry {
                 continue;
             };
             *slot = match image {
-                Ok(image) => {
-                    self.picture_bytes += image.pixels.len() * 4;
+                Ok(frames) => {
                     let options = egui::TextureOptions::LINEAR;
-                    Slot::Ready(self.ctx.load_texture(key, image, options))
+                    let total = if frames.len() > 1 {
+                        frames.iter().map(|f| f.1).sum()
+                    } else {
+                        Duration::ZERO
+                    };
+                    let textures = frames
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (image, delay))| {
+                            self.picture_bytes += image.pixels.len() * 4;
+                            (
+                                self.ctx.load_texture(format!("{key}#{i}"), image, options),
+                                delay,
+                            )
+                        })
+                        .collect();
+                    Slot::Ready(textures, total)
                 }
                 Err(_) => Slot::Failed,
             };
@@ -887,30 +1039,84 @@ pub mod tests {
         bytes.into_inner()
     }
 
-    #[test]
-    fn decodes_png_and_jpeg_and_nothing_else() {
-        let png = decode(&encoded(4, 2, image::ImageFormat::Png)).unwrap();
-        assert_eq!(png.size, [4, 2]);
-        assert_eq!(png.pixels[1], egui::Color32::from_rgb(1, 40, 200));
+    /// An animation of `n` frames, `delay_ms` apart, in `format` (GIF or WebP).
+    fn animated(n: u8, delay_ms: u32, format: image::ImageFormat) -> Vec<u8> {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        let frames = (0..n).map(|i| {
+            let pixels = image::RgbaImage::from_pixel(6, 4, image::Rgba([i * 40, 0, 0, 255]));
+            image::Frame::from_parts(pixels, 0, 0, image::Delay::from_numer_denom_ms(delay_ms, 1))
+        });
+        let mut bytes = Vec::new();
         assert_eq!(
-            decode(&encoded(16, 8, image::ImageFormat::Jpeg))
-                .unwrap()
-                .size,
-            [16, 8]
+            format,
+            image::ImageFormat::Gif,
+            "image writes animated GIF only"
+        );
+        let mut encoder = GifEncoder::new(&mut bytes);
+        encoder.set_repeat(Repeat::Infinite).unwrap();
+        encoder.encode_frames(frames).unwrap();
+        drop(encoder);
+        bytes
+    }
+
+    #[test]
+    fn decodes_each_format_and_nothing_else() {
+        let png = decode(&encoded(4, 2, image::ImageFormat::Png)).unwrap();
+        assert_eq!((png.len(), png[0].0.size), (1, [4, 2]));
+        assert_eq!(png[0].0.pixels[1], egui::Color32::from_rgb(1, 40, 200));
+        assert_eq!(png[0].1, Duration::ZERO, "a still picture has no delay");
+        for format in [
+            image::ImageFormat::Jpeg,
+            image::ImageFormat::WebP,
+            image::ImageFormat::Gif,
+        ] {
+            let still = decode(&encoded(16, 8, format)).unwrap();
+            assert_eq!((still.len(), still[0].0.size), (1, [16, 8]), "{format:?}");
+        }
+        // A moving GIF: every frame, with its delay; a delay of 0 is read as 100 ms.
+        let moving = decode(&animated(3, 50, image::ImageFormat::Gif)).unwrap();
+        let delays: Vec<u128> = moving.iter().map(|f| f.1.as_millis()).collect();
+        assert_eq!(delays, [50, 50, 50]);
+        assert_eq!(moving[2].0.pixels[0], egui::Color32::from_rgb(80, 0, 0));
+        let fast = decode(&animated(2, 0, image::ImageFormat::Gif)).unwrap();
+        assert!(fast.iter().all(|f| f.1 == Duration::from_millis(100)));
+        // An SVG, with its text set in AtomaCode's own font; one too large is made smaller.
+        let svg = br#"<?xml version="1.0"?>
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+              <rect width="40" height="20" fill="blue"/>
+              <text x="2" y="16" font-size="16" fill="white">Ab</text></svg>"#;
+        let drawn = decode(svg).unwrap();
+        assert_eq!(drawn[0].0.size, [40, 20]);
+        let ink = drawn[0].0.pixels.iter().filter(|p| p.r() > 200).count();
+        assert!(ink > 10, "the text is drawn: {ink} light pixels");
+        let big = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4800" height="100"/>"#;
+        assert_eq!(decode(big).unwrap()[0].0.size, [1200, 25]);
+        // An SVG's `<image>` may not read a file of this machine.
+        let t = crate::ext::tests::Temp::new("svg-href");
+        let local = t.0.join("secret.png");
+        std::fs::write(&local, encoded(4, 4, image::ImageFormat::Png)).unwrap();
+        let reads = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="4" height="4"><image width="4" height="4" xlink:href="{}"/></svg>"#,
+            local.display()
+        );
+        let shown = decode(reads.as_bytes()).unwrap();
+        assert!(
+            shown[0].0.pixels.iter().all(|p| p.a() == 0),
+            "nothing was read"
         );
         // One too large for a page is made smaller, with its proportions.
         let wide = decode(&encoded(2400, 20, image::ImageFormat::Png)).unwrap();
-        assert_eq!(wide.size, [1200, 10]);
-        // A GIF, an SVG, a web page and a cut-off file are not pictures.
+        assert_eq!(wide[0].0.size, [1200, 10]);
+        // A web page, a cut-off file, a broken GIF and nothing are not pictures.
         let png_bytes = encoded(4, 2, image::ImageFormat::Png);
         for bad in [
             &b"GIF89a\x01\x00\x01\x00\x80\x00\x00"[..],
-            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
             b"<html>not found</html>",
+            b"<svg><unclosed",
             &png_bytes[..20],
             b"",
         ] {
-            assert!(decode(bad).is_err());
+            assert!(decode(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
         }
         // A picture that claims a huge size is refused before its pixels are made.
         let mut huge = encoded(4, 2, image::ImageFormat::Png);
@@ -918,6 +1124,39 @@ pub mod tests {
         assert!(decode(&huge).is_err(), "20000 by 20000");
     }
 
+    /// A moving picture shows the frame its loop has reached.
+    #[test]
+    fn a_moving_picture_shows_its_frames_in_turn() {
+        let t = crate::ext::tests::Temp::new("moving");
+        let file = t.0.join("demo.gif");
+        std::fs::write(&file, animated(3, 100, image::ImageFormat::Gif)).unwrap();
+        let ctx = egui::Context::default();
+        let mut registry = Registry::new(&ctx);
+        let key = format!("file:{}", file.display());
+        let until = Instant::now() + Duration::from_secs(20);
+        while !matches!(registry.picture(&key), Picture::Ready(..)) {
+            let _ = registry.poll();
+            assert!(Instant::now() < until, "the picture didn't load");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(registry.picture_bytes, 3 * 6 * 4 * 4, "three frames");
+        let mut shown = Vec::new();
+        for at in [0.05, 0.15, 0.25, 0.35] {
+            let input = egui::RawInput {
+                time: Some(at),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |_| {
+                if let Picture::Ready(id, _) = registry.picture(&key) {
+                    shown.push(id);
+                }
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(shown.len(), 4);
+        assert!(shown[0] != shown[1] && shown[1] != shown[2], "{shown:?}");
+        assert_eq!(shown[3], shown[0], "the loop starts again after 300 ms");
+    }
     /// A picture is loaded off the UI thread and becomes a texture; a key that is no
     /// picture, a missing file and an offline registry give none, and ask for nothing.
     #[test]

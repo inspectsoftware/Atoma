@@ -198,21 +198,21 @@ fn html_bits(html: &str, in_comment: &mut bool) -> Vec<Bit> {
     out
 }
 
-/// A picture that is a badge: a small status image, most often an SVG, which a rich view
-/// leaves out with no word.
+/// A picture that is a badge: a small status image from a badge service, which a rich view
+/// leaves out with no word. A README's header often has a row of them; one per line would
+/// push its text down.
 fn is_badge(url: &str) -> bool {
     let lower = url.to_lowercase();
-    let path = lower.split(['?', '#']).next().unwrap_or_default();
-    path.ends_with(".svg")
-        || [
-            "shields.io",
-            "badgen.net",
-            "badge.fury.io",
-            "/badge",
-            "badges/",
-        ]
-        .iter()
-        .any(|b| lower.contains(b))
+    [
+        "shields.io",
+        "badgen.net",
+        "badge.fury.io",
+        "vsmarketplacebadges",
+        "/badge",
+        "badges/",
+    ]
+    .iter()
+    .any(|b| lower.contains(b))
 }
 
 /// The inline styles in effect.
@@ -869,7 +869,7 @@ mod tests {
         let doc = "<p align=\"center\">\n  <img src=\"https://x.example/logo.png\" alt=\"Toy logo\" width=\"128\">\n</p>\n\n\
             # Toy\n\n\
             [![Build](https://img.shields.io/badge/build-ok-green)](https://ci.example/toy) \
-            ![count](https://x.example/count.svg)\n\n\
+            ![count](https://badgen.net/count.svg)\n\n\
             See the [docs](https://toy.example/docs) and the [notes](./NOTES.md).\n\n\
             ![The editor](images/shot.png)\n\nAfter.\n\n\
             <!-- a comment\nover two lines -->\n\n\
@@ -957,12 +957,16 @@ mod tests {
         );
         for badge in [
             "https://img.shields.io/npm/v/x",
-            "https://x.example/a.svg?style=flat",
+            "https://vsmarketplacebadges.dev/version/a.b.svg",
             "https://github.com/a/b/actions/workflows/ci.yml/badge.svg",
         ] {
             assert!(is_badge(badge), "{badge}");
         }
         assert!(!is_badge("https://x.example/shot.png"));
+        assert!(
+            !is_badge("https://x.example/diagram.svg"),
+            "an SVG is a picture now"
+        );
     }
 
     /// A rich view asks for the pictures in view only, and takes each one's height from it.

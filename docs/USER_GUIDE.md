@@ -85,7 +85,7 @@ Click an extension's name, in the search results or among the installed ones, to
 - **Changelog** is its list of changes, when it ships one.
 - The page also has **Install**, **Update** or **Uninstall**, and links to its repository, home page and issues.
 
-Pictures are PNG and JPEG. An animated GIF, a WebP or an SVG shows as a line with the picture's name. A README's pictures are fetched from where its author put them (most often GitHub), over `https`, when the page shows them.
+Pictures may be PNG, JPEG, GIF, WebP or SVG; a moving GIF or WebP moves. A README's pictures are fetched from where its author put them (most often GitHub), over `https`, when the page shows them.
 
 **Colours are built in** for Luau, Python, JavaScript, TypeScript, Rust, Go, C, C++, C#, Java, HTML, CSS, shell scripts, JSON, Markdown, YAML and TOML. A file of any other language is shown without colours until its extension is installed: search for its name with `language basics`, for example `ruby language basics` for `vscode.ruby`.
 

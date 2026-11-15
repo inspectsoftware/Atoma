@@ -589,6 +589,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **GIF, WebP and SVG pictures on an extension's page, 2026-11-15** (ADR 0020 decision 13, amended; the owner's word: "add them").
+    - **`openvsx::decode`** now reads PNG, JPEG, GIF, WebP and SVG, told by the bytes. It returns frames: a moving GIF or WebP keeps up to 300 frames and 64 MB, and `Registry::picture` shows the frame its loop has reached, asking for a repaint only when the next is due and only while the picture is drawn.
+    - **SVG** is drawn by `resvg` 0.45 at its own size (made smaller to fit). Its text is set in AtomaCode's bundled fonts; no system font is read. Its `<image href>` to a path is never followed.
+    - **Badges** are now known by their service's address only, so a plain SVG (a logo, a diagram) is shown.
+    - **Dependencies:** `image` gains `gif` and `webp`; `resvg` with `text` is new. 20 crates are new to the lock file, all MIT or Apache-2.0; `installer/third-party/rust-crates.txt` was regenerated (491 crates).
+    - **Tests:** 331 pass (2 new, 1 rewritten), 29 ignored, plus 2 integration tests. Clippy and fmt are clean. They cover each format, a moving GIF's frames and delays (a 0 ms delay read as 100 ms), an SVG with text drawn, a large SVG made smaller, an SVG's `<image>` that names a real local file drawn blank, broken files refused; and a moving picture showing frames 1, 2, 3, then 1 again at 50, 150, 250 and 350 ms.
+    - **Not checked on screen:** a real README with a GIF or an SVG.
   - **M18c, an extension's own page, 2026-11-15** (ADR 0020 decision 13; design spec §4.33; the owner's words: "I want to enhance the Extensions window, give a full preview of what each extension gives, images, documentations etc"). **M18 is complete.**
     - **The page** (`ext_page.rs`): a click on an extension's name, among the installed ones or in the search results, shows its page in the place of the code: icon, name, facts (downloads, rating, date, licence), Install, Update or Uninstall, links to its repository, home page and issues, and three tabs.
       - **Details:** its README with its pictures.

@@ -146,7 +146,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - Esc, the ×, and opening a file each close the page, and the file that was open is back;
   - click an installed extension's name, and a built-in one's: the built-in page opens on **What it gives**;
   - open a page with the network off: the page says Open VSX couldn't be reached, and the rest of the window keeps working;
-  - a README with an animated GIF: a line with the picture's words stands in its place.
+  - a README with an animated GIF (for example `vscodevim.vim`): it moves; a README with an SVG logo or diagram: it is drawn with its text.
 - [ ] Tooltips and the install offer (ADR 0020 decisions 4 and 12). None of this was done by hand:
   - with no Python server installed, open a `.py` file in a folder: the status bar shows `pyright not installed`;
   - rest the mouse on `def` or `await`: a card with AtomaCode's note; on the same word inside a string or a comment: no card;

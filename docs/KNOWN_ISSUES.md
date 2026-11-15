@@ -82,8 +82,8 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - An extension copied into the folder by hand is seen after a restart, or after the next install or uninstall.
 - **An extension's page (ADR 0020 decision 13):**
   - **Nobody has used it by hand.** It was checked in pictures of the running app (a real search result with its README's picture, and a built-in extension) and against the real registry in a test; its clicks, its links opening the browser, its Esc and its Install button were not tried.
-  - **Pictures are PNG and JPEG only.** An animated GIF (many READMEs show the extension at work in one), a WebP and an SVG show as a line with the picture's words. Each needs a crate new to the build, which waits for the owner's word.
-  - **Badges are left out by their address:** an SVG, shields.io, badgen.net, badge.fury.io, or `/badge` in it. A badge served as a PNG from another address shows as a picture; a real picture with `/badge` in its address is left out.
+  - **An SVG's text uses AtomaCode's own fonts** (Geist and Geist Mono), whatever font it names, and an SVG's `<image>` that points at a file or an address is left blank. A moving picture keeps its first 300 frames, and fewer when they pass 64 MB.
+  - **Badges are left out by their address:** shields.io, badgen.net, badge.fury.io, vsmarketplacebadges, or `/badge` or `badges/` in it. A badge from another service shows as a picture on a line of its own; a real picture with `/badge` in its address is left out.
   - **A picture is not kept on disk:** it is fetched again in each run, and again after 128 pictures or 192 MB of them, when all are let go at once.
   - **Showing a README asks the hosts of its pictures,** which its author chose. They see the request as they would from a browser. Only `https` addresses are asked; a picture behind plain `http` is not shown.
   - **HTML in a README is read for its text and pictures only.** Its layout (centring, tables, columns, sizes other than a picture's width) is lost, a `<h1>` is plain text, and a link written as `<a href>` shows its text but does not open.

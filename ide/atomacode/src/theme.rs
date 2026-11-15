@@ -243,6 +243,9 @@ const GEIST_MONO: &[u8] = include_bytes!("../assets/fonts/GeistMono-Regular.ttf"
 const MARTIAN: &[u8] = include_bytes!("../assets/fonts/MartianMono-NrMd.ttf");
 const GRENZE: &[u8] = include_bytes!("../assets/fonts/GrenzeGotisch-Bold.ttf");
 
+/// The faces an SVG's text may use (openvsx.rs): AtomaCode's own, never the system's.
+pub const BUNDLED_FONTS: [&[u8]; 3] = [GEIST, GEIST_SEMIBOLD, GEIST_MONO];
+
 /// System faces after the bundled ones, for scripts Geist lacks; a missing file is skipped.
 const UI_FALLBACK: &[&str] = &[
     r"C:\Windows\Fonts\segoeui.ttf",
