@@ -319,6 +319,35 @@ Sizes are estimates: S is small, M medium, L large.
 - **M15f, debugger** (gap 2): a DAP client; known adapters found on `PATH`; breakpoints, stepping, the call stack, variables and a console. A research doc and an ADR come first.
 - **Each step** ends with tests, the docs, a commit and installers.
 
+### Owner decisions on 2026-11-15: the order to v1
+- **The gaps get fixed before v1.** They are the "not built" entries of `docs/KNOWN_ISSUES.md`: M16 below.
+- **The release is on GitHub only,** and AtomaCode will be open source. ADR 0019 decision 5 already makes a release the GitHub release of a `v*` tag.
+  - **Open, for the owner:** the licence, and whether v1 waits for the signing certificates or ships unsigned.
+- **The run with real agents comes last,** after everything else is built. It is not a priority.
+- **The agent panel becomes a window of its own,** in the way T3 Code works: M17 below.
+
+### M16: gap fixes (added by the owner on 2026-11-15)
+- **Each fix** is its own small change with tests, the docs and a commit. A fix that changes an ADR's decision amends that ADR first.
+- **M16a, the editor:**
+  - built on 2026-11-15 (STATUS): Undo, Redo, Cut, Copy, Paste and Select all in the Edit menu; Delete presses grouped for undo; bracket matching that tells strings and comments from code; auto-indent by the file's own language; folds kept across restarts;
+  - still to build: Tab moves between a snippet's placeholders (amends ADR 0012 decision 7).
+- **M16b, the Files tree:** several rows selected at once; files dropped in from the OS; marks on folders whose files changed.
+- **M16c, git:** unstage a hunk.
+- **M16d, the terminal:** search in the scrollback; OSC 52; keys passed through to the shell; links underlined on hover. Mouse reporting on Windows 10 waits for the owner's word on bundling `conpty.dll` and `OpenConsole.exe`.
+- **M16e, extensions:** turn one off; updates; a download checked against the registry's hash; more than 30 results and a result's own page; plist grammars and `.tmTheme` colours; files known by their first line or a name pattern.
+- **M16f, language servers:** format selection; format on save through the server; `workspace/applyEdit` and file operations in edits; a list when there are several definitions.
+- **M16g, the debugger:** conditions, log points and exception breakpoints; breakpoints that follow edits and survive a restart; a watch list and hover values; the thread list; attach; standard input; Go through Delve.
+- **M16h, the test runner:** a test list; debug a test; run again when a file changes.
+- **M16i, Markdown:** links that open; images; aligned tables.
+- **M16j, the app:** light and dark switched without a restart; an icon in `atomacode.exe`; accessible names for Output rows, terminal tabs and agent cards; the shown Output channel remembered.
+- **Not in M16:** the "Out of v1" list below (soft wrap, bidi, tree-sitter and the rest) stays out unless the owner adds an item.
+
+### M17: the agent window (added by the owner on 2026-11-15; not designed yet)
+- **The owner's words:** the Agents tab should work as T3 Code does: it opens a new window where you assign tasks to agents and edit the code they write.
+- **Before code:** a design-spec section and an ADR (it changes ADR 0008's right dock and ADR 0010's panel), for the owner's review.
+- **It also takes the agent panel's open gaps:** deleting threads, removing old worktrees, pasting an image, `@symbol`.
+- **Then** the run with real agents (`docs/RELEASE_CHECKLIST.md` §3).
+
 ### Spikes (throwaway; each ends in a research doc)
 - **S1, ACP on Windows (gates M4/M5).** Drive the 5.2 crate from a std thread running a `futures` executor, against claude-agent-acp (the user's `claude.exe`), codex-acp, `gemini --acp` and a custom command. Record for each:
   - capabilities; what happens when not logged in; its modes;

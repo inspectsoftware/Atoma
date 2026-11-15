@@ -52,6 +52,9 @@ pub struct Tab {
     /// The CHANGED ON DISK banner was showing.
     #[serde(default)]
     pub disk_changed: bool,
+    /// The closed folds (§4.29), each as its 0-based header line and last hidden line.
+    #[serde(default)]
+    pub folds: Vec<(usize, usize)>,
 }
 
 /// `sessions/<hash>.json` for `folder`, the hash taken over the folder path as compared
@@ -157,6 +160,7 @@ mod tests {
                 unsaved: Some("local x = 1\r\n-- ünïcode\n".into()),
                 disk_hash: 42,
                 disk_changed: true,
+                folds: vec![(3, 9)],
             }],
             active: Some(0),
             side_tab: 1,

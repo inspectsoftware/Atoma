@@ -59,6 +59,14 @@ pub enum Command {
     CodeActions,
     FoldAll,
     UnfoldAll,
+    /// The code view's own editing actions (§4.32): the Edit menu and the palette run them
+    /// there. Their keys stay the view's, so they keep working in every text field.
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
     RecentTab,
     RecentTabBack,
     ShowTerminal,
@@ -151,6 +159,14 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
         (
             "Edit",
             &[
+                Some(Undo),
+                Some(Redo),
+                None,
+                Some(Cut),
+                Some(Copy),
+                Some(Paste),
+                Some(SelectAll),
+                None,
                 Some(Find),
                 Some(Replace),
                 Some(FindNext),
@@ -708,6 +724,42 @@ pub const COMMANDS: &[Entry] = &[
         keys: &[],
     },
     Entry {
+        command: Command::Undo,
+        id: "undo",
+        title: "Undo",
+        keys: &[],
+    },
+    Entry {
+        command: Command::Redo,
+        id: "redo",
+        title: "Redo",
+        keys: &[],
+    },
+    Entry {
+        command: Command::Cut,
+        id: "cut",
+        title: "Cut",
+        keys: &[],
+    },
+    Entry {
+        command: Command::Copy,
+        id: "copy",
+        title: "Copy",
+        keys: &[],
+    },
+    Entry {
+        command: Command::Paste,
+        id: "paste",
+        title: "Paste",
+        keys: &[],
+    },
+    Entry {
+        command: Command::SelectAll,
+        id: "select_all",
+        title: "Select all",
+        keys: &[],
+    },
+    Entry {
         command: Command::NewFile,
         id: "new_file",
         title: "New file",
@@ -779,6 +831,17 @@ pub const COMMANDS: &[Entry] = &[
         title: "Exit",
         keys: &[],
     },
+];
+
+/// The code view's keys for its own editing commands. They are shown beside the commands
+/// and not bound here: bound, they would take Ctrl+Z and Ctrl+C from every text field.
+const EDITOR_KEYS: &[(Command, &[KeyboardShortcut])] = &[
+    (Command::Undo, &[key(CMD, Key::Z)]),
+    (Command::Redo, &[key(CMD, Key::Y)]),
+    (Command::Cut, &[key(CMD, Key::X)]),
+    (Command::Copy, &[key(CMD, Key::C)]),
+    (Command::Paste, &[key(CMD, Key::V)]),
+    (Command::SelectAll, &[key(CMD, Key::A)]),
 ];
 
 // ---------------------------------------------------------------------- keymap
@@ -984,12 +1047,15 @@ impl Keymap {
         )
     }
 
-    /// The shortcut the palette shows for `command` (a user binding before a default).
+    /// The shortcut the palette shows for `command`: a user binding, then a default, then
+    /// the code view's own key.
     pub fn keys_for(&self, command: Command) -> Option<&[KeyboardShortcut]> {
+        let own = || EDITOR_KEYS.iter().find(|(c, _)| *c == command);
         self.bindings
             .iter()
             .find(|b| b.command == command)
             .map(|b| b.keys.as_slice())
+            .or_else(|| own().map(|(_, k)| *k))
     }
 
     fn in_order(&self) -> impl Iterator<Item = &Binding> {

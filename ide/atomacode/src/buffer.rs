@@ -337,7 +337,11 @@ pub enum EditKind {
     /// One char deleted by Backspace with no selection: joins the previous deleting group
     /// on the same terms as typing.
     Deleting,
-    /// Anything else (newline, paste, delete, command, reload): always its own group.
+    /// The same for Delete, which takes the char after the caret: a run of its own, so a
+    /// Backspace run and a Delete run undo apart.
+    DeletingAhead,
+    /// Anything else (newline, paste, a deleted word or selection, command, reload): always
+    /// its own group.
     Other,
 }
 

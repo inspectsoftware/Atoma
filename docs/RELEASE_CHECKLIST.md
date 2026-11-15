@@ -87,6 +87,14 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - cut, copy and paste;
   - delete, then restore it from the Recycle Bin;
   - Open file and Save as.
+- [ ] Editor gaps (M16a, §4.29 and §4.32). None of this was done by hand:
+  - the Edit menu's Undo, Redo, Cut, Copy, Paste and Select all act on the open file, and each shows its key;
+  - copy text in another program, then **Edit > Paste**: it lands at the caret;
+  - press Delete five times, then Ctrl+Z once: all five chars come back;
+  - in a `.py` file, Enter after `def f():` indents the next line; in a `.md` file, Enter after a line ending in `do` does not; typing `end` on an indented line of a `.js` file leaves it where it is;
+  - in a `.rs` file, type `(` after `fn f<'a>`: the closer is added;
+  - put the caret after a `(` whose argument is a string holding a `)`: the outline is on the real partner;
+  - fold a block, quit and start again: it is still folded.
 - [ ] Extensions (ADR 0020), as far as they are built:
   - in the Extensions view (Ctrl+Shift+X), search `rust language basics` and **Install** `vscode.rust`: an open `.rs` file is coloured as Rust at once, and the result's button reads `INSTALLED`;
   - search with the network off: the view says Open VSX couldn't be reached;

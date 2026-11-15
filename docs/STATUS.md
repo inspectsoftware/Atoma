@@ -1,6 +1,6 @@
 # Status
 
-**Phase 0: research and architecture.** No compiler code yet. The AtomaCode skeleton exists (ADR 0005).
+**Phase 0: research and architecture.** No compiler code yet. AtomaCode comes first (owner, 2026-11-12): its v1 milestones M1 to M15 are built, and M16, the gap fixes, is in progress (`docs/ROADMAP.md`).
 
 ## Done
 
@@ -588,6 +588,32 @@ Record each decision as an ADR in `docs/decisions/`.
     - **Commands:** "Run task" (palette) and "Run build task" (Ctrl+Shift+B). Tasks are behind the trust gate.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
+  - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **M16a part 1, five editor gaps, 2026-11-15** (design spec §4.29 and §4.32):
+    - **Indentation by language.** Luau's keywords open and close blocks only in `.luau` and `.lua` files. A Python file indents after a line ending in `:`; every other file after an open bracket. Before, typing `end` in any file stepped the line out, and a line with `do` or `then` in a text file indented the next one.
+      - Pairs: in another language the code view's colours say whether the caret is in a string or a comment. Before, the Luau lexer read every file, so an apostrophe (`fn f<'a>`, `don't`) stopped pairs for the rest of the line.
+    - **Bracket matching** tells code from strings and comments by the same colours: a bracket in a string no longer pairs with one in code.
+    - **A run of Delete presses is one undo step,** as a Backspace run is. The two runs stay separate steps (`EditKind::DeletingAhead`).
+    - **The Edit menu has Undo, Redo, Cut, Copy, Paste and Select all.** They are registry commands, so the palette has them too, and `keymap.toml` can bind them. Each acts on the code view through `CodeView::queue`; Paste asks the OS for the clipboard (`ViewportCommand::RequestPaste`). Their usual keys are shown beside them and stay the code view's own.
+    - **Folds are kept across restarts.** The session saves each tab's closed folds (`session::Tab::folds`); they come back unless the file changed on disk meanwhile. Old session files still load.
+    - **Tests:** 300 pass (3 new: the other languages' indentation and pairs, queued events with the focus, folds through a session; the Backspace-run and bracket tests grew), 28 ignored (1 new, the benchmark), plus 2 integration tests. Clippy and fmt are clean.
+    - **Measured** (release build, this machine, CPU ms per frame at 100,000 lines of Luau):
+
+      | Case | median | p95 | max |
+      |---|---|---|---|
+      | keystroke, 1 caret | 0.24 | 4.81 | 5.28 |
+      | keystroke, 100 carets | 4.73 | 5.18 | 5.66 |
+      | keystroke, all folded (7,693 folds) | 4.37 | 5.01 | 5.23 |
+      | keystroke, with a server (fake) | 0.23 | 4.55 | 5.27 |
+      | first jump to line 60,000 (16 frames) | 4.32 | | 5.45 |
+      | a frame with the caret at a bracket that has no partner (`bench_bracket_match`) | 0.97 | 1.06 | 1.06 |
+      | the same frame with the caret one char on | 0.13 | 0.24 | 0.25 |
+
+      The gates hold (keystroke medians under 8 ms, the jump's max under 16 ms). The 1-caret median was 0.19 to 0.24 ms in earlier runs. The bracket rows are the new check's worst case: the search walks back its whole reach, 50,000 chars, and asks the tokens at each bracket. That search was not measured before this change, so 0.84 ms is the most it can have added.
+    - **Not measured:** a grammar's file (the benchmark needs extensions that are not in the repository).
+    - **Not checked in the running app:** any of it by hand. The Edit menu's Paste goes through the OS clipboard, which no test reaches.
+    - **Not built yet in M16a:** Tab between a snippet's placeholders (it amends ADR 0012 decision 7).
+    - **Also fixed in the docs:** three stale entries left `docs/KNOWN_ISSUES.md` (undo without a size limit, Backspace not grouped, tool cards without terminal output).
   - **Fix, 2026-11-15: the bottom panel keeps the height it is dragged to.** The owner dragged the panel taller and it snapped back.
     - **The cause:** the panel's tabs (Output, Problems, Terminal, Debug) paint into the panel's rect and take no layout space. egui keeps a resizable panel at the size its content took, so the panel fell to its 96px minimum when a drag ended. The 180px default and the height saved with the session were never used either; the fault is as old as the panel.
     - **The fix:** `fill_panel` makes the panel claim the whole rect it is given, once, for every tab.

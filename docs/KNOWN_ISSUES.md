@@ -8,10 +8,11 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Not yet checked with Narrator or NVDA: that is the owner's accessibility checklist.
 - **Some painted widgets have no accessible name yet.** Pills, chips, tabs, tree rows, the segmented switch and every text field have one (M13). Output rows, terminal tabs and the agent panel's own painted rows and cards don't.
 - **Editing limits (M7a, M7b, §4.29):**
-  - Bracket matching counts brackets inside strings and comments (`editing.rs`, `shortcut:`).
+  - Bracket matching tells code from strings and comments by the code view's colours (M16a). With a colour theme from an extension the tokens carry no class, so there every bracket counts as code, as before. A line not coloured yet counts as code too.
   - A dedented `end` stays out if you keep typing it into another word, such as `ending`.
-  - Delete presses aren't grouped for undo; only Backspace runs are.
   - The editing keys are widget keys: `keymap.toml` can't rebind them.
+  - **Indentation by language (M16a) knows three cases:** Luau's keywords, Python's `:`, and brackets for every other file. A language's own rules (`onEnterRules` and `indentationRules` in its language configuration) are not read. A bracket or a colon that ends a comment opens a block too (`editing.rs`, `shortcut:`).
+  - A new file with no indentation yet gets a tab in every language, YAML included, where a tab is not allowed. Indent one line with spaces and the file follows.
   - Ctrl+Alt+Up / Down place carets by char column, so tabs and wide chars put them off visually (`editing.rs`, `shortcut:`). Shift+Alt drag uses x and is exact.
   - Ctrl+D matches the primary's text anywhere, not whole words only.
   - The IME's composing text is drawn over the code after the caret instead of pushing it aside.
@@ -20,7 +21,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - A first jump deep into a large file shows plain text for a few frames while lexing catches up (4 ms per frame). 27 frames reach line 60,000 of the 100k-line benchmark file.
   - An edit that adds or removes lines (Enter, line commands) shifts the lines below it, which then lex again down to the viewport, at 4 ms per frame.
 - **Folding limits (M7c):**
-  - Folds are not kept across restarts.
+  - Folds come back after a restart (M16a), except in a tab that was edited from outside the code view (an agent's write, Replace all) and not shown again before AtomaCode closed.
   - With the server's folding ranges in use, indentation is not used, even where the server offers no range.
   - Every edit maps every closed fold and rebuilds the row map: with 7,693 folds in 100k lines that costs about 2.5 ms per keystroke [measured].
 - **The status bar works out the indentation each frame** from the first 2,000 lines (`app.rs`).
@@ -93,7 +94,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - The colours are those of AtomaCode's nine classes. They are fewer than a VS Code theme shows; a colour theme from an extension gives the theme's own.
 - **The built-in grammars are fixed copies** (`ide/atomacode/builtin`): VS Code's of version 1.95.3, and Even Better TOML's of 0.21.2. They change only with an AtomaCode release. They add about 3.1 MB to the program.
   - Fenced code inside Markdown is coloured only for languages whose grammar is installed or built in.
-- **Enter's auto-indent and `end` handling use Luau's keywords in every language** (`editing.rs`).
 
 ## AtomaCode file operations and menus (§4.32)
 
@@ -105,7 +105,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **A name field whose folder was deleted meanwhile stays invisible** until New file, New folder or Rename is used again.
 - **Open file has no default shortcut.** Ctrl+O stays Open folder, as before. `keymap.toml` can bind `open_file`.
 - **The Recycle Bin delete is tested by hand only** (`fileops.rs`, ignored test `trash_removes_the_file`). It passed on Windows 10 19044 on 2026-11-14. macOS and Linux run it only if someone runs the ignored test.
-- **The menu bar's Edit menu has no Undo, Cut, Copy or Paste items.** Those are editor keys, not registry commands (§7).
+- **The Edit menu's Undo, Redo, Cut, Copy, Paste and Select all act on the code view** (M16a), whatever had the focus: a text field, the terminal or the agent panel keeps its own keys for them.
 
 ## AtomaCode search, Go to file and layout v2 (ADR 0008)
 
@@ -220,9 +220,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **`atomacode.exe` has no icon resource,** so Explorer shows a generic icon for the file itself. The window, taskbar, shortcuts, uninstall entry and setup show the mark. Embedding it needs a resource step in the build (a build dependency or `rc.exe`), which is not added yet.
 - **The shown Output channel is not remembered across restarts.** The panel shows local times; the log file keeps UTC times.
 - **The edit journal and `rpc.rs` are used by the LSP client since M6.** `proc.rs`, `diff.rs` and `markdown.rs` are used by the agent harness since M5.
-- **Undo is limited:**
-  - The history has no size limit.
-  - Every Backspace or Delete press is its own undo step. Only typed word characters group, per ADR 0006.
 
 ## AtomaCode agent harness (ADR 0010, ADR 0011)
 
@@ -240,7 +237,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Thread files are appended on the UI thread** (`thread.rs`, `shortcut:` on `flush`). Writes happen only for settled items, but a large diff in a tool call is written in one go.
 - **The history menu reads every thread file of the folder when it opens**, on the UI thread. Many long threads could stall that frame.
 - **The agent menu can't show `Not logged in`** before an agent is used. Login is known only from the agent's own error.
-- **Tool cards don't show terminal output.** ACP `terminal` stays off until M8, and the card says `Terminal output isn't shown yet.`
 - **Background threads end with the window.** Live threads run in parallel (M11b), but closing AtomaCode or opening another folder stops every agent; a thread is resumed later through `session/load`.
 - **Queued messages are dropped** when the turn is stopped or fails, and when AtomaCode closes. Only text and the selection are queued.
 - **Usage, slash commands and config options appear only when the agent sends them.** ACP leaves all three optional.

@@ -2777,6 +2777,39 @@ impl App {
                 let ev = self.intel.code_actions(&mut self.lsp, &self.editors);
                 self.intel_events(ev);
             }
+            // The code view does these as if their keys were pressed (§4.32). Paste asks the
+            // OS for the clipboard: its text comes back as a paste event on the next frame.
+            Command::Undo
+            | Command::Redo
+            | Command::Cut
+            | Command::Copy
+            | Command::Paste
+            | Command::SelectAll => {
+                if let Some(b) = self
+                    .editors
+                    .active
+                    .and_then(|i| self.editors.bufs.get_mut(i))
+                {
+                    let key = |key| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::COMMAND,
+                    };
+                    match command {
+                        Command::Paste => {
+                            b.view.request_focus();
+                            ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                        }
+                        Command::Cut => b.view.queue(egui::Event::Cut),
+                        Command::Copy => b.view.queue(egui::Event::Copy),
+                        Command::Undo => b.view.queue(key(egui::Key::Z)),
+                        Command::Redo => b.view.queue(key(egui::Key::Y)),
+                        _ => b.view.queue(key(egui::Key::A)),
+                    }
+                }
+            }
             Command::FoldAll | Command::UnfoldAll => {
                 if let Some(b) = self
                     .editors

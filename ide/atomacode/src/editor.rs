@@ -391,6 +391,11 @@ impl Editors {
             let at = tab.caret.min(b.text.rope().len_chars());
             b.text
                 .set_selections(Selections::single(Selection::caret(at)));
+            // The folds belong to the text they were saved with: not to a file that changed
+            // on disk since.
+            if tab.unsaved.is_some() || b.disk_hash == tab.disk_hash {
+                b.view.folds.fold_many(&b.text, &tab.folds);
+            }
             b.view.scroll_to(tab.scroll_y.max(0.0));
         }
         Ok(())
@@ -407,6 +412,7 @@ impl Editors {
                 unsaved: b.dirty.then(|| b.text.text()),
                 disk_hash: b.disk_hash,
                 disk_changed: b.disk == DiskState::Changed,
+                folds: b.view.folds.closed(&b.text),
             })
             .collect()
     }
@@ -421,6 +427,7 @@ impl Editors {
             b.text.revision().hash(&mut h);
             b.text.selections().primary().head.hash(&mut h);
             b.view.scroll_top().to_bits().hash(&mut h);
+            b.view.folds.hash(&mut h);
             (b.dirty, b.disk == DiskState::Changed).hash(&mut h);
         }
         h.finish()
@@ -1374,6 +1381,11 @@ fn apply_language(
         ) => "//".into(),
         _ => "--".into(),
     };
+    view.indent = match ext.as_str() {
+        "luau" | "lua" => crate::editing::Indent::Luau,
+        "py" | "pyi" => crate::editing::Indent::Colon,
+        _ => crate::editing::Indent::Brackets,
+    };
     let lexer = language.and_then(|l| grammars?.lexer(l));
     view.set_lexer(match lexer {
         Some(l) => crate::code_view::Lexer::Grammar(Box::new(l)),
@@ -1844,6 +1856,36 @@ mod tests {
         let mut again = Editors::new();
         again.restore(&s.tabs[0]).unwrap();
         assert!(!again.bufs[0].dirty);
+    }
+
+    /// Closed folds come back with their tab (§4.29), but not onto a file that changed
+    /// while AtomaCode was closed.
+    #[test]
+    fn restore_brings_back_folds() {
+        let d = TempDir::new("folds");
+        let text = b"if a then\n\tone()\nend\nlast()\n";
+        let kept = d.file("kept.luau", text);
+        let changed = d.file("changed.luau", text);
+        let mut e = Editors::new();
+        for p in [&kept, &changed] {
+            e.open(p).unwrap();
+            let b = e.bufs.last_mut().unwrap();
+            b.view.fold_all(&mut b.text);
+        }
+        let tabs = e.snapshot();
+        assert_eq!(tabs[0].folds, [(0, 1)]);
+        fs::write(&changed, b"other\n\ttext\nhere\n").unwrap();
+        let mut r = Editors::new();
+        for t in &tabs {
+            r.restore(t).unwrap();
+        }
+        assert!(r.bufs[0].view.folds.is_folded_header(0));
+        assert!(r.bufs[1].view.folds.is_empty(), "the text is another");
+        // Opening a fold is a change the session writer sees.
+        let before = e.fingerprint();
+        let b = &mut e.bufs[0];
+        b.view.unfold_all(&b.text);
+        assert_ne!(e.fingerprint(), before);
     }
 
     #[test]

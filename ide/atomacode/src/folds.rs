@@ -113,6 +113,13 @@ pub fn top_level(rope: &Rope, ranges: Option<&[(usize, usize)]>) -> Vec<(usize, 
     out
 }
 
+/// The closed folds alone: what the session keeps of them (`closed`).
+impl std::hash::Hash for Folds {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.hidden.hash(h);
+    }
+}
+
 impl Folds {
     pub fn is_empty(&self) -> bool {
         self.hidden.is_empty()
@@ -196,6 +203,19 @@ impl Folds {
         self.hidden.sort();
         self.hidden.dedup();
         self.rebuild(rope);
+    }
+
+    /// The closed folds as (header line, last hidden line), for the session. None when the
+    /// document changed since they were mapped: a tab not shown since an edit.
+    pub fn closed(&self, doc: &Document) -> Vec<(usize, usize)> {
+        if self.rev != doc.revision() {
+            return Vec::new();
+        }
+        let rope = doc.rope();
+        self.hidden
+            .iter()
+            .map(|&(a, b)| (rope.char_to_line(a).saturating_sub(1), rope.char_to_line(b)))
+            .collect()
     }
 
     /// How many folds are closed (the benchmark's report).

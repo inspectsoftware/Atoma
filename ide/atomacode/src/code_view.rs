@@ -105,6 +105,8 @@ pub struct CodeView {
     top: f32,
     /// The line-comment token Ctrl+/ toggles (`--` for Luau), set from the file's type.
     pub comment: String,
+    /// How Enter indents and what a typed closer steps out of, set from the file's type.
+    pub indent: editing::Indent,
     /// The name screen readers give the view: the file's name.
     pub label: String,
     /// A Shift+Alt drag's start: (line, x from the text origin).
@@ -126,6 +128,8 @@ pub struct CodeView {
     preedit: Option<String>,
     /// An edit happened: the width shrinks to the widest visible line after the next paint.
     shrink: bool,
+    /// Events from a menu command (§4.32), handled with the next frame's own.
+    queued: Vec<Event>,
 }
 
 /// What other parts of AtomaCode draw over the code.
@@ -211,6 +215,7 @@ impl CodeView {
             reveal: false,
             top: 0.0,
             comment: "--".into(),
+            indent: editing::Indent::Luau,
             label: "Code".into(),
             column_from: None,
             folds: Default::default(),
@@ -221,7 +226,15 @@ impl CodeView {
             lex_deadline: None,
             preedit: None,
             shrink: false,
+            queued: Vec::new(),
         }
+    }
+
+    /// Does `event` on the next frame as if it came from the keyboard, and takes the focus:
+    /// the Edit menu's Undo, Cut and the like (§4.32).
+    pub fn queue(&mut self, event: Event) {
+        self.queued.push(event);
+        self.want_focus = true;
     }
 
     /// The widget id: it has keyboard focus while the editor does.
@@ -266,6 +279,12 @@ impl CodeView {
         let byte = line.char_to_byte(col) as u32;
         let spans = &self.lines.get(l)?.spans;
         spans.iter().find(|(end, _)| byte < *end).map(|(_, t)| *t)
+    }
+
+    /// Whether the char at `at` is in a string or a comment, once its line has been lexed.
+    /// A colour theme's tokens carry no class, so under one nothing counts as text.
+    fn in_text(&self, rope: &Rope, at: usize) -> bool {
+        matches!(self.tok_at(rope, at), Some(Tok::Str | Tok::Comment))
     }
 
     /// Whether line `l` starts a fold range: the server's, else the next non-blank line is
@@ -639,6 +658,8 @@ impl CodeView {
             ui.memory_mut(|mem| mem.set_focus_lock_filter(self.id, filter));
             follow |= self.keyboard(ui, doc, filter, &m.font);
         }
+        // A menu command that couldn't run this frame is dropped, not kept for a later one.
+        self.queued.clear();
         self.sync(doc);
         // A caret that lands on a folded line (find, a jump, an agent) opens that fold.
         if !self.folds.is_empty() {
@@ -827,7 +848,8 @@ impl CodeView {
         filter: EventFilter,
         font: &FontId,
     ) -> bool {
-        let events = ui.input(|i| i.filtered_events(&filter));
+        let mut events = std::mem::take(&mut self.queued);
+        events.extend(ui.input(|i| i.filtered_events(&filter)));
         let now = ui.input(|i| i.time);
         let mut acted = false;
         for ev in events {
@@ -844,12 +866,26 @@ impl CodeView {
                     let mut chars = t.chars();
                     match (chars.next(), chars.next()) {
                         (Some(c), None) => {
-                            if !editing::type_char(doc, c, now) {
+                            // Another language's strings and comments are known by their
+                            // colours: a caret after a comment's char, or between two of
+                            // a string's.
+                            let rope = doc.rope().clone();
+                            let texty = |at: usize| {
+                                at > 0
+                                    && match self.tok_at(&rope, at - 1) {
+                                        Some(Tok::Comment) => true,
+                                        Some(Tok::Str) => self.in_text(&rope, at),
+                                        _ => false,
+                                    }
+                            };
+                            let texty: &dyn Fn(usize) -> bool = &texty;
+                            let luau = self.indent == editing::Indent::Luau;
+                            if !editing::type_char(doc, c, now, (!luau).then_some(texty)) {
                                 doc.insert(&t, now);
                             }
                             // The last char of `end`, `else`, `until` or a closing bracket.
                             if "del}])".contains(c) {
-                                editing::dedent_closer(doc, now);
+                                editing::dedent_closer(doc, self.indent, now);
                             }
                         }
                         _ => {
@@ -967,15 +1003,10 @@ impl CodeView {
                     editing::move_lines(doc, up, now);
                 }
             }
-            Key::Enter => editing::newline(doc, now),
+            Key::Enter => editing::newline(doc, self.indent, now),
             Key::Tab => tab(doc, m.shift, now),
             Key::Backspace => {
-                let single = !word && doc.selections().iter().all(|s| s.range().is_empty());
-                let kind = if single {
-                    EditKind::Deleting
-                } else {
-                    EditKind::Other
-                };
+                let kind = delete_kind(doc, word, EditKind::Deleting);
                 delete_ranges(doc, now, kind, |rope, r| {
                     Some(if !r.is_empty() {
                         r
@@ -988,15 +1019,18 @@ impl CodeView {
                     })
                 })
             }
-            Key::Delete => delete_ranges(doc, now, EditKind::Other, |rope, r| {
-                Some(if !r.is_empty() {
-                    r
-                } else if word {
-                    r.start..word_right(rope, r.start)
-                } else {
-                    r.start..next_char(rope, r.start)
+            Key::Delete => {
+                let kind = delete_kind(doc, word, EditKind::DeletingAhead);
+                delete_ranges(doc, now, kind, |rope, r| {
+                    Some(if !r.is_empty() {
+                        r
+                    } else if word {
+                        r.start..word_right(rope, r.start)
+                    } else {
+                        r.start..next_char(rope, r.start)
+                    })
                 })
-            }),
+            }
             Key::ArrowLeft => move_heads(doc, extend, |rope, s| {
                 if !extend && !s.range().is_empty() {
                     s.range().start
@@ -1123,7 +1157,7 @@ impl CodeView {
         let primary_line = rope.char_to_line(primary.head);
         let jump_line = self.jump.map(|(l, _)| l);
         let brackets = focused
-            .then(|| editing::matching_bracket(rope, primary.head))
+            .then(|| editing::matching_bracket(rope, primary.head, |p| self.in_text(rope, p)))
             .flatten();
         let tx = rect.min.x + m.text_x;
         let band = |y: f32, x: Range<f32>| Rect::from_x_y_ranges(x.start..=x.end, y..=y + LINE_H);
@@ -1605,6 +1639,16 @@ fn move_heads(doc: &mut Document, extend: bool, mut f: impl FnMut(&Rope, &Select
     doc.set_selections(Selections::new(out, primary));
 }
 
+/// Backspace or Delete of one char at every caret joins the `run` of them in one undo step
+/// (§4.29); a word or a selection deleted is a step of its own.
+fn delete_kind(doc: &Document, word: bool, run: EditKind) -> EditKind {
+    if !word && doc.selections().iter().all(|s| s.range().is_empty()) {
+        run
+    } else {
+        EditKind::Other
+    }
+}
+
 /// Deletes, for each selection, the range `f` gives (overlaps merged).
 fn delete_ranges(
     doc: &mut Document,
@@ -1862,6 +1906,18 @@ mod tests {
         assert_eq!(h.doc.text(), "a");
         h.key(Key::Z, Modifiers::COMMAND);
         assert_eq!(h.doc.text(), "abcd");
+        // So is a Delete run; a word deleted is a step of its own.
+        let mut h = Harness::new("abcd ef");
+        h.set_caret(0);
+        for _ in 0..3 {
+            h.key(Key::Delete, NONE);
+        }
+        h.key(Key::Delete, Modifiers::CTRL);
+        assert_eq!(h.doc.text(), " ef");
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.doc.text(), "d ef");
+        h.key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(h.doc.text(), "abcd ef");
         // 👍🏽 is two chars and one grapheme.
         let mut h = Harness::new("a👍🏽b");
         h.set_caret(1);
@@ -1889,6 +1945,34 @@ mod tests {
         assert_eq!(h.doc.text(), "-- end\nif x then");
         h.key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT);
         assert_eq!(h.doc.text(), "if x then");
+    }
+
+    /// The Edit menu's commands (§4.32) reach the view as queued events, and bring the
+    /// focus with them.
+    #[test]
+    fn queued_events_run_like_keys() {
+        let mut h = Harness::new("one two");
+        h.set_caret(3);
+        h.typed("x");
+        h.ctx.memory_mut(|m| m.surrender_focus(Id::unique("code")));
+        h.frame(vec![]);
+        assert!(!h.focused());
+        h.view.queue(Event::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        });
+        h.frame(vec![]);
+        assert_eq!(h.doc.text(), "one two", "undone");
+        assert!(h.focused());
+        h.doc
+            .set_selections(Selections::single(Selection { anchor: 0, head: 3 }));
+        h.view.queue(Event::Cut);
+        h.frame(vec![]);
+        assert_eq!(h.doc.text(), " two");
+        assert_eq!(h.copied, ["one"]);
     }
 
     #[test]

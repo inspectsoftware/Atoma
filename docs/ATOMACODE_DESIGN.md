@@ -1248,21 +1248,22 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 **The indent unit.** A file indents with a tab, or with 2 or 4 spaces. The unit is read from how its first 2,000 lines step in. A file with no indentation yet gets a tab, StyLua's default. Tab inserts the unit.
 
-**Enter** carries the line's indentation to the new line.
-- It adds one unit after a Luau block opener: the line's last block keyword is `function`, `then`, `do`, `else` or `repeat`, with no `end` or `until` after it. Ending the line with `(`, `[` or `{` also counts.
-- Comments and strings don't count.
+**Enter** carries the line's indentation to the new line. What opens a block depends on the file's language (M16a):
+- **Luau** (`.luau`, `.lua`): it adds one unit after a block opener. The line's last block keyword is `function`, `then`, `do`, `else` or `repeat`, with no `end` or `until` after it. Ending the line with `(`, `[` or `{` also counts. Comments and strings don't count.
+- **Python** (`.py`, `.pyi`): one unit after a line that ends with `(`, `[`, `{` or `:`.
+- **Every other file:** one unit after a line that ends with `(`, `[` or `{`. Luau's keywords mean nothing there.
 - Between a bracket pair, such as `{|}`, the closer moves to a line of its own at the outer indentation, and the caret goes on an indented line between them.
 
-**Dedent.** When a line comes to read only `end`, `else`, `until`, `}`, `)` or `]` as you type its last char, it steps out by one unit. That happens only if it is indented at least as deep as the line above.
+**Dedent.** When a line comes to read only `}`, `)` or `]` as you type its last char, it steps out by one unit. In a Luau file `end`, `else` and `until` do the same. That happens only if the line is indented at least as deep as the line above.
 
 **Pairs.**
 - Typing `(`, `[`, `{`, `"`, `'` or `` ` `` adds the closer when the next char is a space, a closer, `,`, `;` or the line's end.
 - With a selection, it wraps the selection instead.
-- Quotes don't pair after a word char (`don't`) or inside a comment or string.
+- Quotes don't pair after a word char (`don't`) or inside a comment or string. A Luau line is read with the Luau lexer; in another language the code view's colours say what is a comment or a string.
 - Typing a closer, or a quote, right before the same char steps over it.
 - Backspace inside an empty pair removes both.
 
-**Bracket match.** The bracket before the caret (else the one after) and its partner get a 1px text.muted outline, radius 2. The search reaches 50,000 chars.
+**Bracket match.** The bracket before the caret (else the one after) and its partner get a 1px text.muted outline, radius 2. The search reaches 50,000 chars. A bracket in a string or a comment pairs only with another one there, and a bracket in code only with one in code (M16a).
 
 **Comments (Ctrl+/).** The token comes from the file type: `--` for Luau, `#` or `//` for others.
 - Every line the selections touch gets the token and a space at the shallowest indentation of those lines. Blank lines are skipped.
@@ -1299,6 +1300,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **Keys:** Ctrl+Shift+[ folds the innermost range around the caret, and Ctrl+Shift+] opens it. The palette has `Fold all` and `Unfold all`. A caret a fold hides goes to its header's end.
 - **Up, Down, PageUp and PageDown** step over hidden lines.
 - **A fold opens** when an edit touches its hidden lines, or when a caret, a jump, a find match or an agent's edit lands in them.
+- **Across restarts (M16a):** the session keeps each tab's closed folds. They come back with the tab, unless the file changed on disk while AtomaCode was closed.
 
 **Highlighting budget.** Lexing gets 4 ms per frame. Lines it hasn't reached yet show plain and colour in over the next frames, so a first jump deep into a large file doesn't stall a frame.
 
@@ -1308,7 +1310,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 **Graphemes.** Left, Right, Backspace and Delete move by grapheme, so an emoji with a skin tone is one step. CRLF counts as one.
 
-**Undo.** A run of single-char Backspaces joins one group, the same way typing does. History keeps the last 10,000 groups.
+**Undo.** A run of single-char Backspaces joins one group, the same way typing does. So does a run of single-char Deletes (M16a); the two runs are separate groups. History keeps the last 10,000 groups.
 
 ### 4.30 Terminal (M8)
 
@@ -1394,6 +1396,8 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 **Why:** every action used to be reachable only from a shortcut or the palette. Each one now also has a visible place to click. All labels take their titles and shortcuts from the command registry (§4.20) and the keymap (§4.22).
 
 **Menu bar.** In the header band, right of the notch: `File Edit View Go Run Git Agent Help`, egui menus. Each item is a registry command with its effective shortcut on the right. `commands::MENUS` lists them. The command field follows the menus and is left out when under 140px wide.
+
+**Edit menu: Undo, Redo, Cut, Copy, Paste, Select all (M16a).** They are registry commands (`undo`, `redo`, `cut`, `copy`, `paste`, `select_all`), in the palette too. Each one acts on the code view, which takes the focus, as if its key had been pressed there. The keys themselves (Ctrl+Z, Ctrl+Y, Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+A) stay the code view's own and are only shown beside the items: bound in the keymap, they would be taken from every text field.
 
 **Agent button.** An `AGENT` pill at the header's right end. It toggles the agent panel (outlined when hidden, primary when shown). Tooltip: `Talk to an agent: Claude, Codex, Gemini (Ctrl+Alt+B)`.
 

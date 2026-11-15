@@ -96,10 +96,28 @@ fn tokens(line: &str) -> Vec<(Range<usize>, Tok)> {
     out
 }
 
-/// Whether a line ending at the caret opens a Luau block: its last block keyword is
+/// How Enter and a typed closer read the file's language (§4.29).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Indent {
+    /// Luau: its block keywords, read with its lexer.
+    #[default]
+    Luau,
+    /// A bracket opens a block, and so does a line that ends in `:` (Python).
+    Colon,
+    /// A bracket opens a block: every other language.
+    Brackets,
+}
+
+/// Whether a line ending at the caret opens a block. In Luau its last block keyword is
 /// `function`, `then`, `do`, `else` or `repeat` with no `end` or `until` after it, or it
-/// ends with an open bracket. Comments and strings don't count.
-fn opens_block(before: &str) -> bool {
+/// ends with an open bracket; comments and strings don't count.
+fn opens_block(before: &str, lang: Indent) -> bool {
+    if lang != Indent::Luau {
+        // shortcut: a bracket or a colon that ends a comment counts too; read the language
+        // configuration's onEnterRules if that misleads.
+        let t = before.trim_end();
+        return t.ends_with(['(', '[', '{']) || (lang == Indent::Colon && t.ends_with(':'));
+    }
     let toks: Vec<(Range<usize>, Tok)> = tokens(before)
         .into_iter()
         .filter(|(_, t)| !matches!(t, Tok::Comment | Tok::Str))
@@ -136,7 +154,7 @@ fn in_text(before: &str) -> bool {
 
 /// Enter: a line break at each selection, carrying the line's indentation, one unit more
 /// after a block opener; between a bracket pair the closer goes to a line of its own.
-pub fn newline(doc: &mut Document, now: f64) {
+pub fn newline(doc: &mut Document, lang: Indent, now: f64) {
     let rope = doc.rope();
     let unit = indent_unit(rope);
     let nl = doc.newline();
@@ -151,7 +169,7 @@ pub fn newline(doc: &mut Document, now: f64) {
         let split = prev
             .and_then(closer_of)
             .is_some_and(|c| !is_quote(prev.unwrap_or(' ')) && Some(c) == next);
-        let deeper = split || opens_block(&before);
+        let deeper = split || opens_block(&before, lang);
         let inner = format!("{nl}{indent}{}", if deeper { unit } else { "" });
         let caret = inner.chars().count();
         let text = if split {
@@ -192,7 +210,15 @@ enum Plan {
 /// Typing `c` with pairs: an open bracket or a quote adds its closer (or wraps a selection),
 /// and a closer steps over the same char after the caret. `false` when every selection
 /// just types `c`, so the caller inserts it as plain typing.
-pub fn type_char(doc: &mut Document, c: char, now: f64) -> bool {
+///
+/// No closer is added inside a string or a comment. `text_at` says whether a caret is in
+/// one; `None` reads the line as Luau.
+pub fn type_char(
+    doc: &mut Document,
+    c: char,
+    now: f64,
+    text_at: Option<&dyn Fn(usize) -> bool>,
+) -> bool {
     let rope = doc.rope();
     let plans: Vec<(Range<usize>, Plan)> = doc
         .selections()
@@ -214,7 +240,8 @@ pub fn type_char(doc: &mut Document, c: char, now: f64) -> bool {
             } else if let Some(cl) = closer {
                 let free = next.is_none_or(|n| n.is_whitespace() || ")]},;".contains(n));
                 let quote_ok = !is_quote(c) || !prev.is_some_and(|p| is_word(p) || p == c);
-                if free && quote_ok && !in_text(&before) {
+                let texty = text_at.map_or_else(|| in_text(&before), |f| f(r.start));
+                if free && quote_ok && !texty {
                     Plan::Pair(cl)
                 } else {
                     Plan::Plain
@@ -283,10 +310,13 @@ pub fn type_char(doc: &mut Document, c: char, now: f64) -> bool {
 const MATCH_REACH: usize = 50_000;
 
 /// The bracket next to the caret (the one before it first) and its partner, for the match
-/// outline (§4.29).
-/// shortcut: brackets inside strings and comments count too; use the lexer's tokens if that
-/// misleads in real code.
-pub fn matching_bracket(rope: &Rope, caret: usize) -> Option<(usize, usize)> {
+/// outline (§4.29). `in_text` says whether a char is in a string or a comment: a bracket
+/// there pairs only with another one there, and a bracket in code only with one in code.
+pub fn matching_bracket(
+    rope: &Rope,
+    caret: usize,
+    in_text: impl Fn(usize) -> bool,
+) -> Option<(usize, usize)> {
     const BRACKETS: [(char, char); 3] = [('(', ')'), ('[', ']'), ('{', '}')];
     let at = [caret.checked_sub(1), Some(caret)]
         .into_iter()
@@ -301,9 +331,15 @@ pub fn matching_bracket(rope: &Rope, caret: usize) -> Option<(usize, usize)> {
             .then_some((o, cl, true))
             .or((c == cl).then_some((o, cl, false)))
     })?;
+    let text = in_text(at);
+    // Asked only at this pair's brackets, so the scan stays cheap.
+    let other = |ch: char, p: usize| (ch == open || ch == close) && in_text(p) != text;
     let mut depth = 0usize;
     if forward {
         for (i, ch) in rope.chars_at(at).enumerate().take(MATCH_REACH) {
+            if other(ch, at + i) {
+                continue;
+            }
             if ch == open {
                 depth += 1;
             } else if ch == close {
@@ -317,6 +353,7 @@ pub fn matching_bracket(rope: &Rope, caret: usize) -> Option<(usize, usize)> {
         let mut chars = rope.chars_at(at + 1);
         for i in 0..MATCH_REACH.min(at + 1) {
             match chars.prev() {
+                Some(ch) if other(ch, at - i) => {}
                 Some(ch) if ch == close => depth += 1,
                 Some(ch) if ch == open => {
                     depth -= 1;
@@ -342,9 +379,10 @@ pub fn in_empty_pair(rope: &Rope, at: usize) -> bool {
             .is_some_and(|cl| rope.get_char(at) == Some(cl))
 }
 
-/// After typing a char: a line that now reads only `end`, `else`, `until` or a closing
-/// bracket, and is indented at least as deep as the line above, steps out by one unit.
-pub fn dedent_closer(doc: &mut Document, now: f64) {
+/// After typing a char: a line that now reads only a closing bracket (or, in Luau, `end`,
+/// `else` or `until`), and is indented at least as deep as the line above, steps out by
+/// one unit.
+pub fn dedent_closer(doc: &mut Document, lang: Indent, now: f64) {
     let rope = doc.rope();
     let unit = indent_unit(rope);
     let mut lines: Vec<usize> = doc
@@ -359,9 +397,12 @@ pub fn dedent_closer(doc: &mut Document, now: f64) {
         .filter_map(|l| {
             let body = line_body(rope, l);
             let indent = leading_ws(&body);
-            if indent.is_empty()
-                || !matches!(body.trim(), "end" | "else" | "until" | "}" | ")" | "]")
-            {
+            let closer = match body.trim() {
+                "}" | ")" | "]" => true,
+                "end" | "else" | "until" => lang == Indent::Luau,
+                _ => false,
+            };
+            if indent.is_empty() || !closer {
                 return None;
             }
             let above = (0..l)
@@ -908,12 +949,12 @@ mod tests {
         ];
         for (input, want) in cases {
             let mut d = doc(input);
-            newline(&mut d, 0.0);
+            newline(&mut d, Indent::Luau, 0.0);
             assert_eq!(shown(&d), want, "{input:?}");
         }
         let mut d = Document::new("if x then\r\nend");
         d.set_selections(Selections::single(Selection::caret(9)));
-        newline(&mut d, 0.0);
+        newline(&mut d, Indent::Luau, 0.0);
         assert_eq!(d.text(), "if x then\r\n\t\r\nend", "the file's line ending");
     }
 
@@ -921,23 +962,58 @@ mod tests {
     fn closers_dedent_once() {
         let mut d = doc("if x then\n\tprint(1)\n\ten|");
         d.insert("d", 0.0);
-        dedent_closer(&mut d, 0.0);
+        dedent_closer(&mut d, Indent::Luau, 0.0);
         assert_eq!(shown(&d), "if x then\n\tprint(1)\nend|");
         // Already out: a second closer below doesn't go further than the line above allows.
         let mut d = doc("if x then\n\tif y then\n\tend\n\ten|");
         d.insert("d", 0.0);
-        dedent_closer(&mut d, 0.0);
+        dedent_closer(&mut d, Indent::Luau, 0.0);
         assert_eq!(shown(&d), "if x then\n\tif y then\n\tend\nend|");
         let mut d = doc("\tlocal ok = 1\n\tlocal endx|");
-        dedent_closer(&mut d, 0.0);
+        dedent_closer(&mut d, Indent::Luau, 0.0);
         assert_eq!(
             shown(&d),
             "\tlocal ok = 1\n\tlocal endx|",
             "not just a closer"
         );
         let mut d = doc("{\n    a,\n    }|");
-        dedent_closer(&mut d, 0.0);
+        dedent_closer(&mut d, Indent::Luau, 0.0);
         assert_eq!(shown(&d), "{\n    a,\n}|");
+    }
+
+    /// Luau's keywords mean nothing in another language's file.
+    #[test]
+    fn other_languages_indent_by_brackets_and_colons() {
+        let cases = [
+            ("the work we do|", Indent::Brackets, "the work we do\n|"),
+            ("\tif (x) {|}", Indent::Brackets, "\tif (x) {\n\t\t|\n\t}"),
+            ("items = [|", Indent::Brackets, "items = [\n\t|"),
+            ("def f():|", Indent::Brackets, "def f():\n|"),
+            ("def f():|", Indent::Colon, "def f():\n\t|"),
+            ("    x = 1|", Indent::Colon, "    x = 1\n    |"),
+        ];
+        for (input, lang, want) in cases {
+            let mut d = doc(input);
+            newline(&mut d, lang, 0.0);
+            assert_eq!(shown(&d), want, "{input:?}");
+        }
+        let mut d = doc("fn f() {\n\tthe end\n\tend|");
+        dedent_closer(&mut d, Indent::Brackets, 0.0);
+        assert_eq!(shown(&d), "fn f() {\n\tthe end\n\tend|", "`end` is a word");
+        let mut d = doc("fn f() {\n\tg();\n\t}|");
+        dedent_closer(&mut d, Indent::Brackets, 0.0);
+        assert_eq!(shown(&d), "fn f() {\n\tg();\n}|");
+        // An apostrophe is no string here: the view's tokens say what is text.
+        let (code, text): (&dyn Fn(usize) -> bool, &dyn Fn(usize) -> bool) =
+            (&|_| false, &|_| true);
+        let mut d = doc("fn f<'a>|");
+        assert!(type_char(&mut d, '(', 0.0, Some(code)));
+        assert_eq!(shown(&d), "fn f<'a>(|)");
+        let mut d = doc("// see |");
+        assert!(
+            !type_char(&mut d, '(', 0.0, Some(text)),
+            "no pair in a comment"
+        );
     }
 
     #[test]
@@ -954,22 +1030,46 @@ mod tests {
         ];
         for (input, c, want) in cases {
             let mut d = doc(input);
-            if !type_char(&mut d, c, 0.0) {
+            if !type_char(&mut d, c, 0.0, None) {
                 d.insert(&c.to_string(), 0.0);
             }
             assert_eq!(shown(&d), want, "{input:?} + {c:?}");
         }
+        let code = |_| false;
         let r = Rope::from_str("f(a[1], {b})");
-        assert_eq!(matching_bracket(&r, 2), Some((1, 11)), "after the `(`");
-        assert_eq!(matching_bracket(&r, 12), Some((1, 11)), "after the `)`");
-        assert_eq!(matching_bracket(&r, 6), Some((3, 5)), "after the `]`");
-        assert_eq!(matching_bracket(&r, 0), None);
-        assert_eq!(matching_bracket(&Rope::from_str("(()"), 1), None);
+        assert_eq!(
+            matching_bracket(&r, 2, code),
+            Some((1, 11)),
+            "after the `(`"
+        );
+        assert_eq!(
+            matching_bracket(&r, 12, code),
+            Some((1, 11)),
+            "after the `)`"
+        );
+        assert_eq!(matching_bracket(&r, 6, code), Some((3, 5)), "after the `]`");
+        assert_eq!(matching_bracket(&r, 0, code), None);
+        assert_eq!(matching_bracket(&Rope::from_str("(()"), 1, code), None);
+        // A bracket in a string pairs with one in that string, not with the code's.
+        let r = Rope::from_str("f(\"(\", x)");
+        let text = |p: usize| (2..=4).contains(&p);
+        assert_eq!(
+            matching_bracket(&r, 2, text),
+            Some((1, 8)),
+            "past the string's"
+        );
+        assert_eq!(matching_bracket(&r, 9, text), Some((1, 8)));
+        assert_eq!(
+            matching_bracket(&r, 4, text),
+            None,
+            "the string's has no partner"
+        );
+        assert_eq!(matching_bracket(&r, 2, code), None, "what it did before");
         assert!(in_empty_pair(&Rope::from_str("f()"), 2));
         assert!(!in_empty_pair(&Rope::from_str("f(x)"), 2));
         // One undo step.
         let mut d = doc("f|");
-        type_char(&mut d, '(', 0.0);
+        type_char(&mut d, '(', 0.0, None);
         d.undo();
         assert_eq!(shown(&d), "f|");
     }

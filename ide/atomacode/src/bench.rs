@@ -766,6 +766,45 @@ mod tests {
         assert!(s.max < 16.0, "{s}");
     }
 
+    /// M16a: bracket matching asks the lexed tokens whether a bracket is code or text. Its
+    /// worst case is a bracket with no partner at the end of a file whose lines are all
+    /// lexed: each frame walks back the whole reach. Frames with the caret after such a
+    /// bracket, against the caret one char on, where nothing is searched.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_bracket_match() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let mut doc = Document::new(&(luau_file(100_000) + ")x"));
+        let len = doc.rope().len_chars();
+        let mut view = CodeView::new(Id::unique("code"));
+        let mut t = 0.0;
+        let last = doc.rope().len_lines();
+        view.jump(&mut doc, last, 1);
+        // Until the highlighting has reached the last line.
+        for _ in 0..2_000 {
+            frame(&ctx, &mut t, vec![], &mut |ui| {
+                view.show(ui, &mut doc);
+            });
+            if !ctx.has_requested_repaint() {
+                break;
+            }
+        }
+        let mut frames = |at: usize| {
+            doc.set_selections(Selections::single(Selection::caret(at)));
+            let ms = (0..KEYSTROKES).map(|_| {
+                frame(&ctx, &mut t, vec![], &mut |ui| {
+                    view.show(ui, &mut doc);
+                })
+            });
+            Stats::of(ms.collect())
+        };
+        let (with, without) = (frames(len - 1), frames(len));
+        println!("\nBracket with no partner, 100k lines: CPU ms per frame (median p95 max)");
+        println!("  searching {with}\n  not       {without}");
+        assert!(with.median < 8.0, "{with}");
+    }
+
     /// ADR 0020: a file coloured by an extension's grammar. The first jump to the middle,
     /// every frame until the viewport is coloured (max under 16 ms), then typing there
     /// (median under 8 ms).
