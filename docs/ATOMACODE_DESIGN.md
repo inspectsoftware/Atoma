@@ -999,15 +999,21 @@ Added 2026-11-12 (roadmap M3, ADR 0007). Settings are TOML files. Since 2026-11-
 - A chord's first step shows the status `{keys} pressed. Waiting for the next key.` If the second key matches no chord, it is swallowed and the status reads `{keys} then that key is not a shortcut` in error colour.
 - The palette shows each command's effective shortcut: the user's binding if there is one.
 
-**Trust.** `Trust this folder` adds the folder to the trust list. Status: `Trusted {folder}: its [lsp], [agents] and [terminal] settings apply.`
+**Trust.** `Trust this folder` adds the folder to the trust list. Status: `Trusted {folder}: git is on, and its [lsp], [agents] and [terminal] settings apply.` Git starts at once, without reopening the folder.
+
+**Restricted (ADR 0007, amended 2026-11-15).** While the open folder isn't trusted, AtomaCode runs no git in it (a repository's own config names programs git runs), and agent checkpoints and worktree threads are off:
+- **Status bar:** a `Restricted` chip right after the folder chip, warn wash, warn line and warn text with a warn dot. Tooltip: what is off until trust, then `Click to decide.` A click opens the trust question. It is there for as long as the folder isn't trusted.
+- **Source control (§4.31):** the empty state with the micro label `RESTRICTED`, `Git is off until you trust this folder.`, `A repository's own settings can name programs git runs, so AtomaCode runs no git in a folder you haven't trusted.`, and the outlined pill `TRUST THIS FOLDER`, which opens the trust question.
+- **Git commands** (stage or discard hunk, blame, diff against HEAD, switch branch, fetch, pull, push) open the trust question instead.
+- **Agent window (§4.26):** under the thread header, a 30px strip: the micro label `RESTRICTED` in warn, then `No checkpoints or worktree threads until you trust this folder.` in muted small text. `New thread in a worktree` is disabled, with the tooltip `Off until you trust this folder: worktrees run git, and git runs programs the repository names.`
 
 **The trust question (owner request, 2026-11-15).** A sheet in the unsaved-changes sheet's frame (§4.19):
-- **When:** as a folder opens that the user was never asked about; and whenever something that runs the folder's programs is tried while it is untrusted (a task, Run, Build, a test, the debugger). It replaces the status messages that only said how to trust.
-- **Label** `TRUST` in warn. **Title** `Do you trust {folder}?` **Body** `A trusted folder may run programs: its build, test and debug commands, and the language servers, formatter, agents and shell named in its own settings file. Trust it only if you know where it came from. You can read and edit its files either way.`
+- **When:** as a folder opens that the user was never asked about; whenever something that runs the folder's programs is tried while it is untrusted (a task, Run, Build, a test, the debugger, a git command); and from the `Restricted` chip and Source control's `TRUST THIS FOLDER`. It replaces the status messages that only said how to trust.
+- **Label** `TRUST` in warn. **Title** `Do you trust {folder}?` **Body** `Until you trust a folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git, since a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; and none of the language servers, formatter, agents or shell its own settings file names. Trust it only if you know where it came from. You can read and edit its files either way.`
 - **Buttons:** `NOT NOW` (ghost), then `TRUST THIS FOLDER` (primary).
 - **Keys:** Esc and a click outside are `Not now`. **Enter does not answer:** trust is not given by a stray key. Tab reaches the buttons.
 - **Trust:** as the command, with its status. What was tried is not started again; the user tries again.
-- **Not now:** remembered for the folder, so opening it again doesn't ask. Status: `{folder} is not trusted: its programs don't run. Trust it from the command palette.`
+- **Not now:** remembered for the folder, so opening it again doesn't ask. Status: `{folder} is not trusted: its programs and git don't run. Click Restricted in the status bar to trust it.`
 
 **Sessions and hot exit.**
 - Opening a folder brings back its tabs, carets, scroll, panels and the side tab. Starting without a folder argument reopens the folder open at the last quit, if it still exists.
@@ -1432,6 +1438,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 | No git | Micro `NO GIT`; `Git wasn't found on PATH.` `Install Git (git-scm.com), then open the folder again.` |
 | Too old | Micro `GIT TOO OLD`; `Git {v} is older than 2.25, which AtomaCode needs.` `Update Git, then open the folder again.` |
 | Not a repository | Micro `NOT A REPOSITORY`; `This folder isn't in a git repository.`; detail `git init` |
+| Not trusted (§4.22) | Micro `RESTRICTED`; `Git is off until you trust this folder.` `A repository's own settings can name programs git runs, so AtomaCode runs no git in a folder you haven't trusted.`; outlined pill `TRUST THIS FOLDER` (opens the trust question). No git command has run. |
 | No changes | `No changes.` |
 
 **Files tree.** A changed file's name takes its status colour, and its letter shows at the right, before the dirty dot.

@@ -1,6 +1,7 @@
 # ADR 0016: Checkpoints and worktrees
 
 - Status: **accepted**. The owner chose hidden refs in the user's repository, with a one-time notice and a files-only restore, on 2026-11-14.
+- Amended 2026-11-15: checkpoints and worktree threads run git, so they are off in a folder that isn't trusted (ADR 0007 decision 2, amendment B1). A turn there lists only the changes the agent reported.
 - Date: 2026-11-14
 - Decided by: project owner
 - Evidence: roadmap M10; ADR 0010 (the harness, the Changes card); ADR 0014 (git through the CLI).

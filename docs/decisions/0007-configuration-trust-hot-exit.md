@@ -22,6 +22,14 @@
    - Trusted folders are listed in `trusted-folders.toml` in the config folder, by canonical path.
    - User settings are always trusted.
    - **Added 2026-11-15, at the owner's request:** AtomaCode asks. A folder the user was never asked about opens with the question `Do you trust {folder}?`, and the same question comes up when something that needs trust is tried in an untrusted folder (a task, Run, a test, the debugger). `Not now` is remembered in the same file, under `asked`, so opening that folder doesn't ask again. Enter does not answer the question: trust is given with a click, or with the button in focus.
+   - **Amended 2026-11-15 (user study, item B1): no git in an untrusted folder.** A repository's own `.git/config` names programs git runs by itself: `core.fsmonitor`, hooks, filters, `diff.external`, `core.sshCommand` and others. Before this amendment AtomaCode ran `git status` as the folder opened, so a downloaded repository whose config set `core.fsmonitor` ran its program behind the trust question [measured by two testers]. Now, modelled on VS Code's Restricted Mode:
+     - In a folder that isn't trusted AtomaCode runs no git command at all: no status, gutter marks, blame, branch, diff, staging, remote commands, agent checkpoints or worktrees. `git.rs` has one switch for the process, set from the trust list, and the function every git command passes through refuses while it is off. The folder's git worker doesn't start either.
+     - Source control says `Git is off until you trust this folder`, with **Trust this folder**, which opens the trust question. A git command (stage hunk, blame, switch branch, fetch, pull, push, diff against HEAD) asks the trust question, as tasks do.
+     - Trusting the folder starts git at once, without reopening it; taking trust back (Settings › Trust › Stop trusting) stops it.
+     - In the agent window, `New thread in a worktree` is off and a `Restricted` strip says checkpoints and worktree threads are off. A session started before the folder was trusted has no checkpoints; the next one has.
+     - A `Restricted` chip in the status bar shows while the open folder isn't trusted. A click opens the trust question.
+     - Trusted folders run git as before. Hardening flags such as `-c core.fsmonitor=false` are not added there, because users rely on fsmonitor and hooks in their own repositories.
+     - The terminal is not gated: `git` typed by the user runs as the user's own command, as in VS Code.
 3. **Keymap.**
    - `keymap.toml` in the config folder holds `[[bind]]` entries: `key`, `command` and an optional `when`.
      - `key` is a shortcut such as `ctrl+shift+p`, or a two-step chord such as `ctrl+k ctrl+c`.

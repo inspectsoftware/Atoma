@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,38 @@ pub enum GitState {
     TooOld(String),
     /// The folder isn't in a git repository.
     NotRepo,
+    /// The folder isn't trusted, so no git runs in it (ADR 0007, amended 2026-11-15).
+    Untrusted,
     Ready,
+}
+
+/// Whether git may run at all: the open folder is trusted (ADR 0007, amended 2026-11-15).
+/// A repository's own `.git/config` names programs git runs by itself (`core.fsmonitor`,
+/// hooks, filters, `diff.external`, `core.sshCommand`), so in an untrusted folder AtomaCode
+/// runs no git command. One folder is open per process, so one switch; the app sets it with
+/// the trust list. Tests start with it on.
+static ALLOWED: AtomicBool = AtomicBool::new(cfg!(test));
+
+/// What a refused git command says.
+pub const OFF: &str = "Git is off until you trust this folder";
+
+/// Turns git on or off for the whole process ([`ALLOWED`]).
+pub fn set_allowed(trusted: bool) {
+    ALLOWED.store(trusted, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own "not trusted", so it doesn't turn git off for the tests beside it.
+    static DENIED_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn allowed() -> bool {
+    #[cfg(test)]
+    if DENIED_HERE.with(std::cell::Cell::get) {
+        return false;
+    }
+    ALLOWED.load(Ordering::SeqCst)
 }
 
 /// One changed path (`git status --porcelain=v1`): its index (`x`) and worktree (`y`)
@@ -194,6 +226,10 @@ fn run_env_with(
     stdin: Option<Vec<u8>>,
     env: &[(&str, &str)],
 ) -> Result<Vec<u8>, String> {
+    // The one place every git command passes: status, checkpoints and worktrees alike.
+    if !allowed() {
+        return Err(OFF.to_owned());
+    }
     let mut cmd = proc::command(program).map_err(|_| format!("{program} was not found on PATH"))?;
     cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
         .args(args)
@@ -348,20 +384,65 @@ pub struct Git {
     pub generation: u64,
     /// The local branches, as last asked for.
     pub branches: Vec<String>,
+    /// What [`Git::set_trusted`] starts the worker again with.
+    ctx: Option<egui::Context>,
+    program: &'static str,
 }
 
 impl Git {
-    /// Starts the folder's worker: it checks git's version and the repository first.
-    pub fn open(folder: &Path, ctx: Option<egui::Context>) -> Git {
-        Git::open_with(folder, ctx, "git")
+    /// Starts the folder's worker: it checks git's version and the repository first. In a
+    /// folder that isn't `trusted` nothing starts and nothing runs ([`GitState::Untrusted`]).
+    pub fn open(folder: &Path, ctx: Option<egui::Context>, trusted: bool) -> Git {
+        Git::open_with(folder, ctx, "git", trusted)
+    }
+
+    /// The folder was trusted, or stopped being: git starts, or stops, without reopening it.
+    pub fn set_trusted(&mut self, trusted: bool) {
+        if trusted != (self.state == GitState::Untrusted) {
+            return;
+        }
+        let generation = self.generation + 1;
+        *self = Git::open_with(&self.folder, self.ctx.clone(), self.program, trusted);
+        // The gutter keys on the generation: a restart must not reuse an old one.
+        self.generation = generation;
     }
 
     /// [`Git::open`] with another program in git's place (tests).
-    fn open_with(folder: &Path, ctx: Option<egui::Context>, program: &'static str) -> Git {
+    fn open_with(
+        folder: &Path,
+        ctx: Option<egui::Context>,
+        program: &'static str,
+        trusted: bool,
+    ) -> Git {
         let (tx, jobs) = channel::<Job>();
         let (done_tx, rx) = channel::<Done>();
         let folder_given = folder.to_path_buf();
         let folder = folder.to_path_buf();
+        let worker_ctx = ctx.clone();
+        let mut git = Git {
+            tx,
+            rx,
+            state: GitState::Checking,
+            root: None,
+            folder: folder_given,
+            prefix: String::new(),
+            status: Status::default(),
+            by_path: HashMap::new(),
+            index: HashMap::new(),
+            asked: HashSet::new(),
+            due: None,
+            busy: 0,
+            generation: 0,
+            branches: Vec::new(),
+            ctx,
+            program,
+        };
+        if !trusted {
+            // No worker: the jobs channel's receiver is dropped, so a job sent is dropped too.
+            git.state = GitState::Untrusted;
+            return git;
+        }
+        let ctx = worker_ctx;
         std::thread::spawn(move || {
             let send = |d: Done| {
                 let _ = done_tx.send(d);
@@ -534,22 +615,7 @@ impl Git {
                 send(Done::Status(status(&root)));
             }
         });
-        Git {
-            tx,
-            rx,
-            state: GitState::Checking,
-            root: None,
-            folder: folder_given,
-            prefix: String::new(),
-            status: Status::default(),
-            by_path: HashMap::new(),
-            index: HashMap::new(),
-            asked: HashSet::new(),
-            due: None,
-            busy: 0,
-            generation: 0,
-            branches: Vec::new(),
-        }
+        git
     }
 
     pub fn ready(&self) -> bool {
@@ -882,6 +948,67 @@ pub fn gutter(index: &str, text: &str) -> Vec<(Range<usize>, Mark)> {
 mod tests {
     use super::*;
 
+    /// An untrusted folder runs no git (ADR 0007, amended 2026-11-15). Its `.git/config`
+    /// names an fsmonitor program that writes a marker file, as a hostile repository would:
+    /// git runs it on `status`. The marker stays absent until the folder is trusted, then
+    /// appears, which also proves the program is a real one git would run.
+    #[test]
+    fn an_untrusted_folder_runs_no_git_until_trusted() {
+        let dir = std::env::temp_dir().join(format!("atomacode-git-trust-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| run(&dir, args, None).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "user.name", "AtomaCode Test"]);
+        g(&["config", "user.email", "test@example.invalid"]);
+        std::fs::write(dir.join("a.luau"), "local a = 1\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-q", "-m", "base"]);
+        let marker = dir.join(".git").join("fsmonitor-ran");
+        let sh_path = marker.to_string_lossy().replace('\\', "/");
+        g(&[
+            "config",
+            "core.fsmonitor",
+            &format!("echo ran >> '{sh_path}'"),
+        ]);
+        let _ = std::fs::remove_file(&marker);
+
+        // The entry point every git command passes refuses, and so do checkpoints.
+        DENIED_HERE.with(|d| d.set(true));
+        assert_eq!(run(&dir, &["status"], None), Err(OFF.to_owned()));
+        assert!(crate::checkpoint::Checkpoints::open(&dir, "t").is_none());
+        let wt = crate::worktree::create(&dir, &dir.join("wts"), "t");
+        assert!(wt.is_err_and(|e| e.contains(OFF)));
+        DENIED_HERE.with(|d| d.set(false));
+
+        // The folder's worker doesn't start: asking for anything runs nothing.
+        let mut git = Git::open(&dir, None, false);
+        assert_eq!(git.state, GitState::Untrusted);
+        git.touch();
+        assert_eq!(git.index_text(&dir.join("a.luau")), None);
+        git.blame(&dir.join("a.luau"), 1);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(git.poll().is_empty());
+        assert_eq!(git.state, GitState::Untrusted);
+        assert!(!marker.exists(), "git ran in an untrusted folder");
+
+        // Trusted: git starts without reopening, and runs the folder's fsmonitor.
+        let before = git.generation;
+        git.set_trusted(true);
+        let until = Instant::now() + Duration::from_secs(30);
+        while !(git.ready() && git.generation > before + 1 && marker.exists()) {
+            git.poll();
+            assert!(Instant::now() < until, "{:?} {:?}", git.state, git.status);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(git.status.branch, "main");
+        // Trust taken back: off again.
+        git.set_trusted(false);
+        assert_eq!(git.state, GitState::Untrusted);
+        assert!(!git.ready() && git.status.branch.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn versions_and_porcelain() {
         assert_eq!(
@@ -1008,7 +1135,7 @@ mod tests {
         }
         g(&["reset", "-q", "--hard"]);
         // Branches, blame and HEAD through the worker.
-        let mut git = Git::open(&dir, None);
+        let mut git = Git::open(&dir, None, true);
         let until = Instant::now() + Duration::from_secs(30);
         let pump = |git: &mut Git| {
             let mut events = Vec::new();
@@ -1058,7 +1185,7 @@ mod tests {
         assert_eq!(head, Some(("f.txt".to_owned(), Some(base.to_owned()))));
         drop(git);
         // No git on PATH: the features stay off.
-        let mut none = Git::open_with(&dir, None, "atomacode-no-such-git");
+        let mut none = Git::open_with(&dir, None, "atomacode-no-such-git", true);
         while none.state == GitState::Checking {
             pump(&mut none);
             assert!(Instant::now() < until);
@@ -1080,7 +1207,7 @@ mod tests {
         g(&["config", "user.email", "test@example.invalid"]);
         g(&["config", "core.autocrlf", "true"]);
         std::fs::write(dir.join("a.luau"), "local a = 1\r\n").unwrap();
-        let mut git = Git::open(&dir, None);
+        let mut git = Git::open(&dir, None, true);
         let wait = |git: &mut Git, done: &dyn Fn(&Git) -> bool| {
             let until = Instant::now() + Duration::from_secs(30);
             loop {

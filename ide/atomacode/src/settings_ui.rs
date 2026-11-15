@@ -1045,7 +1045,8 @@ impl View {
         Frame::NONE.inner_margin(PAD).show(ui, |ui| {
             ui.label(small(
                 "A trusted folder's own settings and tasks may run programs: language servers, \
-                 formatters, agents, the terminal's shell, tasks, tests and the debugger.",
+                 formatters, agents, the terminal's shell, tasks, tests and the debugger. Git, \
+                 and with it agent checkpoints and worktrees, runs only in a trusted folder.",
                 theme::TEXT_SECONDARY(),
             ));
             if let Some((name, trusted)) = data.open {

@@ -194,9 +194,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Apply to folder is all or nothing.** If the folder changed in the same lines since the worktree was made, nothing applies and the message says so; there is no 3-way merge.
 - **Reject hunk** is offered for text files that existed before and after the turn. Created, deleted and binary files are rejected whole.
 - **Checkpoints skip symlinks and submodules,** and record every file as `100644` on Windows. Restore writes content only.
+- **None in a folder that isn't trusted** (ADR 0007, amended 2026-11-15): both run git. A thread whose agent started before the folder was trusted keeps going without checkpoints; a new thread, or the same one after its agent restarts, has them.
 
 ## AtomaCode git (ADR 0014)
 
+- **Git runs only in a trusted folder** (ADR 0007, amended 2026-11-15). Until then Source control, gutter marks, blame and the branch chip are off. Fixed 2026-11-15: before, opening a folder ran `git status` at once, so a repository whose `.git/config` set `core.fsmonitor` ran that program behind the trust question [measured by two testers of the user study; the test `an_untrusted_folder_runs_no_git_until_trusted` covers it].
+- **A trusted folder's git runs the repository's own programs,** as git always does: `core.fsmonitor`, hooks, filters and the rest. AtomaCode adds no `-c core.fsmonitor=false` or hook override there, because users rely on them.
 - **Hunks can be staged and discarded, but not unstaged.** Unstage the whole file from Source control instead.
 - **Blame reads the file as it is on disk,** so a line in an unsaved buffer can point at the wrong commit until you save.
 - **The Windows installer's git notice** only looks for `git.exe` on PATH; it doesn't check the version. AtomaCode checks for 2.25 when a folder opens.
@@ -321,6 +324,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - On macOS, `ctrl` in `keymap.toml` means ⌘, as in the defaults. The Control key itself can't be bound.
   - Key names are egui's names in any case (`Escape`, `PageDown`, `F3`) or egui's own aliases in their exact case (`Esc`, `Down`). `esc` in lower case is not recognised.
   - Widget keys (tree, Output, banner, sheet, editor editing keys) can't be rebound.
+- **Built-in language servers still start in a folder that isn't trusted** (user study item B2, not fixed here). The trust question lists only the language servers the folder's own settings name. Some built-in ones can run project code: rust-analyzer runs `build.rs` and proc macros by default [its documented behaviour; not measured here].
 - **Opening another folder still needs dirty files saved or closed first,** even with hot exit on (`app.rs`, `open_folder`).
 - **`after_delay` auto-save leaves a restored unsaved buffer alone until it is edited again** (`editor.rs`, `auto_save`).
 - **Settings problem rows stay in Output after the file is fixed,** since Output is a log.

@@ -467,6 +467,13 @@ impl App {
             (Some(c), Some(r)) => settings::is_trusted(c, r),
             _ => false,
         };
+        // No git runs in a folder that isn't trusted, and checkpoints and worktree threads are
+        // off; trusting (or no longer trusting) applies at once (ADR 0007, amended 2026-11-15).
+        crate::git::set_allowed(self.trusted);
+        self.agent.set_trusted(self.trusted);
+        if let Some(f) = &mut self.folder {
+            f.git.set_trusted(self.trusted);
+        }
         let user = self
             .config
             .as_ref()
@@ -1662,7 +1669,8 @@ impl App {
         self.folder = Some(Folder {
             files: FileTree::new(root.clone()),
             instances: InstanceTree::new(&root, ctx),
-            git: crate::git::Git::open(&root, Some(ctx.clone())),
+            // Off until `reload_settings` below knows the folder is trusted.
+            git: crate::git::Git::open(&root, Some(ctx.clone()), false),
             scm: Default::default(),
             watcher,
             name,
@@ -2620,6 +2628,28 @@ impl App {
 
     /// Runs a registry command (§7, §4.20), from its shortcut or the command palette.
     fn run(&mut self, command: Command, ctx: &egui::Context) {
+        // A git command in a folder that isn't trusted asks the trust question instead, as
+        // tasks do (ADR 0007, amended 2026-11-15).
+        let needs_git = matches!(
+            command,
+            Command::StageHunk
+                | Command::DiscardHunk
+                | Command::GitFetch
+                | Command::GitPull
+                | Command::GitPush
+                | Command::SwitchBranch
+                | Command::BlameLine
+                | Command::DiffHead
+        );
+        if needs_git
+            && self
+                .folder
+                .as_ref()
+                .is_some_and(|f| f.git.state == crate::git::GitState::Untrusted)
+        {
+            self.ask_trust = true;
+            return;
+        }
         match command {
             Command::Palette => self.palette.show(Mode::Commands),
             Command::GoToFile => {
@@ -3154,6 +3184,28 @@ impl App {
                 self.pick_folder(ctx);
             }
 
+            // The Restricted chip (§4.22, ADR 0007 amended 2026-11-15): there for as long as
+            // the open folder isn't trusted, so the mode always shows.
+            if self.folder.is_some() && !self.trusted {
+                let style = ChipStyle {
+                    fill: theme::WARN_WASH(),
+                    border: theme::WARN_LINE(),
+                    text: theme::WARN(),
+                    hover_fill: Some(theme::BG_RAISED()),
+                };
+                let glyph = ChipGlyph::Dot(theme::WARN());
+                let tip = "This folder isn't trusted. Until you trust it, AtomaCode runs none of \
+                           its programs: no tasks, Run, Build, tests or debugger, no git, no \
+                           agent checkpoints or worktrees, and none of the programs its own \
+                           settings file names.\nClick to decide.";
+                if paint::chip(ui, 18.0, style, glyph, "Restricted", Sense::click(), None)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.ask_trust = true;
+                }
+            }
+
             // Link chip (§4.4).
             let port = self.link.port();
             let status = self.link_status();
@@ -3481,6 +3533,10 @@ impl App {
                         folder.git.commit(message, amend);
                         None
                     }
+                    Some(crate::scm::ScmAction::Trust) => {
+                        self.ask_trust = true;
+                        None
+                    }
                     None => None,
                 }
             }
@@ -3596,7 +3652,10 @@ impl App {
             Some(Ok(())) => {
                 self.reload_settings();
                 self.set_status(
-                    format!("Trusted {name}: its [lsp], [agents] and [terminal] settings apply."),
+                    format!(
+                        "Trusted {name}: git is on, and its [lsp], [agents] and [terminal] \
+                         settings apply."
+                    ),
                     false,
                 );
             }
@@ -3622,10 +3681,12 @@ impl App {
         }
         let (name, root) = (f.name.clone(), f.root.clone());
         let title = format!("Do you trust {name}?");
-        let body = "A trusted folder may run programs: its build, test and debug commands, and \
-                    the language servers, formatter, agents and shell named in its own settings \
-                    file. Trust it only if you know where it came from. You can read and edit \
-                    its files either way.";
+        let body = "Until you trust a folder, AtomaCode runs none of its programs: no tasks, \
+                    Run, Build, tests or debugger; no git, since a repository's own settings \
+                    can name programs git runs; no agent checkpoints or worktree threads; and \
+                    none of the language servers, formatter, agents or shell its own settings \
+                    file names. Trust it only if you know where it came from. You can read and \
+                    edit its files either way.";
         let answer = sheet(
             ctx,
             "trust-sheet",
@@ -3651,7 +3712,10 @@ impl App {
                     self.log_text(Level::Error, format!("Couldn't save the trust list: {e}"));
                 }
                 self.set_status(
-                    format!("{name} is not trusted: its programs don't run. Trust it from the command palette."),
+                    format!(
+                        "{name} is not trusted: its programs and git don't run. Click Restricted \
+                         in the status bar to trust it."
+                    ),
                     false,
                 );
             }

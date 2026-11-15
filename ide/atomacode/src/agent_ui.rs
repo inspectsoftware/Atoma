@@ -267,6 +267,9 @@ pub struct AgentPanel {
     /// The last status message, for the window's footer: its text, whether it is an error,
     /// and when it came.
     notice: Option<(String, bool, Instant)>,
+    /// The folder is trusted: checkpoints and worktree threads run git, so they are off
+    /// until it is (ADR 0007, amended 2026-11-15).
+    trusted: bool,
 }
 
 /// The pane's gutter marks follow the text once it has rested this long.
@@ -444,9 +447,16 @@ impl AgentPanel {
             marks: None,
             marks_due: None,
             notice: None,
+            trusted: false,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
+    }
+
+    /// Whether the open folder is trusted: sessions started from now on get checkpoints,
+    /// and `New thread in a worktree` is on.
+    pub fn set_trusted(&mut self, trusted: bool) {
+        self.trusted = trusted;
     }
 
     /// Reads the folder's saved threads again, for the Tasks column: when the window
@@ -907,7 +917,7 @@ impl AgentPanel {
             folder: meta.work_folder().to_path_buf(),
             load: load.clone(),
             mode,
-            checkpoint: Some(meta.id.clone()),
+            checkpoint: self.trusted.then(|| meta.id.clone()),
             mcp: self.mcp.as_ref().and_then(crate::mcp::Handle::link),
         };
         let wire = self
@@ -1617,6 +1627,35 @@ impl AgentPanel {
                     });
                 });
         }
+        // Where checkpoints and worktrees would be: say why they aren't (ADR 0007, amended).
+        if !self.trusted && self.folder.is_some() {
+            egui::Panel::top("agent-restricted")
+                .exact_size(30.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        paint::micro_label(ui, "Restricted", theme::WARN());
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "No checkpoints or worktree threads until you trust \
+                                     this folder.",
+                                )
+                                .font(theme::ui_font(theme::SMALL))
+                                .color(theme::TEXT_MUTED()),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(
+                            "Checkpoints and worktrees run git, and git runs programs the \
+                             repository's own config names. Trust the folder from the main \
+                             window: the Restricted chip in its status bar.",
+                        );
+                    });
+                });
+        }
         egui::Panel::bottom("agent-composer")
             .resizable(false)
             .show_separator_line(false)
@@ -1940,13 +1979,19 @@ impl AgentPanel {
                 ui.separator();
                 let r = ui
                     .add_enabled(
-                        !running && has_folder,
+                        !running && has_folder && self.trusted,
                         egui::Button::new("New thread in a worktree"),
                     )
                     .on_hover_text(
                         "The agent works in its own git worktree, a copy of this folder. \
                          Apply its work here when you're ready.",
-                    );
+                    )
+                    .on_disabled_hover_text(if has_folder && !self.trusted {
+                        "Off until you trust this folder: worktrees run git, and git runs \
+                         programs the repository names."
+                    } else {
+                        "Open a folder, and wait for the turn to end."
+                    });
                 if r.clicked() {
                     clicks.push(Click::NewWorktreeThread(id.clone()));
                 }

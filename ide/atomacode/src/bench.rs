@@ -711,7 +711,7 @@ mod tests {
         }
         let ctx = Context::default();
         theme::choose(&ctx, false);
-        let mut git = Git::open(&dir, Some(ctx.clone()));
+        let mut git = Git::open(&dir, Some(ctx.clone()), true);
         let mut view = ScmView::default();
         let mut time = 0.0;
         let mut ms = Vec::new();

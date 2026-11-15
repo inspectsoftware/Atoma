@@ -38,7 +38,10 @@ The window writes plain files, and you can edit them yourself too: **Open settin
 - **User:** `%APPDATA%\AtomaCode\settings.toml` on Windows, `~/Library/Application Support/AtomaCode/settings.toml` on macOS, `~/.config/atomacode/settings.toml` on Linux.
 - **Folder:** `.atomacode/settings.toml` in the project. It overrides the user file.
   - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder.
-- **Trust:** AtomaCode asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger). **Not now** keeps the folder open for reading and editing. You can trust it later from the command palette: **Trust this folder**.
+- **Trust:** AtomaCode asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger, a git command). **Not now** keeps the folder open for reading and editing, in Restricted mode:
+  - Until you trust the folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git at all (no Source control, gutter marks, blame or branch), because a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; and none of the language servers, formatter, agents or shell named in the folder's own settings file.
+  - A **Restricted** chip in the status bar shows the mode for as long as it lasts. Click it, or **Trust this folder** in Source control or the command palette, to trust the folder. Git starts at once; you don't need to reopen the folder.
+  - The terminal still opens, with your own shell. What you type there runs as you typed it.
 
 - The window changes the user file. Where the open folder's own file sets a value, the row says so.
 
@@ -259,7 +262,7 @@ The agents have a window of their own. **AGENT** in the header, or Ctrl+Alt+B, o
 - **Changes:** after a turn, the Changes card lists every file the turn changed, including changes made from a shell. You can:
   - reject one hunk, a file, or **Restore all**: files go back, but the conversation stays;
   - start a thread with **New thread in a worktree** to keep the agent's work in a separate copy of the folder until you **Apply to folder**.
-- **Checkpoints:** AtomaCode keeps them as hidden git refs (`refs/atomacode/checkpoints/…`). They never touch your branches, index or history. The first turn in a repository explains how to delete them.
+- **Checkpoints:** AtomaCode keeps them as hidden git refs (`refs/atomacode/checkpoints/…`). They never touch your branches, index or history. The first turn in a repository explains how to delete them. In a folder you haven't trusted there are no checkpoints and no worktree threads, since both run git: the Changes card then lists only what the agent reported, and a **Restricted** strip in the agent window says so.
 - **MCP:** agents can call AtomaCode's own tools, `get_diagnostics`, `get_open_editors`, `get_selection` and `reveal`. AtomaCode passes them to each agent session itself; nothing to set up.
 
 ## Keyboard

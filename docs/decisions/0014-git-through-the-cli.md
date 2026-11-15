@@ -1,6 +1,7 @@
 # ADR 0014: Git through the CLI
 
 - Status: **accepted**. The owner approved it on 2026-11-14: git 2.25 as the minimum, an installer notice that doesn't block, and background remotes with a terminal fallback.
+- Amended 2026-11-15: git runs only in a trusted folder (ADR 0007 decision 2, amendment B1). Source control shows `Restricted` until then.
 - Date: 2026-11-14
 - Decided by: project owner
 - Evidence: roadmap M9; ADR 0008 (the Source control view's slot, glyph and Ctrl+Shift+G); ADR 0009 (processes, the edit journal, `diff.rs` on `imara-diff`).

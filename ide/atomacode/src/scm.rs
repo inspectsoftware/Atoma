@@ -15,7 +15,12 @@ pub enum ScmAction {
     Open(PathBuf),
     Stage(Vec<String>),
     Unstage(Vec<String>),
-    Commit { message: String, amend: bool },
+    Commit {
+        message: String,
+        amend: bool,
+    },
+    /// `Trust this folder`: open the trust question.
+    Trust,
 }
 
 const ROW_H: f32 = 22.0;
@@ -78,6 +83,32 @@ impl ScmView {
                     Some("git init"),
                 );
                 return None;
+            }
+            // ADR 0007, amended 2026-11-15: a repository's config names programs git runs.
+            GitState::Untrusted => {
+                empty_state(
+                    ui,
+                    Some("Restricted"),
+                    &[
+                        "Git is off until you trust this folder.",
+                        "A repository's own settings can name programs git runs, so \
+                         AtomaCode runs no git in a folder you haven't trusted.",
+                    ],
+                    None,
+                );
+                ui.add_space(8.0);
+                let mut trust = false;
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    trust = paint::pill(
+                        ui,
+                        "Trust this folder",
+                        PillKind::Outlined,
+                        PillSize::Inline,
+                    )
+                    .clicked();
+                });
+                return trust.then_some(ScmAction::Trust);
             }
             GitState::Ready => {}
         }
