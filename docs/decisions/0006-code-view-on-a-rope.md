@@ -75,6 +75,18 @@ Approved by the owner on 2026-11-13: folding by indentation and by the language 
 5. **Module.** `folds.rs` holds the fold set, the row map and the indentation ranges. It has no egui dependency and is unit-tested on its own. `code_view.rs` draws the chevrons and the `⋯` marker and handles the keys.
 6. **Gate** (roadmap M7): a benchmark with 5,000 folds in the 100k-line file, keystroke median under 8 ms; row/line round-trip tests; fold mapping through edits.
 
+## Amendment 2026-11-15: soft wrap and the minimap
+
+The owner's word to build what was not built: soft wrap and a minimap, both off by default (`[editor] wrap`, `[editor] minimap`; ADR 0023).
+
+1. **Screen rows over folded rows.** The fold row map stays as it is. With wrap on, each document line has a number of screen rows, and each folded row a start counted in screen rows (`Wrap::starts`, a prefix sum). A y on screen maps to a folded row by a binary search in it, and back by an index. Without wrap a folded row is one screen row, as before, and none of this is kept.
+2. **A line's rows are estimated, then measured.** A line is first counted as its chars at one width, at the text's width (the view's, less the gutter, the margins, the scroll bar and the minimap). When the line is laid out, egui's own word wrap (`LayoutJob::wrap.max_width`) gives its real rows, which replace the estimate. The estimate is made again from the first line an edit changed, and for every line when the width changes; the starts are made again only when a line's rows or the folds changed.
+3. **Painting walks a line's rows.** The selection, find matches, the bracket outline and squiggles are drawn per galley row (`CodeView::spans`); the caret, the current-line band and the gutter's bands cover the rows the line shows; the number is on its first row. Without wrap a galley has one row and the result is the old one.
+4. **Up and Down step screen rows,** keeping the preferred x. A caret exactly where a line wraps shows at the start of the next row (`prefer_next_row`), so Down from there goes on. Home and End stay at the line's start and end.
+5. **Nothing scrolls sideways** while wrapping.
+6. **The minimap** is 96 px at the view's right edge, over the text: each folded row 2 px tall, each char 1 px wide in its token's colour, gaps for spaces, tabs 4 wide, a band over the rows on screen. It scrolls with the view when the file is taller than it. A press or a drag in it puts that row in the middle of the view; the text under it takes no mouse. Lines not lexed yet are drawn in the text's colour.
+7. **Gate:** the benchmark with each one on (`bench_code_view_wrap_and_minimap`), keystroke median under 8 ms at 100,000 lines, and the benchmark with both off unchanged (STATUS, 2026-11-15).
+
 ## Verification gate
 
 **Result (2026-11-12, research 0006):** items 1 and 3 hold. Item 2 holds on the median (0.16 ms at 100k lines) and the p95 (2.7 ms). The max misses at 100k lines: 36 ms, once, when the view first scrolls past 50k unlexed lines. That is listed in `docs/KNOWN_ISSUES.md`.

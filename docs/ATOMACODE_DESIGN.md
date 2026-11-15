@@ -740,7 +740,9 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 
 **Visual.**
 - Background bg.code.
-- Code is 14px mono with a 20px line height. No wrap, minimap, indent guides or breadcrumbs, and no motion of any kind.
+- Code is 14px mono with a 20px line height (both follow `[editor] font_size`, ADR 0023). No indent guides or breadcrumbs, and no motion of any kind.
+- **Soft wrap** (`[editor] wrap`, ADR 0006 amended 2026-11-15): a long line goes on in the rows below at the view's width, at word breaks; its number is on its first row, and its bands (current line, jump, stopped line, git bar) cover all its rows. No horizontal scroll bar.
+- **Minimap** (`[editor] minimap`): 96px at the right edge, bg.code, a 1px line.hairline on its left. Each row is 2px tall; each char 1px wide in its token's colour at 75%, gaps for spaces. The rows on screen are under a band of text.primary at 8%. A press or a drag scrolls the view to that place.
 - Caret: 2px mint, no blink.
 - Selection: `#213229`.
 - Current line: a `#1A191F` band across the full viewport width, gutter included, while the editor has focus. With the editor unfocused there is no band, and the current line number stays text.primary.

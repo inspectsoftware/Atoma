@@ -336,6 +336,13 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **A chosen font** is one face: italics are slanted by egui, and a family's bold is used only for the window's semibold text. A family is found by its first name only, upright faces only. A font with no Latin letters can't be chosen. On Linux the system's fonts are found in the usual folders, not through fontconfig.
   - **`Trim line ends on save` trims every line,** also inside a multi-line string, and Markdown's two-space line break.
   - **The window is not kept across restarts,** nor its size or page.
+- **Soft wrap and the minimap (ADR 0006, amended 2026-11-15):**
+  - **A wrapped line's rows are estimated until it is drawn** (its chars at one width, a tab as one char). Lines far off screen may take a different number of rows once they show, and the scroll bar shifts a little as they do.
+  - **Home and End go to the line's start and end,** not the screen row's.
+  - **An edit makes every line below it be counted again,** about 2 ms a keystroke at 100,000 lines (STATUS).
+  - **Screen readers get each line as one row,** wrapped or not.
+  - **The minimap has one row per line,** wrapped or not, and draws lines not lexed yet in the text's colour, so far below what was on screen it is mostly grey. It shows no selection, find match or problem marks.
+  - **The minimap costs about 1 ms a frame** while it is on (STATUS).
 - **Each session write copies the full text of every unsaved buffer on the UI thread.**
   - The file write itself runs on a background thread. A write happens at most every 2 s while something changes.
   - Not measured. A very large unsaved file could cost a few milliseconds per write.

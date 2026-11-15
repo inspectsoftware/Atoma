@@ -438,9 +438,23 @@ fn classify_name(b: &[u8], start: usize, end: usize, after_function: bool, alias
 /// The §3.6 text format of a token: its colour, `line_height = Some(theme::code_line())`, and
 /// italics for comments.
 pub fn text_format(t: Tok, font: &FontId) -> TextFormat {
+    TextFormat {
+        font_id: font.clone(),
+        color: colour(t),
+        italics: match t {
+            Tok::Themed(v) => v & Tok::ITALIC != 0,
+            _ => t == Tok::Comment,
+        },
+        line_height: Some(theme::code_line()),
+        ..Default::default()
+    }
+}
+
+/// A token's colour (§3.6), through `theme::code`, so an extension's colour theme recolours
+/// Luau too.
+pub fn colour(t: Tok) -> egui::Color32 {
     use theme::Code;
-    // Through `theme::code`, so an extension's colour theme recolours Luau too.
-    let color = match t {
+    match t {
         Tok::Plain => theme::code(Code::Foreground),
         Tok::Keyword => theme::code(Code::Keyword),
         Tok::Str => theme::code(Code::Str),
@@ -451,16 +465,6 @@ pub fn text_format(t: Tok, font: &FontId) -> TextFormat {
         Tok::Type => theme::code(Code::Type),
         Tok::Op => theme::code(Code::Op),
         Tok::Themed(v) => egui::Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8),
-    };
-    TextFormat {
-        font_id: font.clone(),
-        color,
-        italics: match t {
-            Tok::Themed(v) => v & Tok::ITALIC != 0,
-            _ => t == Tok::Comment,
-        },
-        line_height: Some(theme::code_line()),
-        ..Default::default()
     }
 }
 

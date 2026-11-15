@@ -30,6 +30,8 @@ pub const SETTINGS_TEMPLATE: &str = "\
 # line_numbers = true
 # highlight_line = true      # the band on the caret's line
 # auto_close = true          # an opening bracket or quote adds its closer
+# wrap = false               # long lines wrap at the window's width
+# minimap = false            # the whole file, small, at the right of the code
 # trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
 # final_newline = false      # Save ends the file with a line break
 # font = \"\"                  # the code's font: a font installed on this system, or a file
@@ -168,6 +170,8 @@ pub struct Settings {
     pub line_numbers: bool,
     pub highlight_line: bool,
     pub auto_close: bool,
+    pub wrap: bool,
+    pub minimap: bool,
     /// What Save (not auto-save) tidies first.
     pub trim_trailing_whitespace: bool,
     pub final_newline: bool,
@@ -197,6 +201,8 @@ impl Default for Settings {
             line_numbers: true,
             highlight_line: true,
             auto_close: true,
+            wrap: false,
+            minimap: false,
             trim_trailing_whitespace: false,
             final_newline: false,
             code_font: String::new(),
@@ -245,6 +251,8 @@ struct EditorLayer {
     line_numbers: Option<bool>,
     highlight_line: Option<bool>,
     auto_close: Option<bool>,
+    wrap: Option<bool>,
+    minimap: Option<bool>,
     trim_trailing_whitespace: Option<bool>,
     final_newline: Option<bool>,
     font: Option<String>,
@@ -340,6 +348,8 @@ pub fn load(
         s.line_numbers = e.line_numbers.unwrap_or(s.line_numbers);
         s.highlight_line = e.highlight_line.unwrap_or(s.highlight_line);
         s.auto_close = e.auto_close.unwrap_or(s.auto_close);
+        s.wrap = e.wrap.unwrap_or(s.wrap);
+        s.minimap = e.minimap.unwrap_or(s.minimap);
         s.trim_trailing_whitespace = e
             .trim_trailing_whitespace
             .unwrap_or(s.trim_trailing_whitespace);

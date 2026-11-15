@@ -204,6 +204,20 @@ const ROWS: &[Row] = &[
     ),
     row(
         1,
+        "editor.wrap",
+        "Wrap long lines",
+        "A line wider than the code view goes on in the rows below it; nothing scrolls sideways.",
+        Kind::Toggle(false),
+    ),
+    row(
+        1,
+        "editor.minimap",
+        "Minimap",
+        "The whole file, small, at the right of the code. Click or drag in it to go there.",
+        Kind::Toggle(false),
+    ),
+    row(
+        1,
         "editor.highlight_line",
         "Highlight the caret's line",
         "A band on the line the caret is on.",

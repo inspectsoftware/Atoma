@@ -247,6 +247,16 @@ fn code_view_folded_report(lines: usize) -> Report {
 }
 
 fn code_view_full_report(lines: usize, carets: usize, folded: bool) -> Report {
+    code_view_options_report(lines, carets, folded, Default::default())
+}
+
+/// [`code_view_full_report`] with the view's options (ADR 0023): wrap and the minimap.
+fn code_view_options_report(
+    lines: usize,
+    carets: usize,
+    folded: bool,
+    options: crate::code_view::ViewOptions,
+) -> Report {
     let ctx = Context::default();
     theme::choose(&ctx, false);
     let text = luau_file(lines);
@@ -259,6 +269,7 @@ fn code_view_full_report(lines: usize, carets: usize, folded: bool) -> Report {
         .collect();
     doc.set_selections(Selections::new(sels, carets / 2));
     let mut view = CodeView::new(Id::unique("code"));
+    view.options = options;
     if folded {
         view.fold_all(&mut doc);
         let shown = view.folds.rows(doc.rope().len_lines());
@@ -441,6 +452,30 @@ mod tests {
     fn bench_code_view() {
         let reports: Vec<Report> = SIZES.iter().map(|&n| code_view_report(n)).collect();
         print("Code view (ADR 0006)", &reports);
+    }
+
+    /// ADR 0006, amended 2026-11-15: soft wrap and the minimap on. The file's lines are
+    /// short, so this measures keeping each line's rows and drawing the minimap, not wrapping
+    /// itself (whose layout egui caches as it does an unwrapped line's).
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_code_view_wrap_and_minimap() {
+        let on = |wrap, minimap| crate::code_view::ViewOptions {
+            wrap,
+            minimap,
+            ..Default::default()
+        };
+        for (name, options) in [
+            ("wrap", on(true, false)),
+            ("minimap", on(false, true)),
+            ("wrap and minimap", on(true, true)),
+        ] {
+            let reports: Vec<Report> = SIZES
+                .iter()
+                .map(|&n| code_view_options_report(n, 1, false, options))
+                .collect();
+            print(&format!("Code view, {name}"), &reports);
+        }
     }
 
     /// ADR 0020 decision 11: what the built-in grammars cost at start, when the registry is

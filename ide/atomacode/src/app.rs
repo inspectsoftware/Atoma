@@ -484,6 +484,8 @@ impl App {
             line_numbers: s.line_numbers,
             highlight_line: s.highlight_line,
             auto_close: s.auto_close,
+            wrap: s.wrap,
+            minimap: s.minimap,
         };
         self.editors.tidy = (s.trim_trailing_whitespace, s.final_newline);
         self.settings = s;

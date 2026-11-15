@@ -121,6 +121,11 @@ impl std::hash::Hash for Folds {
 }
 
 impl Folds {
+    /// The hidden line ranges, in order: what row maps are made from.
+    pub fn hidden_lines(&self) -> &[(usize, usize)] {
+        &self.lines
+    }
+
     pub fn is_empty(&self) -> bool {
         self.hidden.is_empty()
     }

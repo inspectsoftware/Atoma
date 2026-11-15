@@ -93,7 +93,7 @@
 ## Not in this step
 
 - (Built on 2026-11-15, decision 7.)
-- Soft wrap, a minimap, ligatures, whitespace marks, rulers: the code view has none of them (roadmap, "Out of v1").
+- Ligatures, whitespace marks, rulers: the code view has none of them. (Soft wrap and a minimap were built on 2026-11-15: ADR 0006, amended.)
 - Settings per language or per file type.
 - Writing the folder's settings file from the window, and a list of every key a folder overrides.
 - A chord recorded from the window; a `when` chosen from the window.

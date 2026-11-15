@@ -589,6 +589,23 @@ Record each decision as an ADR in `docs/decisions/`.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **Soft wrap and the minimap, 2026-11-15** (ADR 0006, amended; the owner's word to build the "not built"). Both off by default: `[editor] wrap` and `[editor] minimap`, on the Settings window's Editor page.
+    - **Wrap:** each line's screen rows are estimated, then measured by egui's own word wrap; each folded row's start is counted in screen rows. Painting, the mouse, Up and Down, following the caret and jumps use them. Without wrap nothing changes.
+    - **A bug found by the test:** a caret exactly where a line wraps showed at the end of the row above, so Down from there stayed put. The caret now prefers the next row's start (`code_view::at_col`).
+    - **Minimap:** 96 px at the right edge, a 2 px row per line in its tokens' colours, a band over what is on screen; click or drag to go there.
+    - **Tests:** 337 pass (2 new: a long line wrapped and walked row by row, clicked on its third row, shortened; a range's place row by row in a wrapped galley), 31 ignored, plus 2 integration tests. Clippy and fmt are clean. In 1 of 6 full runs `tasks::tests::a_rust_file_is_built_and_run` (a real `rustc` and terminal, M18a) hung until its 120 s limit; it passes alone in 0.25 s, and this change doesn't touch it.
+    - **Measured** (release build, this machine, CPU ms per frame, 100,000 lines; `bench_code_view` and the new `bench_code_view_wrap_and_minimap`; the file's lines are short, so this is the cost of keeping rows and drawing the minimap):
+
+      | Case | keystroke median, p95, max | idle median | scroll median |
+      |---|---|---|---|
+      | both off (before: 0.19, 4.40, 5.18) | 0.18, 4.59, 5.29 | 0.12 | 0.36 |
+      | wrap | 2.00, 6.22, 6.95 | 0.12 | 0.35 |
+      | minimap | 0.81–1.21, 5.47–5.52, 5.54–6.06 (2 runs) | 0.74–0.82 | 1.30–1.66 |
+      | both | 2.62–2.77, 6.75–6.87, 7.51 (2 runs) | 0.74–0.88 | 1.39–1.55 |
+
+      The gate holds (keystroke medians under 8 ms). Two fixes came from the first run: the row starts were made every frame (now only when rows or folds change: wrap's idle median went from 0.23 to 0.12 ms), and the minimap looked up each char's token from the line's start (now walked forward).
+    - **Checked on screen** [debug build, dark print, a scratch folder]: a Luau file whose first line wraps onto a second row with its number on the first; the minimap at the right with its tokens' colours and the band.
+    - **Not checked:** by hand (typing, clicking and dragging in the minimap); a wrapped line with a selection, a find match or a squiggle on screen (their place is tested); Home and End on wrapped rows.
   - **A font of the user's own, 2026-11-15** (ADR 0023 decision 7; the owner's word to build the "not built").
     - **`[editor] font`** (code and terminal) and **`[window] font`** (the rest, with the family's bold): a family on this system or a font file's path. `fonts.rs` lists the system's families with `fontdb` on a thread and checks a file with `skrifa`, egui's own parser, before egui gets it. One that can't be used is said once; AtomaCode's own font stands in.
     - **The Settings window:** two text rows, and on the Appearance page the system's fonts with a filter, monospaced first, each with `CODE` and `WINDOW` pills.

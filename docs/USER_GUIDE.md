@@ -24,7 +24,7 @@ Agents keep their own logins. If the agent chip shows the warning colour, use **
 | Page | What you set there |
 |---|---|
 | Appearance | light or dark, the zoom of the whole window, the code's font and size, the window's font, the colour theme of the code |
-| Editor | line numbers, the band on the caret's line, closing brackets and quotes, the indentation of a new file |
+| Editor | wrapping long lines, the minimap, line numbers, the band on the caret's line, closing brackets and quotes, the indentation of a new file |
 | Saving | auto-save, keeping unsaved edits on quit, trimming line ends, a final line break, format on save |
 | Languages | each language server on or off (and whether its program is installed), StyLua's program |
 | Terminal | the shell |
@@ -52,6 +52,8 @@ indent = "tab"          # for a file with no indentation yet: "spaces_2" or "spa
 line_numbers = true
 highlight_line = true   # the band on the caret's line
 auto_close = true       # an opening bracket or quote adds its closer
+wrap = false            # long lines go on in the rows below
+minimap = false         # the whole file, small, at the right of the code
 trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
 final_newline = false   # Save ends the file with a line break
 font = "Consolas"       # the code's font: a font on this system, or a font file's path

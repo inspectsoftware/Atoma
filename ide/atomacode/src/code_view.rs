@@ -35,6 +35,12 @@ const MARGIN: f32 = 8.0;
 const LANE: f32 = 4.0;
 /// The fold chevrons' column, between the line numbers and the text (§4.29).
 const CHEVRON_W: f32 = 12.0;
+/// The room the vertical scroll bar takes, kept free of wrapped text.
+const SCROLL_BAR: f32 = 10.0;
+/// The minimap: its width, the height of a line in it, and the width of a char.
+const MINIMAP_W: f32 = 96.0;
+const MAP_ROW: f32 = 2.0;
+const MAP_CHAR: f32 = 1.0;
 /// Lexing time per frame; lines past it are drawn plain until later frames lex them.
 const LEX_BUDGET: Duration = Duration::from_millis(4);
 
@@ -139,6 +145,27 @@ pub struct CodeView {
     /// The tab stops of the snippet last inserted, while the caret is still in it (§4.28).
     pub snippet: Option<editing::Stops>,
     pub options: ViewOptions,
+    /// Soft wrap's rows, while it is on.
+    wrap: Option<Wrap>,
+}
+
+/// Soft wrap (ADR 0006, amended 2026-11-15): how many screen rows each line takes at the
+/// width the text wraps at, and where each folded row starts, counted in screen rows.
+///
+/// A line's rows are estimated from its length until it is laid out; the layout corrects
+/// them. Painting, the mouse and Up and Down work in screen rows.
+struct Wrap {
+    /// The text's width in points.
+    width: f32,
+    /// Per document line, its screen rows.
+    rows: Vec<u32>,
+    /// The document revision `rows` follow.
+    seen: u64,
+    /// Per folded row, the screen rows before it; one more entry for the end.
+    starts: Vec<u32>,
+    /// The hidden ranges `starts` was made with, and whether a line's rows changed since.
+    folded: Vec<(usize, usize)>,
+    stale: bool,
 }
 
 /// What a view follows from the `[editor]` settings (ADR 0023). The editors give every view
@@ -151,6 +178,10 @@ pub struct ViewOptions {
     pub highlight_line: bool,
     /// An opening bracket or quote adds its closer (§4.29).
     pub auto_close: bool,
+    /// Long lines wrap at the view's width (ADR 0006, amended 2026-11-15).
+    pub wrap: bool,
+    /// The minimap: the whole file, small, at the view's right edge.
+    pub minimap: bool,
 }
 
 impl Default for ViewOptions {
@@ -159,6 +190,8 @@ impl Default for ViewOptions {
             line_numbers: true,
             highlight_line: true,
             auto_close: true,
+            wrap: false,
+            minimap: false,
         }
     }
 }
@@ -261,7 +294,104 @@ impl CodeView {
             queued: Vec::new(),
             snippet: None,
             options: ViewOptions::default(),
+            wrap: None,
         }
+    }
+
+    /// The screen row a folded row starts at: itself without wrap.
+    fn screen_row(&self, row: usize) -> usize {
+        match &self.wrap {
+            Some(w) => w.starts.get(row).map_or(row, |s| *s as usize),
+            None => row,
+        }
+    }
+
+    /// The y (from the text origin) of folded row `row`.
+    fn row_y(&self, row: usize) -> f32 {
+        self.screen_row(row) as f32 * line_h()
+    }
+
+    /// The folded row whose screen rows hold screen row `screen`, and the row within it.
+    fn row_of_screen(&self, screen: usize, n_rows: usize) -> (usize, usize) {
+        let last = n_rows.saturating_sub(1);
+        match &self.wrap {
+            Some(w) => {
+                let row = w
+                    .starts
+                    .partition_point(|s| *s as usize <= screen)
+                    .saturating_sub(1);
+                let row = row.min(last);
+                (row, screen.saturating_sub(w.starts[row] as usize))
+            }
+            None => (screen.min(last), 0),
+        }
+    }
+
+    /// The screen rows of document line `l`: 1 without wrap.
+    fn line_rows(&self, l: usize) -> usize {
+        self.wrap
+            .as_ref()
+            .and_then(|w| w.rows.get(l))
+            .map_or(1, |r| *r as usize)
+    }
+
+    /// Soft wrap's rows for this frame: lines from the first one changed are estimated again
+    /// (all of them when the width changed); where each folded row starts, every frame.
+    fn sync_wrap(&mut self, doc: &Document, width: f32, advance: f32) {
+        if !self.options.wrap {
+            self.wrap = None;
+            return;
+        }
+        let rope = doc.rope();
+        let n = rope.len_lines();
+        let width = width.max(advance * 8.0);
+        let from = match &self.wrap {
+            Some(w) if (w.width - width).abs() < 0.5 && w.seen == doc.revision() => n,
+            Some(w) if (w.width - width).abs() < 0.5 => match doc.changed_from(w.seen) {
+                Some(Some(c)) => rope.char_to_line(c.min(rope.len_chars())),
+                Some(None) => n,
+                None => 0,
+            },
+            _ => 0,
+        };
+        let w = self.wrap.get_or_insert_with(|| Wrap {
+            width,
+            rows: Vec::new(),
+            seen: 0,
+            starts: Vec::new(),
+            folded: Vec::new(),
+            stale: true,
+        });
+        w.width = width;
+        w.seen = doc.revision();
+        // shortcut: lines are counted as chars of one width, tabs as one; the layout corrects
+        // a line once it is on screen. Count widths per char if wrapped rows jump while
+        // scrolling.
+        let cols = (width / advance).floor().max(1.0) as usize;
+        let from = from.min(n);
+        if from < n || w.rows.len() != n {
+            w.rows.truncate(from);
+            w.rows
+                .extend(rope.lines_at(from).take(n - from).map(|line| {
+                    let chars = line.len_chars();
+                    chars.saturating_sub(1).div_ceil(cols).max(1) as u32
+                }));
+            w.stale = true;
+        }
+        // Where each row starts: again only when a line's rows or the folds changed.
+        if !w.stale && w.folded == self.folds.hidden_lines() {
+            return;
+        }
+        w.stale = false;
+        w.folded = self.folds.hidden_lines().to_vec();
+        let n_rows = self.folds.rows(n);
+        w.starts.clear();
+        let mut at = 0u32;
+        for row in 0..n_rows {
+            w.starts.push(at);
+            at += w.rows.get(self.folds.line_of(row)).copied().unwrap_or(1);
+        }
+        w.starts.push(at);
     }
 
     /// Does `event` on the next frame as if it came from the keyboard, and takes the focus:
@@ -423,7 +553,7 @@ impl CodeView {
         self.preferred_x = None;
         let row = self.folds.row_of(l);
         self.scroll.1 =
-            Some((row as f32 * line_h() + MARGIN - (self.view_size.y - line_h()) / 2.0).max(0.0));
+            Some((self.row_y(row) + MARGIN - (self.view_size.y - line_h()) / 2.0).max(0.0));
         l + 1
     }
 
@@ -450,8 +580,18 @@ impl CodeView {
             0.0
         };
         let gutter_w = LANE + 8.0 + digits * advance + 8.0 + CHEVRON_W;
-        let mut area = ScrollArea::both().id_salt(self.id).auto_shrink([false; 2]);
-        if let Some(x) = self.scroll.0.take() {
+        // With wrap the text is as wide as the view, less the gutter, the margins and the
+        // scroll bar; nothing scrolls sideways.
+        let map_w = if self.options.minimap { MINIMAP_W } else { 0.0 };
+        let text_w = ui.available_width() - gutter_w - 2.0 * MARGIN - SCROLL_BAR - map_w;
+        self.sync_wrap(doc, text_w, advance);
+        let mut area = if self.wrap.is_some() {
+            ScrollArea::vertical()
+        } else {
+            ScrollArea::both()
+        };
+        area = area.id_salt(self.id).auto_shrink([false; 2]);
+        if let Some(x) = self.scroll.0.take().filter(|_| self.wrap.is_none()) {
             area = area.horizontal_scroll_offset(x);
         }
         if let Some(y) = self.scroll.1.take() {
@@ -589,7 +729,7 @@ impl CodeView {
         let lexed = self.lex_to(rope, l);
         let text = line_text(rope, l);
         let mut job = LayoutJob::default();
-        job.wrap.max_width = f32::INFINITY;
+        job.wrap.max_width = self.wrap.as_ref().map_or(f32::INFINITY, |w| w.width);
         if lexed {
             // Semantic colours (M12) land on the lexer's plain spans only.
             let over = self
@@ -617,34 +757,74 @@ impl CodeView {
         }
         let g = ui.fonts_mut(|f| f.layout_job(job));
         self.max_width = self.max_width.max(g.size().x);
+        // The layout knows the rows a line wraps into; the estimate gives way to it.
+        if let Some(w) = &mut self.wrap
+            && let Some(rows) = w.rows.get_mut(l)
+            && *rows != g.rows.len().max(1) as u32
+        {
+            *rows = g.rows.len().max(1) as u32;
+            w.stale = true;
+            ui.ctx().request_repaint();
+        }
         g
     }
 
-    /// x (from the text origin) of column `col` of line `l`.
-    fn x_of(&mut self, ui: &Ui, rope: &Rope, l: usize, col: usize, font: &FontId) -> f32 {
-        let g = self.galley(ui, rope, l, font);
-        g.pos_from_cursor(CCursor::new(col)).min.x
+    /// The places a char range of line `l` covers in its galley, one per row it is on:
+    /// (left x, right x, top y), from the galley's origin. `past_end` reaches past the line's
+    /// last char, for a range that goes on to the next line.
+    fn spans(g: &Galley, cols: Range<usize>, past_end: bool, advance: f32) -> Vec<(f32, f32, f32)> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        let last = g.rows.len().saturating_sub(1);
+        for (i, row) in g.rows.iter().enumerate() {
+            let n = row.row.char_count_excluding_newline().0;
+            let (from, to) = (cols.start.max(start), cols.end.min(start + n));
+            // The last row reaches past the line's end for a range that goes on.
+            let reaches = past_end && i == last && cols.start <= start + n;
+            if from < to || reaches {
+                let x = |c: usize| row.pos.x + row.row.x_offset(egui::text::CharIndex(c - start));
+                let x0 = x(from.min(start + n));
+                let x1 = if reaches {
+                    row.pos.x + row.row.size.x + advance * 0.5
+                } else {
+                    x(to)
+                };
+                out.push((x0, x1, row.pos.y));
+            }
+            start += n;
+        }
+        out
     }
 
-    /// The char index nearest to x (from the text origin) on line `l`.
+    /// The char index nearest to x (from the text origin) on line `l`, on its first row.
     fn char_at_x(&mut self, ui: &Ui, rope: &Rope, l: usize, x: f32, font: &FontId) -> usize {
+        self.char_at_xy(ui, rope, l, vec2(x, line_h() / 2.0), font)
+    }
+
+    /// The char index nearest to `p`, from line `l`'s own origin: on a wrapped line, `p.y`
+    /// picks the row.
+    fn char_at_xy(&mut self, ui: &Ui, rope: &Rope, l: usize, p: Vec2, font: &FontId) -> usize {
         let g = self.galley(ui, rope, l, font);
         let lr = line_range(rope, l);
-        let col = g.cursor_from_pos(vec2(x, line_h() / 2.0)).index.0;
+        let col = g.cursor_from_pos(p).index.0;
         (lr.start + col).min(lr.end)
     }
 
     /// The char index under a screen position, given the screen position of the text origin.
     fn char_at(&mut self, ui: &Ui, rope: &Rope, p: Pos2, origin: Pos2, font: &FontId) -> usize {
-        let l = self.line_at_y(rope, p.y - origin.y);
-        self.char_at_x(ui, rope, l, p.x - origin.x, font)
+        let n_rows = self.folds.rows(rope.len_lines());
+        let screen = ((p.y - origin.y) / line_h()).floor().max(0.0) as usize;
+        let (row, sub) = self.row_of_screen(screen, n_rows);
+        let l = self.folds.line_of(row);
+        let within = vec2(p.x - origin.x, (sub as f32 + 0.5) * line_h());
+        self.char_at_xy(ui, rope, l, within, font)
     }
 
     /// The line on the row at `y` from the text origin.
     fn line_at_y(&self, rope: &Rope, y: f32) -> usize {
-        let last = self.folds.rows(rope.len_lines()) - 1;
-        let row = ((y / line_h()).floor().max(0.0) as usize).min(last);
-        self.folds.line_of(row)
+        let n_rows = self.folds.rows(rope.len_lines());
+        let screen = (y / line_h()).floor().max(0.0) as usize;
+        self.folds.line_of(self.row_of_screen(screen, n_rows).0)
     }
 
     fn contents(
@@ -656,9 +836,14 @@ impl CodeView {
     ) -> Response {
         self.view_size = viewport.size();
         let n_rows = self.folds.rows(doc.rope().len_lines());
+        let wide = if self.wrap.is_some() {
+            0.0
+        } else {
+            m.text_x + self.max_width + m.advance + MARGIN
+        };
         let size = vec2(
-            (m.text_x + self.max_width + m.advance + MARGIN).max(viewport.width()),
-            (n_rows as f32 * line_h() + 2.0 * MARGIN).max(viewport.height()),
+            wide.max(viewport.width()),
+            (self.row_y(n_rows) + 2.0 * MARGIN).max(viewport.height()),
         );
         let (_, rect) = ui.allocate_space(size);
         let response = ui.interact(rect, self.id, Sense::click_and_drag());
@@ -667,11 +852,25 @@ impl CodeView {
             response.request_focus();
             self.want_focus = false;
         }
-        if response.hovered() {
+        // The minimap, on top of the text at the view's right edge: a click or a drag there
+        // scrolls, and the text under it takes no mouse.
+        let map = self.minimap_rect(ui);
+        let on_map = |p: Pos2| map.is_some_and(|r| r.contains(p));
+        if let Some(r) = map {
+            let map_response = ui.interact(r, self.id.with("minimap"), Sense::click_and_drag());
+            if let Some(p) = map_response.interact_pointer_pos()
+                && map_response.is_pointer_button_down_on()
+            {
+                self.minimap_scroll(doc, r, viewport, p.y);
+                ui.ctx().request_repaint();
+            }
+        }
+        if response.hovered() && !response.hover_pos().is_some_and(on_map) {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
         self.hovered = response
             .hover_pos()
+            .filter(|p| !on_map(*p))
             .map(|p| (self.char_at(ui, doc.rope(), p, origin, &m.font), p));
         self.ctrl_click = None;
         if response.clicked() && ui.input(|i| i.modifiers.command) {
@@ -687,7 +886,8 @@ impl CodeView {
             self.gutter_click = Some(self.line_at_y(doc.rope(), p.y - origin.y));
         }
 
-        let mut follow = self.mouse(ui, doc, &response, origin, &m.font);
+        let pressed_on_map = ui.input(|i| i.pointer.press_origin()).is_some_and(on_map);
+        let mut follow = !pressed_on_map && self.mouse(ui, doc, &response, origin, &m.font);
         follow |= std::mem::take(&mut self.reveal);
         // A snippet is left behind as soon as the caret is outside it (§4.28).
         if self.snippet.as_mut().is_some_and(|s| !s.sync(doc)) {
@@ -775,7 +975,7 @@ impl CodeView {
         );
         job.wrap.max_width = f32::INFINITY;
         let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let top = origin + vec2(0.0, rows.start as f32 * line_h());
+        let top = origin + vec2(0.0, self.row_y(rows.start));
         egui::text_selection::accesskit_text::update_accesskit_for_text_widget(
             ctx,
             self.id,
@@ -1129,34 +1329,39 @@ impl CodeView {
         true
     }
 
-    /// Moves every head `lines` lines up (negative) or down, keeping its x. The primary keeps
-    /// `preferred_x` across consecutive vertical moves. Past the first or last line the head
-    /// goes to the start or end of the document.
+    /// Moves every head `lines` screen rows up (negative) or down, keeping its x: folded
+    /// lines are stepped over (§4.29), and a wrapped line is as many rows as it shows. The
+    /// primary keeps `preferred_x` across consecutive vertical moves. Past the first or last
+    /// row the head goes to the start or end of the document.
     fn vertical(&mut self, ui: &Ui, doc: &mut Document, lines: isize, extend: bool, font: &FontId) {
         let primary = doc.selections().primary_index();
         let sels: Vec<Selection> = doc.selections().iter().copied().collect();
         let rope = doc.rope().clone();
-        // Rows, not lines: folded lines are stepped over (§4.29).
-        let last = self.folds.rows(rope.len_lines()) as isize - 1;
+        let n_rows = self.folds.rows(rope.len_lines());
+        let total = self.screen_row(n_rows) as isize;
         let mut out = Vec::with_capacity(sels.len());
         for (i, s) in sels.iter().enumerate() {
             let l = rope.char_to_line(s.head);
             let col = s.head - line_range(&rope, l).start;
+            let at = self.galley(ui, &rope, l, font).pos_from_cursor(at_col(col));
             let x = match (i == primary, self.preferred_x) {
                 (true, Some(x)) => x,
-                _ => self.x_of(ui, &rope, l, col, font),
+                _ => at.min.x,
             };
             if i == primary {
                 self.preferred_x = Some(x);
             }
-            let target = self.folds.row_of(l) as isize + lines;
+            let sub = (at.min.y / line_h()).round() as isize;
+            let target = self.screen_row(self.folds.row_of(l)) as isize + sub + lines;
             let head = if target < 0 {
                 0
-            } else if target > last {
+            } else if target >= total {
                 rope.len_chars()
             } else {
-                let line = self.folds.line_of(target as usize);
-                self.char_at_x(ui, &rope, line, x, font)
+                let (row, sub) = self.row_of_screen(target as usize, n_rows);
+                let line = self.folds.line_of(row);
+                let p = vec2(x, (sub as f32 + 0.5) * line_h());
+                self.char_at_xy(ui, &rope, line, p, font)
             };
             out.push(if extend {
                 Selection {
@@ -1176,8 +1381,11 @@ impl CodeView {
         let head = doc.selections().primary().head;
         let l = rope.char_to_line(head);
         let col = head.min(line_range(rope, l).end) - rope.line_to_char(l);
-        let x = m.text_x + self.x_of(ui, rope, l, col, &m.font);
-        let y = MARGIN + self.folds.row_of(l) as f32 * line_h();
+        let at = self
+            .galley(ui, rope, l, &m.font)
+            .pos_from_cursor(at_col(col));
+        let x = m.text_x + at.min.x;
+        let y = MARGIN + self.row_y(self.folds.row_of(l)) + at.min.y;
         if y < viewport.min.y {
             self.scroll.1 = Some((y - MARGIN).max(0.0));
         } else if y + line_h() > viewport.max.y {
@@ -1210,8 +1418,9 @@ impl CodeView {
         let rope = doc.rope();
         // Rows on screen, each showing one unfolded line (§4.29).
         let n_rows = self.folds.rows(rope.len_lines());
-        let first = ((viewport.min.y - MARGIN) / line_h()).floor().max(0.0) as usize;
-        let end = (((viewport.max.y - MARGIN) / line_h()).ceil().max(0.0) as usize).min(n_rows);
+        let screen = |y: f32| ((y - MARGIN) / line_h()).floor().max(0.0) as usize;
+        let first = self.row_of_screen(screen(viewport.min.y), n_rows).0;
+        let end = (self.row_of_screen(screen(viewport.max.y), n_rows).0 + 1).min(n_rows);
         self.markers.clear();
         let primary = doc.selections().primary();
         let primary_line = rope.char_to_line(primary.head);
@@ -1220,22 +1429,31 @@ impl CodeView {
             .then(|| editing::matching_bracket(rope, primary.head, |p| self.in_text(rope, p)))
             .flatten();
         let tx = rect.min.x + m.text_x;
-        let band = |y: f32, x: Range<f32>| Rect::from_x_y_ranges(x.start..=x.end, y..=y + line_h());
+        // A line's band: as tall as the rows it shows.
+        let band =
+            |y: f32, h: f32, x: Range<f32>| Rect::from_x_y_ranges(x.start..=x.end, y..=y + h);
+        let one =
+            |y: f32, x0: f32, x1: f32| Rect::from_x_y_ranges(x0..=x1, y + 1.0..=y + line_h() - 1.0);
         let mut caret_rect = None;
         let mut widest: f32 = 0.0;
 
         for row in first..end {
             let l = self.folds.line_of(row);
-            let y = rect.min.y + MARGIN + row as f32 * line_h();
+            let y = rect.min.y + MARGIN + self.row_y(row);
+            let h = self.line_rows(l) as f32 * line_h();
             if self.decorations.stopped == Some(l) {
                 // Where the debugged program is stopped.
                 let tint = theme::ACCENT().gamma_multiply(0.18);
-                painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, tint);
+                painter.rect_filled(band(y, h, clip.left()..clip.right()), 0.0, tint);
             } else if jump_line == Some(l) {
-                painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_JUMP());
+                painter.rect_filled(
+                    band(y, h, clip.left()..clip.right()),
+                    0.0,
+                    theme::CODE_JUMP(),
+                );
             } else if focused && l == primary_line && self.options.highlight_line {
                 painter.rect_filled(
-                    band(y, clip.left()..clip.right()),
+                    band(y, h, clip.left()..clip.right()),
                     0.0,
                     theme::code(theme::Code::CurrentLine),
                 );
@@ -1244,58 +1462,69 @@ impl CodeView {
             widest = widest.max(g.size().x);
             let lr = line_range(rope, l);
             let next_start = rope.line_to_char(l + 1);
-            let x_at = |c: usize| g.pos_from_cursor(CCursor::new(c - lr.start)).min.x;
+            // A char range of this line, row by row: (x0, x1, top) on screen.
+            let spans = |a: usize, b: usize, past_end: bool| {
+                let cols =
+                    a.clamp(lr.start, lr.end) - lr.start..b.clamp(lr.start, lr.end) - lr.start;
+                Self::spans(&g, cols, past_end, m.advance)
+                    .into_iter()
+                    .map(|(x0, x1, top)| (tx + x0, tx + x1, y + top))
+                    .collect::<Vec<_>>()
+            };
+            let at = |c: usize| {
+                let r = g.pos_from_cursor(at_col(c.min(lr.end) - lr.start));
+                pos2(tx + r.min.x, y + r.min.y)
+            };
             for s in doc.selections().iter() {
                 let r = s.range();
                 if r.is_empty() || r.end <= lr.start || r.start >= next_start.max(lr.end + 1) {
                     continue;
                 }
-                let x0 = x_at(r.start.clamp(lr.start, lr.end));
-                let x1 = if r.end > lr.end {
-                    g.size().x + m.advance * 0.5
-                } else {
-                    x_at(r.end)
-                };
-                painter.rect_filled(
-                    band(y, tx + x0..tx + x1),
-                    0.0,
-                    theme::code(theme::Code::Selection),
-                );
+                for (x0, x1, top) in spans(r.start, r.end, r.end > lr.end) {
+                    painter.rect_filled(
+                        band(top, line_h(), x0..x1),
+                        0.0,
+                        theme::code(theme::Code::Selection),
+                    );
+                }
             }
             // Find matches on this line: a 1px amber outline (§4.21).
             let first_hit = self.highlights.partition_point(|h| h.end <= lr.start);
-            for h in self.highlights[first_hit..]
+            for hit in self.highlights[first_hit..]
                 .iter()
                 .take_while(|h| h.start <= lr.end)
             {
-                let x0 = x_at(h.start.clamp(lr.start, lr.end));
-                let x1 = x_at(h.end.clamp(lr.start, lr.end)).max(x0 + 2.0);
-                painter.rect_stroke(
-                    Rect::from_x_y_ranges(tx + x0..=tx + x1, y + 1.0..=y + line_h() - 1.0),
-                    0.0,
-                    egui::Stroke::new(1.0, theme::WARN().gamma_multiply(0.6)),
-                    egui::StrokeKind::Inside,
-                );
+                for (x0, x1, top) in spans(hit.start, hit.end, false) {
+                    painter.rect_stroke(
+                        one(top, x0, x1.max(x0 + 2.0)),
+                        0.0,
+                        egui::Stroke::new(1.0, theme::WARN().gamma_multiply(0.6)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             }
             // The bracket at the caret and its partner: a 1px outline (§4.29).
             for p in brackets.into_iter().flat_map(|(a, b)| [a, b]) {
                 if (lr.start..lr.end).contains(&p) {
-                    painter.rect_stroke(
-                        Rect::from_x_y_ranges(
-                            tx + x_at(p)..=tx + x_at(p + 1),
-                            y + 1.0..=y + line_h() - 1.0,
-                        ),
-                        2.0,
-                        egui::Stroke::new(1.0, theme::TEXT_MUTED()),
-                        egui::StrokeKind::Inside,
-                    );
+                    for (x0, x1, top) in spans(p, p + 1, false) {
+                        painter.rect_stroke(
+                            one(top, x0, x1),
+                            2.0,
+                            egui::Stroke::new(1.0, theme::TEXT_MUTED()),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                 }
             }
             painter.galley(pos2(tx, y), g.clone(), theme::code(theme::Code::Foreground));
             // A folded header: the `⋯` marker after its text; a click opens it (§4.29).
             if self.folds.is_folded_header(l) {
+                let end = g
+                    .rows
+                    .last()
+                    .map_or(pos2(0.0, 0.0), |r| pos2(r.rect().right(), r.pos.y));
                 let r = Rect::from_min_size(
-                    pos2(tx + g.size().x + 6.0, y + 3.0),
+                    pos2(tx + end.x + 6.0, y + end.y + 3.0),
                     vec2(22.0, line_h() - 6.0),
                 );
                 painter.rect_filled(r, 0.0, theme::BG_RAISED());
@@ -1318,27 +1547,23 @@ impl CodeView {
                 .filter(|(r, _)| r.end.max(r.start + 1) > lr.start);
             for (r, colour) in on_line {
                 let end = r.end.max(r.start + 1);
-                let x0 = x_at(r.start.clamp(lr.start, lr.end));
-                let x1 = if end > lr.end {
-                    g.size().x + m.advance * 0.5
-                } else {
-                    x_at(end)
-                };
-                squiggle(
-                    &painter,
-                    tx + x0,
-                    tx + x1.max(x0 + 4.0),
-                    y + line_h() - 4.0,
-                    *colour,
-                );
+                for (x0, x1, top) in spans(r.start, end, end > lr.end) {
+                    squiggle(
+                        &painter,
+                        x0,
+                        x1.max(x0 + 4.0),
+                        top + line_h() - 4.0,
+                        *colour,
+                    );
+                }
             }
             if focused {
                 for s in doc.selections().iter() {
                     if rope.char_to_line(s.head) != l {
                         continue;
                     }
-                    let x = tx + x_at(s.head.min(lr.end));
-                    let caret = Rect::from_min_size(pos2(x - 1.0, y), vec2(2.0, line_h()));
+                    let p = at(s.head);
+                    let caret = Rect::from_min_size(pos2(p.x - 1.0, p.y), vec2(2.0, line_h()));
                     painter.rect_filled(caret, 0.0, theme::ACCENT());
                     if *s == primary {
                         caret_rect = Some(caret);
@@ -1370,18 +1595,19 @@ impl CodeView {
             .is_some_and(|p| gutter.contains(p));
         for row in first..end {
             let l = self.folds.line_of(row);
-            let y = rect.min.y + MARGIN + row as f32 * line_h();
+            let y = rect.min.y + MARGIN + self.row_y(row);
+            let h = self.line_rows(l) as f32 * line_h();
             if self.decorations.stopped == Some(l) {
                 let tint = theme::ACCENT().gamma_multiply(0.18);
                 painter.rect_filled(
-                    band(y, gutter.x_range().min..gutter.x_range().max),
+                    band(y, h, gutter.x_range().min..gutter.x_range().max),
                     0.0,
                     tint,
                 );
             }
             let colour = if jump_line == Some(l) && self.decorations.stopped != Some(l) {
                 painter.rect_filled(
-                    band(y, gutter.x_range().min..gutter.x_range().max),
+                    band(y, h, gutter.x_range().min..gutter.x_range().max),
                     0.0,
                     theme::CODE_JUMP(),
                 );
@@ -1394,7 +1620,7 @@ impl CodeView {
             } else if l == primary_line {
                 if focused && self.options.highlight_line {
                     painter.rect_filled(
-                        band(y, gutter.x_range().min..gutter.x_range().max),
+                        band(y, h, gutter.x_range().min..gutter.x_range().max),
                         0.0,
                         theme::code(theme::Code::CurrentLine),
                     );
@@ -1434,7 +1660,7 @@ impl CodeView {
                     ));
                 } else {
                     painter.rect_filled(
-                        Rect::from_min_size(pos2(x, y + 1.0), vec2(3.0, line_h() - 2.0)),
+                        Rect::from_min_size(pos2(x, y + 1.0), vec2(3.0, h - 2.0)),
                         0.0,
                         mark.colour(),
                     );
@@ -1484,6 +1710,9 @@ impl CodeView {
             }
         }
 
+        if let Some(map) = self.minimap_rect(ui) {
+            self.paint_minimap(ui, doc, map, viewport);
+        }
         self.caret_screen = caret_rect;
         if focused && let Some(cursor_rect) = caret_rect {
             ui.output_mut(|o| {
@@ -1498,6 +1727,121 @@ impl CodeView {
     }
 }
 
+impl CodeView {
+    /// Where the minimap is on screen, while it is on: the view's right edge.
+    fn minimap_rect(&self, ui: &Ui) -> Option<Rect> {
+        let clip = ui.clip_rect();
+        self.options
+            .minimap
+            .then(|| Rect::from_x_y_ranges(clip.right() - MINIMAP_W..=clip.right(), clip.y_range()))
+    }
+
+    /// How far down the minimap is scrolled: none while the whole file fits; otherwise it
+    /// moves with the view, so the top of the file shows at the top and the end at the end.
+    fn minimap_offset(&self, n_rows: usize, map: Rect, viewport: Rect) -> f32 {
+        let total = n_rows as f32 * MAP_ROW;
+        let content = self.row_y(n_rows) + 2.0 * MARGIN;
+        let room = content - viewport.height();
+        let fraction = if room > 0.0 {
+            (viewport.min.y / room).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (total - map.height()).max(0.0) * fraction
+    }
+
+    /// A press or a drag at `y` in the minimap: that row goes to the middle of the view.
+    fn minimap_scroll(&mut self, doc: &Document, map: Rect, viewport: Rect, y: f32) {
+        let n_rows = self.folds.rows(doc.rope().len_lines());
+        let offset = self.minimap_offset(n_rows, map, viewport);
+        let row =
+            (((y - map.top() + offset) / MAP_ROW).max(0.0) as usize).min(n_rows.saturating_sub(1));
+        let top = self.row_y(row) + MARGIN - viewport.height() / 2.0;
+        self.scroll.1 = Some(top.max(0.0));
+    }
+
+    /// The minimap: each row of the file 2 px tall, each char 1 px wide in its token's
+    /// colour, gaps where spaces are; a band over the rows on screen. Lines not lexed yet
+    /// are drawn in the text's colour.
+    fn paint_minimap(&self, ui: &Ui, doc: &Document, map: Rect, viewport: Rect) {
+        let painter = ui.painter();
+        let rope = doc.rope();
+        painter.rect_filled(map, 0.0, theme::code(theme::Code::Background));
+        painter.vline(
+            map.left(),
+            map.y_range(),
+            egui::Stroke::new(1.0, theme::LINE_HAIRLINE()),
+        );
+        let n_rows = self.folds.rows(rope.len_lines());
+        let offset = self.minimap_offset(n_rows, map, viewport);
+        let first = (offset / MAP_ROW) as usize;
+        let shown = (map.height() / MAP_ROW).ceil() as usize + 1;
+        let cols = ((map.width() - 8.0) / MAP_CHAR) as usize;
+        let left = map.left() + 6.0;
+        for row in first..(first + shown).min(n_rows) {
+            let l = self.folds.line_of(row);
+            let y = map.top() + row as f32 * MAP_ROW - offset;
+            let text = line_text(rope, l);
+            let spans = self
+                .lines
+                .get(l)
+                .filter(|_| l < self.valid)
+                .map_or(&[][..], |e| &e.spans[..]);
+            // The span a char is in, walked forward with the chars.
+            let mut span = 0;
+            let mut colour_at = |byte: usize| {
+                while span < spans.len() && byte >= spans[span].0 as usize {
+                    span += 1;
+                }
+                let tok = spans.get(span).map_or(Tok::Plain, |s| s.1);
+                luau::colour(tok).gamma_multiply(0.75)
+            };
+            // Runs of non-space chars of one colour, as one block each.
+            let mut run: Option<(usize, usize, egui::Color32)> = None;
+            let mut col = 0;
+            let flush = |run: &mut Option<(usize, usize, egui::Color32)>| {
+                if let Some((a, b, c)) = run.take() {
+                    let r = Rect::from_x_y_ranges(
+                        left + a as f32 * MAP_CHAR..=left + b as f32 * MAP_CHAR,
+                        y..=y + MAP_ROW - 0.5,
+                    );
+                    painter.rect_filled(r, 0.0, c);
+                }
+            };
+            for (byte, ch) in text.char_indices() {
+                if col >= cols {
+                    break;
+                }
+                let width = if ch == '\t' { 4 } else { 1 };
+                if ch.is_whitespace() {
+                    flush(&mut run);
+                } else {
+                    let c = colour_at(byte);
+                    match &mut run {
+                        Some((_, end, rc)) if *rc == c => *end = col + width,
+                        _ => {
+                            flush(&mut run);
+                            run = Some((col, col + width, c));
+                        }
+                    }
+                }
+                col += width;
+            }
+            flush(&mut run);
+        }
+        // The rows on screen.
+        let screen = |y: f32| ((y - MARGIN) / line_h()).floor().max(0.0) as usize;
+        let top = self.row_of_screen(screen(viewport.min.y), n_rows).0;
+        let bottom = self.row_of_screen(screen(viewport.max.y), n_rows).0 + 1;
+        let band = Rect::from_x_y_ranges(
+            map.left() + 1.0..=map.right(),
+            map.top() + top as f32 * MAP_ROW - offset
+                ..=map.top() + bottom as f32 * MAP_ROW - offset,
+        );
+        painter.rect_filled(band, 0.0, theme::TEXT_PRIMARY().gamma_multiply(0.08));
+    }
+}
+
 /// Per-frame layout numbers.
 struct Metrics {
     font: FontId,
@@ -1506,6 +1850,15 @@ struct Metrics {
     gutter_w: f32,
     /// x of the text origin inside the content.
     text_x: f32,
+}
+
+/// A caret's place at char `col` of a line. Where a wrapped line breaks, the caret is at the
+/// start of the next row, not the end of the one above: Down from there goes on.
+fn at_col(col: usize) -> CCursor {
+    CCursor {
+        prefer_next_row: true,
+        ..CCursor::new(col)
+    }
 }
 
 /// The chars of line `l` without its line break (LF, CRLF or CR).
@@ -2031,6 +2384,102 @@ mod tests {
         // The line height follows the code's size, in the proportion of 20 to 14.
         assert_eq!(line_h(), theme::code_line());
         assert_eq!(theme::code_line(), 20.0, "at the default size");
+    }
+
+    /// Soft wrap (ADR 0006, amended): a long line takes the rows its layout wraps it into,
+    /// Up and Down step through those rows, a click lands on the row it is on, and the line
+    /// after it starts below them. Nothing scrolls sideways.
+    #[test]
+    fn a_long_line_wraps_and_is_walked_row_by_row() {
+        let words: String = (0..60).map(|i| format!("word{i:02} ")).collect();
+        let text = format!("short\n{}\nlast", words.trim_end());
+        let mut h = Harness::new(&text);
+        h.view.options.wrap = true;
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let rows = h.view.line_rows(1);
+        assert!(rows >= 3, "{rows} rows for {} chars", words.len());
+        let w = h.view.wrap.as_ref().unwrap();
+        assert_eq!(
+            w.starts,
+            [0, 1, 1 + rows as u32, 2 + rows as u32],
+            "rows from the layout"
+        );
+
+        // Down from the first line's start: the long line's first row, then its second.
+        h.set_caret(0);
+        h.key(Key::ArrowDown, NONE);
+        let first = h.caret();
+        assert_eq!(h.doc.rope().char_to_line(first), 1);
+        h.key(Key::ArrowDown, NONE);
+        let second = h.caret();
+        assert_eq!(h.doc.rope().char_to_line(second), 1, "still the long line");
+        assert!(second > first + 20, "{first} then {second}");
+        // Down from its last row reaches the last line; Up comes back into the long line.
+        for _ in 0..rows {
+            h.key(Key::ArrowDown, NONE);
+        }
+        assert_eq!(h.doc.rope().char_to_line(h.caret()), 2);
+        h.key(Key::ArrowUp, NONE);
+        assert_eq!(h.doc.rope().char_to_line(h.caret()), 1);
+        // A click on the long line's third row lands on that row.
+        let (row_start, _) = (h.doc.rope().line_to_char(1), ());
+        let origin_y = MARGIN + 0.0;
+        let gutter = h.view.gutter_w;
+        let p = pos2(gutter + MARGIN + 30.0, origin_y + 3.5 * line_h());
+        h.click(p, NONE);
+        let clicked = h.caret();
+        assert_eq!(h.doc.rope().char_to_line(clicked), 1);
+        assert!(clicked > second, "a later row: {clicked} after {second}");
+        // The line after the long one is under its rows.
+        let y = (1 + rows) as f32 * line_h() + line_h() / 2.0;
+        assert_eq!(h.view.line_at_y(h.doc.rope(), y), 2);
+        assert!(clicked >= row_start);
+        // Typing shortens the line: its rows follow.
+        h.set_caret(h.doc.rope().line_to_char(1));
+        h.key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT);
+        h.frame(vec![]);
+        assert_eq!(h.doc.rope().len_lines(), 2);
+        assert_eq!(h.view.wrap.as_ref().unwrap().starts, [0, 1, 2]);
+        // Wrap off: one row a line again.
+        h.view.options.wrap = false;
+        h.frame(vec![]);
+        assert!(h.view.wrap.is_none() && h.view.line_rows(0) == 1);
+    }
+
+    /// A char range's place, row by row, in a wrapped galley.
+    #[test]
+    fn a_range_spans_the_rows_it_is_on() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        // Fonts are there once a frame has run.
+        let mut out = ctx.run_ui(RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let font = theme::mono(theme::code_size());
+        let mut job = LayoutJob::simple(
+            "aaaa bbbb cccc".into(),
+            font.clone(),
+            egui::Color32::WHITE,
+            0.0,
+        );
+        let advance = ctx.fonts_mut(|f| f.glyph_width(&font, 'a'));
+        job.wrap.max_width = advance * 6.0;
+        let g = ctx.fonts_mut(|f| f.layout_job(job));
+        assert_eq!(g.rows.len(), 3, "three words, a row each");
+        let all = CodeView::spans(&g, 0..14, false, advance);
+        assert_eq!(all.len(), 3);
+        assert!(
+            all.windows(2).all(|w| w[1].2 > w[0].2),
+            "each lower: {all:?}"
+        );
+        let one = CodeView::spans(&g, 5..7, false, advance);
+        assert_eq!(one.len(), 1);
+        let x = |c: usize| g.pos_from_cursor(at_col(c)).min.x;
+        assert_eq!((one[0].0, one[0].1), (x(5), x(7)));
+        // Past the end: the last row reaches beyond its text.
+        let on = CodeView::spans(&g, 10..14, true, advance);
+        assert!(on[0].1 > g.rows[2].rect().right());
+        assert!(CodeView::spans(&g, 3..3, false, advance).is_empty());
     }
 
     /// Two views of one document (ADR 0022): each learns of every change, whichever looks

@@ -345,7 +345,7 @@ Sizes are estimates: S is small, M medium, L large.
 - **M16i, Markdown:** links that open; images; aligned tables.
 - **M16j, the app:** light and dark switched without a restart (built 2026-11-15); an icon in `atomacode.exe`; accessible names for Output rows, terminal tabs and agent cards; the shown Output channel remembered.
   - Built on 2026-11-15, at the owner's request: AtomaCode's own icons for files, folders, instances and completion kinds, in place of the squares and dots (design spec §3.7).
-- **Not in M16:** the "Out of v1" list below (soft wrap, bidi, tree-sitter and the rest) stays out unless the owner adds an item.
+- **Not in M16:** the "Out of v1" list below (bidi, tree-sitter and the rest) stays out unless the owner adds an item. Soft wrap was added by the owner on 2026-11-15 and built (STATUS).
 
 ### M17: the agent window (added by the owner on 2026-11-15)
 - **Status:** built on 2026-11-15 (STATUS; ADR 0022; design spec §4.35), at the owner's word to build it and report. The layout is a first cut and waits for the owner's review. Deleting a thread, with its worktree, is in. Pasting an image and `@symbol` are not.
@@ -432,7 +432,7 @@ Sizes are estimates: S is small, M medium, L large.
 
 **Out of v1:**
 - the Atom language, which gets the next plan;
-- tree-sitter, soft wrap, WASM extensions, remote development;
+- tree-sitter, WASM extensions, remote development;
 - native Codex or Claude drivers; the ACP registry browser;
 - multi-model fan-out, side chats, subagent trees, PR and forge integration, mobile;
 - a 3-way merge editor; bidi (if the owner accepts); OS toasts; auto-update;
