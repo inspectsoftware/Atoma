@@ -3,6 +3,7 @@ name = "atomacode"
 description = "AtomaCode, the Atoma IDE (ADR 0005)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 eframe = "0.37"

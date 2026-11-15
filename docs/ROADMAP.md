@@ -322,7 +322,8 @@ Sizes are estimates: S is small, M medium, L large.
 ### Owner decisions on 2026-11-15: the order to v1
 - **The gaps get fixed before v1.** They are the "not built" entries of `docs/KNOWN_ISSUES.md`: M16 below.
 - **The release is on GitHub only,** and AtomaCode will be open source. ADR 0019 decision 5 already makes a release the GitHub release of a `v*` tag.
-  - **Open, for the owner:** the licence, and whether v1 waits for the signing certificate or ships unsigned.
+  - **The licence is MIT** (`LICENSE`). The names Atoma and AtomaCode and the logo are kept out of it (`README.md`): MIT lets anyone copy the code whole, so the name and the mark are what a fork must change.
+  - **Signing waits on SignPath** (the owner's word, for the Windows signing). Until it comes, the installers stay unsigned. ADR 0019's Windows step signs with a certificate file; signing through SignPath's service will need that step changed, and the ADR amended, when the owner has the details.
 - **The release is for Windows only, for now.** A change ships with its Windows installer. The macOS and Linux installers stay wired into CI and the build scripts, and are not a gate until the owner says so. This narrows points 5 and 10 of "v1 done" below to Windows, and leaves the Apple account of ADR 0019 for later.
 - **The run with real agents comes last,** after everything else is built. It is not a priority.
 - **The agent panel becomes a window of its own,** in the way T3 Code works: M17 below.
@@ -345,6 +346,7 @@ Sizes are estimates: S is small, M medium, L large.
 
 ### M17: the agent window (added by the owner on 2026-11-15; not designed yet)
 - **The owner's words:** the Agents tab should work as T3 Code does: it opens a new window where you assign tasks to agents and edit the code they write.
+- **The window replaces the agent panel** in the right dock (owner, 2026-11-15); it is not a second place for the same thing.
 - **Before code:** a design-spec section and an ADR (it changes ADR 0008's right dock and ADR 0010's panel), for the owner's review.
 - **It also takes the agent panel's open gaps:** deleting threads, removing old worktrees, pasting an image, `@symbol`.
 - **Then** the run with real agents (`docs/RELEASE_CHECKLIST.md` §3).

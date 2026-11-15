@@ -12,7 +12,8 @@ These steps finish "v1 done" (`docs/ROADMAP.md`) and need the owner: accounts, c
 
 ## 2. Signing (ADR 0019)
 
-- [ ] Buy an Authenticode certificate. Add `WINDOWS_CERT_PFX_BASE64` (the `.pfx`, base64) and `WINDOWS_CERT_PASSWORD` as repository secrets.
+- [ ] Windows signing. The owner is waiting on SignPath (2026-11-15). When it comes, wire its signing into CI in place of the certificate-file step below, and amend ADR 0019.
+  - With a certificate file instead: add `WINDOWS_CERT_PFX_BASE64` (the `.pfx`, base64) and `WINDOWS_CERT_PASSWORD` as repository secrets.
 - [ ] (Waits: Windows only for now.) Join the Apple Developer Program. Add:
   - `MACOS_CERT_P12_BASE64` and `MACOS_CERT_PASSWORD`;
   - `MACOS_SIGN_IDENTITY` (`Developer ID Application: …`);
