@@ -589,6 +589,11 @@ Record each decision as an ADR in `docs/decisions/`.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **A C, C++ or CUDA program in several files, 2026-11-15** (ADR 0021, the owner's word to build the "not built").
+    - **`tasks::sources`:** the build takes the file with `main(` first, then every other file of the language in its folder with no `main(` of its own (at most 200). F5 in a helper file builds the folder's one program; with two programs, each is built with the helpers. The program is named after the file with `main`.
+    - **`{file}` alone in a command line is every source; `{dir}` is the build folder,** so `cl` writes its object files there (`/Fo:{dir}`) in place of one `.obj` named after the file.
+    - **Tests:** the 15 task tests pass (1 new: which files, from a helper file, two programs, C apart from C++, `cl`'s arguments).
+    - **Not measured:** no C or C++ compiler is on this machine, so no real multi-file build was run.
   - **GIF, WebP and SVG pictures on an extension's page, 2026-11-15** (ADR 0020 decision 13, amended; the owner's word: "add them").
     - **`openvsx::decode`** now reads PNG, JPEG, GIF, WebP and SVG, told by the bytes. It returns frames: a moving GIF or WebP keeps up to 300 frames and 64 MB, and `Registry::picture` shows the frame its loop has reached, asking for a repaint only when the next is due and only while the picture is drawn.
     - **SVG** is drawn by `resvg` 0.45 at its own size (made smaller to fit). Its text is set in AtomaCode's bundled fonts; no system font is read. Its `<image href>` to a path is never followed.

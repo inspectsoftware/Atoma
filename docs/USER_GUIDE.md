@@ -155,7 +155,7 @@ Extensions live in the `extensions` folder of AtomaCode's state folder (see "Whe
 | Scala, Groovy, Elixir, Erlang, Haskell, OCaml, Clojure, Common Lisp, Racket, Tcl, AWK | `scala-cli` or `scala`, `groovy`, `elixir`, `escript`, `runghc`, `ocaml`, `clojure` or `bb`, `sbcl`, `racket`, `tclsh`, `awk` |
 
 - A compiled file's program is built into your temp folder, not beside the source.
-- A program in several files needs a build file (a Makefile, `CMakeLists.txt`, `Cargo.toml` and so on) or a task of your own.
+- A C, C++ or CUDA program in several files of one folder is built from all of them: the file with `main` and every other file of that language beside it. F5 in any of them builds the program. A program spread over several folders needs a build file (a Makefile, `CMakeLists.txt` and so on) or a task of your own.
 - A task of your own with the same name replaces a detected one. Your own `default = true` or `run = true` task takes Build or Run.
 - The compiler's errors and warnings join the Problems tab when the task ends.
 

@@ -149,6 +149,6 @@
 - Detection reads the root only: a workspace member opened as its own folder is detected; a build file one level down is not.
 - `cargo run` in a workspace with several binaries fails with cargo's own message; the fix is a written task with `run = true`.
 - The table of languages is fixed in the code. A language not on it needs a task.
-- A lone file is built alone: a C or C++ program in several files, or a Java or Kotlin file that needs a class path, needs a build file or a task.
+- A C, C++ or CUDA program in several files of one folder is built from all of them (2026-11-15, the owner's word): the file with `main(` comes first, then every other file of the language in that folder with no `main(` of its own. F5 in a helper file builds the folder's one program. With two programs in a folder, each is built with the helpers. Files in other folders, headers' own sources elsewhere, and a Java or Kotlin file that needs a class path still need a build file or a task. Microsoft's `cl` writes its object files into the build folder (`/Fo:{dir}`).
 - What a lone file's compiler writes stays in the temp folder until the system clears it.
 - Python's and Node's error traces don't have the `path:line:col: severity` shape, so a run file's errors reach Problems only for tools that print it. The terminal's links still open the place.

@@ -548,7 +548,16 @@ struct Lang {
     then: &'static str,
     /// The problem matcher that reads the tool's messages.
     matcher: &'static str,
+    /// For a language whose program may be several files of one folder (C, C++, CUDA): what
+    /// marks the file that holds the program's start. The build then takes every file of the
+    /// language in that folder that has no start of its own.
+    start: Option<&'static str>,
 }
+
+/// The start of a C, C++ or CUDA program: `main(`.
+const C_MAIN: &str = r"\bmain\s*\(";
+/// The most files a program of several files is built from.
+const MAX_SOURCES: usize = 200;
 
 /// A language whose tool runs the file itself.
 const fn runs(exts: &'static [&'static str], tools: &'static [&'static str]) -> Lang {
@@ -566,6 +575,7 @@ const fn builds(
         tools,
         then,
         matcher: "generic",
+        start: None,
     }
 }
 
@@ -633,28 +643,34 @@ const LANGS: &[Lang] = &[
     // One file, as the JDK (11 on) and the .NET SDK (10 on) run it.
     runs(&["java"], &["java {file}"]),
     runs(&["cs"], &["dotnet run {file}"]),
-    builds(
-        &["c"],
-        &[
-            "gcc {file} -o {out}",
-            "clang {file} -o {out}",
-            "cc {file} -o {out}",
-            "zig cc {file} -o {out}",
-            "cl /nologo {file} /Fe:{out} /Fo:{stem}.obj",
-        ],
-        "{out}",
-    ),
-    builds(
-        &["cpp", "cc", "cxx", "c++"],
-        &[
-            "g++ {file} -o {out}",
-            "clang++ {file} -o {out}",
-            "c++ {file} -o {out}",
-            "zig c++ {file} -o {out}",
-            "cl /nologo /EHsc {file} /Fe:{out} /Fo:{stem}.obj",
-        ],
-        "{out}",
-    ),
+    Lang {
+        start: Some(C_MAIN),
+        ..builds(
+            &["c"],
+            &[
+                "gcc {file} -o {out}",
+                "clang {file} -o {out}",
+                "cc {file} -o {out}",
+                "zig cc {file} -o {out}",
+                "cl /nologo {file} /Fe:{out} /Fo:{dir}",
+            ],
+            "{out}",
+        )
+    },
+    Lang {
+        start: Some(C_MAIN),
+        ..builds(
+            &["cpp", "cc", "cxx", "c++"],
+            &[
+                "g++ {file} -o {out}",
+                "clang++ {file} -o {out}",
+                "c++ {file} -o {out}",
+                "zig c++ {file} -o {out}",
+                "cl /nologo /EHsc {file} /Fe:{out} /Fo:{dir}",
+            ],
+            "{out}",
+        )
+    },
     Lang {
         matcher: "rustc",
         ..builds(
@@ -675,18 +691,75 @@ const LANGS: &[Lang] = &[
     ),
     builds(&["pas"], &["fpc {file} -o{out}"], "{out}"),
     builds(&["cob", "cbl"], &["cobc -x {file} -o {out}"], "{out}"),
-    builds(&["cu"], &["nvcc {file} -o {out}"], "{out}"),
+    Lang {
+        start: Some(C_MAIN),
+        ..builds(&["cu"], &["nvcc {file} -o {out}"], "{out}")
+    },
 ];
 
-/// A command line of [`LANGS`] as a program and its arguments.
-fn filled(template: &str, file: &str, stem: &str) -> (String, Vec<String>) {
-    let out = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
-    let mut words = template.split_whitespace().map(|w| {
-        w.replace("{file}", file)
-            .replace("{out}", &out)
-            .replace("{stem}", stem)
+/// A command line of [`LANGS`] as a program and its arguments. `{file}` alone as a word is
+/// every one of `files`; `{dir}` is the build folder with a separator at its end.
+fn filled(template: &str, files: &[String], stem: &Path) -> (String, Vec<String>) {
+    let out = format!("{}{}", stem.display(), std::env::consts::EXE_SUFFIX);
+    let dir = stem.parent().map_or_else(String::new, |d| {
+        format!("{}{}", d.display(), std::path::MAIN_SEPARATOR)
     });
+    let stem = stem.to_string_lossy();
+    let mut words = Vec::new();
+    for w in template.split_whitespace() {
+        if w == "{file}" {
+            words.extend(files.iter().cloned());
+            continue;
+        }
+        let first = files.first().map(String::as_str).unwrap_or_default();
+        words.push(
+            w.replace("{file}", first)
+                .replace("{out}", &out)
+                .replace("{dir}", &dir)
+                .replace("{stem}", &stem),
+        );
+    }
+    let mut words = words.into_iter();
     (words.next().unwrap_or_default(), words.collect())
+}
+
+/// The files a program of several files is built from (ADR 0021 decision 2): the one with
+/// the start, first, then every other file of the language in its folder with no start of
+/// its own. The start is `file` when it has one; otherwise the only file of the folder that
+/// does. With none, or with several and `file` not among them, `file` alone.
+fn sources(file: &Path, lang: &Lang) -> Vec<PathBuf> {
+    let alone = vec![file.to_path_buf()];
+    let (Some(start), Some(dir)) = (lang.start, file.parent()) else {
+        return alone;
+    };
+    let start = Regex::new(start).expect("valid");
+    let ours = |p: &Path| {
+        let ext = p
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase());
+        p.is_file() && ext.is_some_and(|e| lang.exts.contains(&e.as_str()))
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return alone;
+    };
+    let mut all: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| ours(p))
+        .collect();
+    all.sort();
+    if all.len() > MAX_SOURCES {
+        return alone;
+    }
+    let (starts, rest): (Vec<PathBuf>, Vec<PathBuf>) = all
+        .into_iter()
+        .partition(|p| std::fs::read_to_string(p).is_ok_and(|text| start.is_match(&text)));
+    let first = match starts.as_slice() {
+        [only] => only.clone(),
+        _ if starts.iter().any(|s| s == file) => file.to_path_buf(),
+        _ => return alone,
+    };
+    std::iter::once(first).chain(rest).collect()
 }
 
 /// `a, b or c`.
@@ -750,10 +823,13 @@ fn file_steps(
                 any_of(&names)
             )
         })?;
-    let path = file.to_string_lossy();
+    let files: Vec<String> = sources(file, lang)
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
     // A batch file's arguments pass through cmd.exe, which reads these signs as its own.
     if is_batch(&found)
-        && let Some(sign) = path.chars().find(|c| "&|<>^%!".contains(*c))
+        && let Some(sign) = files.concat().chars().find(|c| "&|<>^%!".contains(*c))
     {
         return Err(format!(
             "{} is a batch file, which can't take a path with {sign} in it: rename {name} or \
@@ -761,9 +837,10 @@ fn file_steps(
             program(tool)
         ));
     }
-    let stem = dir.join(file.file_stem().unwrap_or_default());
+    // The program is named after the file with its start.
+    let stem = dir.join(Path::new(&files[0]).file_stem().unwrap_or_default());
     let step = |title: &str, template: &str, matcher: Option<&str>| {
-        let (program, args) = filled(template, &path, &stem.to_string_lossy());
+        let (program, args) = filled(template, &files, &stem);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut task = made(&format!("{title} {name}"), &program, &args, matcher);
         // In the file's own folder, as when it is run by hand.
@@ -1755,6 +1832,74 @@ depends_on = ["build"]
                 seen.push(e);
             }
         }
+    }
+
+    /// A C or C++ program in several files of one folder is built from all of them, named
+    /// after the file with `main`; F5 in a helper file builds the same program.
+    #[test]
+    fn a_program_of_several_files_is_built_together() {
+        let dir = Temp::new("several");
+        dir.write(
+            "main.c",
+            "#include \"util.h\"\nint main(void) { return add(1, 2); }\n",
+        );
+        dir.write("util.c", "int add(int a, int b) { return a + b; }\n");
+        dir.write("more.c", "int twice(int a) { return 2 * a; }\n");
+        dir.write("notes.txt", "int main(void) {}\n");
+        dir.write("view.cpp", "int main() {}\n");
+        let out = dir.0.join("out");
+        let gcc = |p: &str| (p == "gcc").then(|| PathBuf::from("/bin/gcc"));
+        let build = |file: &str| {
+            let steps = file_steps(&dir.0.join(file), true, &out, &gcc).unwrap();
+            let names: Vec<String> = steps[0]
+                .args
+                .iter()
+                .map(|a| {
+                    Path::new(a)
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            (steps[0].name.clone(), names)
+        };
+        let exe = format!("main{}", std::env::consts::EXE_SUFFIX);
+        let want = vec![
+            "main.c".to_owned(),
+            "more.c".into(),
+            "util.c".into(),
+            "-o".into(),
+            exe,
+        ];
+        assert_eq!(build("main.c"), ("Build main.c".to_owned(), want.clone()));
+        assert_eq!(
+            build("util.c"),
+            ("Build util.c".to_owned(), want),
+            "from a helper file"
+        );
+        // Two programs in one folder: the open one with the helpers; a helper file alone.
+        dir.write("other.c", "int main(void) { return 0; }\n");
+        assert_eq!(
+            build("other.c").1[..4],
+            ["other.c", "more.c", "util.c", "-o"]
+        );
+        assert_eq!(build("util.c").1[..2], ["util.c", "-o"]);
+        // C++ files are not C files, and the other way round.
+        let gpp = |p: &str| (p == "g++").then(|| PathBuf::from("/bin/g++"));
+        let steps = file_steps(&dir.0.join("view.cpp"), true, &out, &gpp).unwrap();
+        assert_eq!(steps[0].args.len(), 3, "{:?}", steps[0].args);
+        // Microsoft's compiler writes its object files into the build folder.
+        let files = ["a.c".to_owned(), "b.c".to_owned()];
+        let (program, args) = filled(
+            "cl /nologo {file} /Fe:{out} /Fo:{dir}",
+            &files,
+            &out.join("a"),
+        );
+        assert_eq!(program, "cl");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(args[..3], ["/nologo", "a.c", "b.c"]);
+        assert_eq!(args[4], format!("/Fo:{}{sep}", out.display()));
     }
 
     /// Runs a chain of steps in real terminals to its end. Returns whether every step ended
