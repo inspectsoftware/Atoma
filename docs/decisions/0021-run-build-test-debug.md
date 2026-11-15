@@ -34,6 +34,27 @@
      - `tsc`: `path(line,col): severity CODE: message`, which is also MSBuild's shape [U: the `dotnet build` line is from its documentation; no .NET SDK is on the development machine];
      - `go`: `path.go:line:col: message`, the column optional; every finding is an error, since the tools name no severity [U: no Go toolchain on the development machine].
      - `generic` now also takes a `[code]` after the severity.
+   - **More build systems (owner, 2026-11-15: "running/compiling support for all languages").** Each is known by one file in the root and gives fixed command lines, with the `generic` matcher. They come after the rows above, in this order:
+
+     | File in the root | Tasks | Default | Run |
+     | --- | --- | --- | --- |
+     | `pom.xml` | `mvn compile`, `mvn test`, `mvn package` | `mvn compile` | none |
+     | `build.gradle`, `build.gradle.kts` | `gradle build`, `gradle run`, `gradle test` | `gradle build` | `gradle run` |
+     | `build.zig` | `zig build`, `zig build run`, `zig build test` | `zig build` | `zig build run` |
+     | `Package.swift` | `swift build`, `swift run`, `swift test` | `swift build` | `swift run` |
+     | `mix.exs` | `mix compile`, `mix run`, `mix test` | `mix compile` | `mix run` |
+     | `pubspec.yaml` | `dart run`, `dart test`, `dart analyze` | none | `dart run` |
+     | `build.sbt` | `sbt compile`, `sbt run`, `sbt test` | `sbt compile` | `sbt run` |
+     | `stack.yaml` | `stack build`, `stack run`, `stack test` | `stack build` | `stack run` |
+     | `dune-project` | `dune build`, `dune test` | `dune build` | none |
+     | `shard.yml` | `shards build`, `crystal spec` | `shards build` | none |
+     | `xmake.lua` | `xmake`, `xmake run` | `xmake` | `xmake run` |
+     | `MODULE.bazel` | `bazel build //...`, `bazel test //...` | `bazel build //...` | none |
+     | `build.xml`, `Rakefile`, `SConstruct`, `build.ninja` | `ant`, `rake`, `scons`, `ninja` | that one | none |
+
+     - **A project's own Gradle is used when it brings one:** `gradlew.bat` on Windows, `gradlew` elsewhere, in the root. The task keeps the name `gradle build`.
+     - **None of these tools was run** [U]: the command lines are from each tool's documentation, and none is on the development machine. Maven has no run task because it has no standard one.
+   - **A program that is a batch file is called from PowerShell (2026-11-15).** On Windows `mvn`, `gradle`, `sbt`, `mix`, `kotlinc` and npm's tools are `.cmd` or `.bat` files, which Windows can't start as a program with an argument list. `tasks::spec` gives such a task to PowerShell as `& 'file' 'arg' …`, each word in single quotes, so no argument is read as PowerShell. The user's own shell is used when it is PowerShell; with `cmd` as the shell, `pwsh` or `powershell` is found on `PATH`. This holds for every task with a `program`, also one in `tasks.toml`, where such a program failed to start before [V: a test runs a `.cmd` file with an argument that has a space].
 2. **Run (F5) and the header buttons** (M15a).
    - **`run = true`** is a new optional key of a task in `tasks.toml`: the task F5 runs. It is the counterpart of `default`.
    - **The Run command** (`run`, F5, in the Run menu):
@@ -42,6 +63,16 @@
      3. otherwise says in the status bar that there is nothing to run, and how to name a run task.
    - **A lone file runs with no folder open.** The user opened that file and pressed Run, which is the same act as running it in a terminal; the trust gate guards what a folder brings with it (ADR 0007), and no folder is open [choice].
    - **`BUILD` and `RUN` buttons** sit in the header, left of `AGENT`, with their keys in the tooltips.
+   - **Changed 2026-11-15 (owner: "running/compiling support for all languages"): a lone file of 46 kinds runs, 38 by a tool and 8 compiled first.** This replaces step 2's list.
+     - **A table in `tasks.rs`** (`LANGS`) gives each language its file endings and its command lines, in the order they are tried. The first whose program is on `PATH` is used.
+     - **A tool that runs the file itself** (one step): Python (`python`, `python3`, `py`), JavaScript (`node`, `bun`, `deno run`), TypeScript (`tsx`, `bun`, `deno run`, `node`), Go (`go run`), shell (`bash`, `sh`; `zsh`; `fish`), PowerShell, batch files (`cmd /d /c`), Ruby, PHP, Perl, Lua (`lua`, `luajit`), Luau (`luau`, `lune run`), R (`Rscript`), Julia, Dart, Swift, Kotlin scripts, Scala (`scala-cli run`, `scala`), Groovy, Elixir, Erlang (`escript`), Haskell (`runghc`), OCaml, F# scripts (`dotnet fsi`), Clojure (`clojure -M`, `bb`), Common Lisp (`sbcl --script`), Racket, Tcl, AWK, Nim (`nim r`), Zig (`zig run`), Crystal, Odin, D (`rdmd`, `dmd -run`, `ldc2 -run`), Java (`java File.java`, JDK 11 on) and C# (`dotnet run File.cs`, .NET 10 on).
+     - **A compiler, then the program it built** (two steps; the second starts only when the first ended well): C (`gcc`, `clang`, `cc`, `zig cc`, `cl`), C++ (`g++`, `clang++`, `c++`, `zig c++`, `cl /EHsc`), Rust (`rustc --error-format=short`, with the `rustc` matcher), Kotlin (`kotlinc` to a jar, then `java -jar`), Fortran (`gfortran`), Pascal (`fpc`), COBOL (`cobc -x`) and CUDA (`nvcc`).
+     - **What a compiler writes goes to the temp folder,** `atomacode-run/<hash of the file's path>/`, not beside the source [choice]. Both steps run in the file's own folder.
+     - **Build (Ctrl+Shift+B) on a lone file** runs its compiler alone. In a folder it is tried when the folder has no build task. A file that is not compiled says `{name} needs no build: Run runs it.`
+     - **No tool installed:** nothing starts, and the status bar names what is missing: `To run {name}, AtomaCode needs gcc, clang, cc, zig or cl on PATH: none was found.` Before, the task started and failed in its terminal.
+     - **Endings with two common meanings are left out** [choice]: `.v` (V and Verilog), `.cl` (Common Lisp and OpenCL), `.pp` (Pascal and Puppet), `.sc` (Scala and SuperCollider).
+     - **A path that a batch file would misread is refused.** When the tool is a batch file (`kotlinc.bat`), its arguments pass through cmd.exe: a path with `& | < > ^ % !` in it is not run, and the status bar says to rename it.
+     - **Verified** [V, 2026-11-15, the development machine]: `rustc` builds and runs a file, and a mistake in it stops the chain at the compiler with the problem read (a test). Run by hand: `node` 24.22 on a `.js` and a `.ts` file, `python` 3.15 and `py`, `perl`, `powershell -NoProfile -File`, `cmd /d /c`. **Every other command line is from the tool's documentation and was not run** [U]: none of those tools is on the machine. `dotnet run File.cs` was not run either (the machine has the .NET runtime without the SDK).
 3. **Format document falls back to the language server** (M15b).
    - **Order:** a formatter named for the file wins: StyLua for Luau (ADR 0012 decision 10), or an extension's formatter (ADR 0020 decision 3). With none, AtomaCode asks the file's language server (`textDocument/formatting`), when the server says it formats [choice: a named formatter is the user's explicit pick, so it comes first].
    - **Options sent:** the file's own indentation, as `editing::indent_unit` reads it: `insertSpaces` and `tabSize` (2 or 4 spaces; 4 for a tab). A server with its own style file (rustfmt, gofmt, prettier) ignores them.
@@ -117,5 +148,7 @@
 - F5 is taken by Run. A terminal program that wants F5 does not get it while AtomaCode's shortcuts win (KNOWN_ISSUES, terminal).
 - Detection reads the root only: a workspace member opened as its own folder is detected; a build file one level down is not.
 - `cargo run` in a workspace with several binaries fails with cargo's own message; the fix is a written task with `run = true`.
-- The interpreter list is fixed in the code. A language not on it needs a task.
+- The table of languages is fixed in the code. A language not on it needs a task.
+- A lone file is built alone: a C or C++ program in several files, or a Java or Kotlin file that needs a class path, needs a build file or a task.
+- What a lone file's compiler writes stays in the temp folder until the system clears it.
 - Python's and Node's error traces don't have the `path:line:col: severity` shape, so a run file's errors reach Problems only for tools that print it. The terminal's links still open the place.

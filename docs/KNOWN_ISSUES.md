@@ -156,7 +156,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Two chains that share a dependency each run it,** and the later reading of that step's problems replaces the earlier.
 - **Detected tasks (ADR 0021) come from the folder's root only.** A build file one level down gives none. With several build systems in the root, the first found takes Build and Run: Cargo, then `package.json`, Go, CMake, .NET, Make.
 - **`cargo run` in a workspace with several binaries** fails with cargo's own message. Write a task with `run = true` that names the binary.
-- **Run (F5) on a file knows a fixed list of interpreters.** Python's and Node's error traces aren't in the shape the `generic` matcher reads, so they don't reach Problems; Ctrl+Click on the path in the terminal opens the place.
+- **Run (F5) on a file knows a fixed table of languages** (ADR 0021 decision 2, as changed on 2026-11-15). Python's and Node's error traces aren't in the shape the `generic` matcher reads, so they don't reach Problems; Ctrl+Click on the path in the terminal opens the place.
+  - **Most of the table was not run.** Rust, Node (JavaScript and TypeScript), Python, Perl, PowerShell and batch files were run on the development machine. The other languages' command lines, and those of the build systems added the same day (Maven, Gradle, Zig, Swift, Mix, Dart, sbt, Stack, Dune, Shards, xmake, Bazel, Ant, Rake, SCons, Ninja), are from each tool's documentation.
+  - **One file is built alone.** A C or C++ program in several files, a Java or Kotlin file that needs a class path, and a Rust file inside a Cargo package whose `Cargo.toml` is not in the open folder's root need a build file or a task.
+  - **A compiled file's program stays in the temp folder** (`atomacode-run/`) until the system clears it. A second Run builds it again even when the source did not change.
+  - **`.v`, `.cl`, `.pp` and `.sc` files have no Run:** each ending belongs to two languages.
+  - **`cl` (Microsoft's C++ compiler) is found only in a shell set up for it,** such as the Developer Command Prompt that AtomaCode was started from.
+  - **A file whose path has `& | < > ^ % !` in it is not run by a tool that is a batch file** (Kotlin's, Scala's and Groovy's on Windows).
+  - **With `python` being the Microsoft Store's stand-in,** Run opens the Store's message in the terminal and does not try `python3` or `py`.
 - **The `tsc` matcher on `dotnet build` output and the `go` matcher were checked against lines from the tools' documentation,** not against a run: neither toolchain is on the development machine.
 - **The test runner (ADR 0021 decision 6):**
   - **Only cargo's and node's output were read from a real run.** Go and pytest follow their documentation; vitest, jest and mocha were not run at all. A tool that prints differently gives no marks, and the run still shows in its terminal.

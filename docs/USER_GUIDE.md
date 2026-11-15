@@ -96,9 +96,29 @@ Extensions live in the `extensions` folder of AtomaCode's state folder (see "Whe
 
 ## Run and build
 
-- **Run** (F5, or `RUN` in the header) runs the project. With no run task in the folder, it saves the open file and runs it with its interpreter: Python, Node, Go, shell, PowerShell, Ruby, PHP, Perl, Lua or Luau.
-- **Build** (Ctrl+Shift+B, or `BUILD` in the header) runs the default task.
+- **Run** (F5, or `RUN` in the header) runs the project. With no run task in the folder, it saves the open file and runs that file, in the file's own folder.
+- **Build** (Ctrl+Shift+B, or `BUILD` in the header) runs the default task. With none, it compiles the open file.
 - **No setup is needed** in a folder with a `Cargo.toml`, a `package.json` with scripts, a `go.mod`, a `CMakeLists.txt`, a .NET project or solution, or a Makefile: AtomaCode makes tasks from it, and **Run task** lists them. For example a Cargo project gets `cargo build` (Build), `cargo run` (Run), `cargo test`, `cargo check` and `cargo clippy`.
+  - The same goes for Maven (`pom.xml`), Gradle, Zig (`build.zig`), Swift packages, Mix, Dart (`pubspec.yaml`), sbt, Stack, Dune, Shards, xmake, Bazel, Ant, Rake, SCons and Ninja.
+
+**A single file** runs with the language's own tool, which must be installed and on your `PATH`. AtomaCode installs none; when the tool is missing, the status bar names it.
+
+| The file is | It runs with the first of these that is installed |
+|---|---|
+| Python | `python`, `python3`, `py` |
+| JavaScript, TypeScript | `node`, `bun`, `deno`; for TypeScript `tsx` first (Node runs TypeScript itself from 22.18 on) |
+| C, C++ | `gcc`/`g++`, `clang`/`clang++`, `cc`/`c++`, `zig`, `cl`: compiled, then run |
+| Rust | `rustc`: compiled, then run |
+| Java, Kotlin | `java File.java` (JDK 11 on); `kotlinc` to a jar, then `java -jar` |
+| C#, F# scripts | `dotnet run File.cs` (.NET 10 on), `dotnet fsi` |
+| Go, Zig, Nim, Crystal, Odin, D, Swift, Dart | `go run`, `zig run`, `nim r`, `crystal run`, `odin run`, `rdmd` or `dmd -run`, `swift`, `dart run` |
+| Fortran, Pascal, COBOL, CUDA | `gfortran`, `fpc`, `cobc`, `nvcc`: compiled, then run |
+| Shell, PowerShell, batch | `bash` or `sh`, `zsh`, `fish`; `pwsh` or `powershell`; `cmd` |
+| Ruby, PHP, Perl, Lua, Luau, R, Julia | `ruby`, `php`, `perl`, `lua`, `luau` or `lune`, `Rscript`, `julia` |
+| Scala, Groovy, Elixir, Erlang, Haskell, OCaml, Clojure, Common Lisp, Racket, Tcl, AWK | `scala-cli` or `scala`, `groovy`, `elixir`, `escript`, `runghc`, `ocaml`, `clojure` or `bb`, `sbcl`, `racket`, `tclsh`, `awk` |
+
+- A compiled file's program is built into your temp folder, not beside the source.
+- A program in several files needs a build file (a Makefile, `CMakeLists.txt`, `Cargo.toml` and so on) or a task of your own.
 - A task of your own with the same name replaces a detected one. Your own `default = true` or `run = true` task takes Build or Run.
 - The compiler's errors and warnings join the Problems tab when the task ends.
 

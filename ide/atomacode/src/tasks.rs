@@ -312,6 +312,41 @@ pub(crate) fn made(name: &str, program: &str, args: &[&str], matcher: Option<&st
 /// The most `package.json` scripts and Makefile targets that become tasks.
 const MAX_DETECTED: usize = 30;
 
+/// More build systems, each known by a file in the folder's root, with the command lines it
+/// gives: `!` marks the build task and `>` the run task. The command lines are from each
+/// tool's documentation; none of these tools was run.
+const BUILD_FILES: &[(&str, &[&str])] = &[
+    ("pom.xml", &["!mvn compile", "mvn test", "mvn package"]),
+    (
+        "build.gradle",
+        &["!gradle build", ">gradle run", "gradle test"],
+    ),
+    (
+        "build.gradle.kts",
+        &["!gradle build", ">gradle run", "gradle test"],
+    ),
+    (
+        "build.zig",
+        &["!zig build", ">zig build run", "zig build test"],
+    ),
+    (
+        "Package.swift",
+        &["!swift build", ">swift run", "swift test"],
+    ),
+    ("mix.exs", &["!mix compile", ">mix run", "mix test"]),
+    ("pubspec.yaml", &[">dart run", "dart test", "dart analyze"]),
+    ("build.sbt", &["!sbt compile", ">sbt run", "sbt test"]),
+    ("stack.yaml", &["!stack build", ">stack run", "stack test"]),
+    ("dune-project", &["!dune build", "dune test"]),
+    ("shard.yml", &["!shards build", "crystal spec"]),
+    ("xmake.lua", &["!xmake", ">xmake run"]),
+    ("MODULE.bazel", &["!bazel build //...", "bazel test //..."]),
+    ("build.xml", &["!ant"]),
+    ("Rakefile", &["!rake"]),
+    ("SConstruct", &["!scons"]),
+    ("build.ninja", &["!ninja"]),
+];
+
 /// The tasks a folder's own build files imply (ADR 0021 decision 1), so a project can be
 /// built and run with no `tasks.toml`. Each known build file in the root gives a few. The
 /// first build task found is the `default` one (Ctrl+Shift+B), and the first run task is
@@ -321,7 +356,10 @@ pub fn detect(root: &Path) -> Vec<Task> {
     let mut out: Vec<Task> = Vec::new();
     let mut add = |mut t: Task, default: bool, run: bool| {
         (t.default, t.run) = (default, run);
-        out.push(t);
+        // Two build files of one system (`build.gradle` and `build.gradle.kts`) give one.
+        if !out.iter().any(|o| o.name == t.name) {
+            out.push(t);
+        }
     };
     if has("Cargo.toml") {
         // The short format puts each message on one line with its place first.
@@ -444,6 +482,28 @@ pub fn detect(root: &Path) -> Vec<Task> {
             false,
         );
     }
+    for (file, lines) in BUILD_FILES {
+        if !has(file) {
+            continue;
+        }
+        for line in *lines {
+            let name = line.trim_start_matches(['!', '>']);
+            let mut words = name.split_whitespace();
+            let program = words.next().unwrap_or_default();
+            let args: Vec<&str> = words.collect();
+            let mut task = made(name, program, &args, Some("generic"));
+            // A project's own Gradle, when it brings one.
+            let wrapper = root.join(if cfg!(windows) {
+                "gradlew.bat"
+            } else {
+                "gradlew"
+            });
+            if program == "gradle" && wrapper.is_file() {
+                task.program = Some(wrapper.to_string_lossy().into_owned());
+            }
+            add(task, line.starts_with('!'), line.starts_with('>'));
+        }
+    }
     let makefile = ["GNUmakefile", "makefile", "Makefile"]
         .into_iter()
         .find(|m| has(m));
@@ -476,50 +536,300 @@ pub fn detect(root: &Path) -> Vec<Task> {
     out
 }
 
-/// A task that runs one file with its interpreter (ADR 0021 decision 2), for F5 in a folder
-/// with no run task. `None` for a file type AtomaCode has no way to run.
-pub fn file_runner(file: &Path) -> Option<Task> {
-    let ext = file.extension()?.to_string_lossy().to_ascii_lowercase();
-    let path = file.to_string_lossy();
-    let first = first_found;
-    let (program, args): (&str, Vec<&str>) = match ext.as_str() {
-        "py" => (python(), vec![&path]),
-        "js" | "mjs" | "cjs" => ("node", vec![&path]),
-        "go" => ("go", vec!["run", &path]),
-        "sh" => (first(&["bash", "sh"]), vec![&path]),
-        "ps1" => (
-            first(&["pwsh", "powershell"]),
-            vec!["-NoProfile", "-File", &path],
-        ),
-        "rb" => ("ruby", vec![&path]),
-        "php" => ("php", vec![&path]),
-        "pl" => ("perl", vec![&path]),
-        "lua" => ("lua", vec![&path]),
-        "luau" => ("luau", vec![&path]),
-        _ => return None,
-    };
-    let name = file.file_name()?.to_string_lossy();
-    let mut task = made(&format!("Run {name}"), program, &args, Some("generic"));
-    // In the file's own folder, as when it is run by hand.
-    task.cwd = file.parent().map(|d| d.to_string_lossy().into_owned());
-    Some(task)
+/// How the files of one language are run (ADR 0021 decision 2).
+struct Lang {
+    /// File endings, lower case, without the dot.
+    exts: &'static [&'static str],
+    /// Command lines in the order they are tried: the first whose program is on `PATH` is
+    /// used. `{file}` is the file, `{out}` the program a compiler writes, and `{stem}` the
+    /// same without `.exe`.
+    tools: &'static [&'static str],
+    /// What runs once a compiler is done; empty when the tool runs the file itself.
+    then: &'static str,
+    /// The problem matcher that reads the tool's messages.
+    matcher: &'static str,
 }
 
-/// What the terminal runs for `task`: the program, or `shell` running the command line.
-pub fn spec(task: &Task, shell: &ShellSpec) -> ShellSpec {
-    if let Some(p) = &task.program {
-        return ShellSpec {
-            program: p.clone(),
-            args: task.args.clone(),
-        };
+/// A language whose tool runs the file itself.
+const fn runs(exts: &'static [&'static str], tools: &'static [&'static str]) -> Lang {
+    builds(exts, tools, "")
+}
+
+/// A language whose tool builds a program, which `then` runs.
+const fn builds(
+    exts: &'static [&'static str],
+    tools: &'static [&'static str],
+    then: &'static str,
+) -> Lang {
+    Lang {
+        exts,
+        tools,
+        then,
+        matcher: "generic",
     }
-    let line = task.command.clone().unwrap_or_default();
+}
+
+/// The languages a lone file is run in. Only the tools on this machine were run for real
+/// (`docs/STATUS.md` says which); the other command lines are from each tool's documentation.
+const LANGS: &[Lang] = &[
+    runs(
+        &["py", "pyw"],
+        &["python {file}", "python3 {file}", "py {file}"],
+    ),
+    runs(
+        &["js", "mjs", "cjs"],
+        &["node {file}", "bun {file}", "deno run {file}"],
+    ),
+    // Node runs TypeScript itself from 22.18 on; an older one says so.
+    runs(
+        &["ts", "mts", "cts"],
+        &["tsx {file}", "bun {file}", "deno run {file}", "node {file}"],
+    ),
+    Lang {
+        matcher: "go",
+        ..runs(&["go"], &["go run {file}"])
+    },
+    runs(&["sh", "bash"], &["bash {file}", "sh {file}"]),
+    runs(&["zsh"], &["zsh {file}"]),
+    runs(&["fish"], &["fish {file}"]),
+    runs(
+        &["ps1"],
+        &[
+            "pwsh -NoProfile -File {file}",
+            "powershell -NoProfile -File {file}",
+        ],
+    ),
+    runs(&["bat", "cmd"], &["cmd /d /c {file}"]),
+    runs(&["rb"], &["ruby {file}"]),
+    runs(&["php"], &["php {file}"]),
+    runs(&["pl"], &["perl {file}"]),
+    runs(&["lua"], &["lua {file}", "luajit {file}"]),
+    runs(&["luau"], &["luau {file}", "lune run {file}"]),
+    runs(&["r"], &["Rscript {file}"]),
+    runs(&["jl"], &["julia {file}"]),
+    runs(&["dart"], &["dart run {file}"]),
+    runs(&["swift"], &["swift {file}"]),
+    runs(&["kts"], &["kotlinc -script {file}"]),
+    runs(&["scala"], &["scala-cli run {file}", "scala {file}"]),
+    runs(&["groovy"], &["groovy {file}"]),
+    runs(&["exs", "ex"], &["elixir {file}"]),
+    runs(&["erl"], &["escript {file}"]),
+    runs(&["hs"], &["runghc {file}", "runhaskell {file}"]),
+    runs(&["ml"], &["ocaml {file}"]),
+    runs(&["fsx"], &["dotnet fsi {file}"]),
+    runs(&["clj"], &["clojure -M {file}", "bb {file}"]),
+    runs(&["lisp"], &["sbcl --script {file}"]),
+    runs(&["rkt"], &["racket {file}"]),
+    runs(&["tcl"], &["tclsh {file}"]),
+    runs(&["awk"], &["awk -f {file}"]),
+    runs(&["nim"], &["nim r {file}"]),
+    runs(&["zig"], &["zig run {file}"]),
+    runs(&["cr"], &["crystal run {file}"]),
+    runs(&["odin"], &["odin run {file} -file"]),
+    runs(
+        &["d"],
+        &["rdmd {file}", "dmd -run {file}", "ldc2 -run {file}"],
+    ),
+    // One file, as the JDK (11 on) and the .NET SDK (10 on) run it.
+    runs(&["java"], &["java {file}"]),
+    runs(&["cs"], &["dotnet run {file}"]),
+    builds(
+        &["c"],
+        &[
+            "gcc {file} -o {out}",
+            "clang {file} -o {out}",
+            "cc {file} -o {out}",
+            "zig cc {file} -o {out}",
+            "cl /nologo {file} /Fe:{out} /Fo:{stem}.obj",
+        ],
+        "{out}",
+    ),
+    builds(
+        &["cpp", "cc", "cxx", "c++"],
+        &[
+            "g++ {file} -o {out}",
+            "clang++ {file} -o {out}",
+            "c++ {file} -o {out}",
+            "zig c++ {file} -o {out}",
+            "cl /nologo /EHsc {file} /Fe:{out} /Fo:{stem}.obj",
+        ],
+        "{out}",
+    ),
+    Lang {
+        matcher: "rustc",
+        ..builds(
+            &["rs"],
+            &["rustc --error-format=short {file} -o {out}"],
+            "{out}",
+        )
+    },
+    builds(
+        &["kt"],
+        &["kotlinc {file} -include-runtime -d {stem}.jar"],
+        "java -jar {stem}.jar",
+    ),
+    builds(
+        &["f90", "f95", "f03", "f08", "f", "for"],
+        &["gfortran {file} -o {out}"],
+        "{out}",
+    ),
+    builds(&["pas"], &["fpc {file} -o{out}"], "{out}"),
+    builds(&["cob", "cbl"], &["cobc -x {file} -o {out}"], "{out}"),
+    builds(&["cu"], &["nvcc {file} -o {out}"], "{out}"),
+];
+
+/// A command line of [`LANGS`] as a program and its arguments.
+fn filled(template: &str, file: &str, stem: &str) -> (String, Vec<String>) {
+    let out = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
+    let mut words = template.split_whitespace().map(|w| {
+        w.replace("{file}", file)
+            .replace("{out}", &out)
+            .replace("{stem}", stem)
+    });
+    (words.next().unwrap_or_default(), words.collect())
+}
+
+/// `a, b or c`.
+fn any_of(names: &[&str]) -> String {
+    match names {
+        [rest @ .., last] if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// The steps that run one file (ADR 0021 decision 2), for F5 with no run task: its
+/// interpreter, or its compiler and then the program that made. `build_only` stops after the
+/// compiler. The error is a sentence for the status bar: AtomaCode knows no way to run the
+/// file, or none of its language's tools is on `PATH`.
+pub fn file_runner(file: &Path, build_only: bool) -> Result<Vec<Task>, String> {
+    // What a compiler writes goes to a folder of its own in the temp folder, not beside the
+    // source.
+    let key = crate::files::fnv1a(file.to_string_lossy().as_bytes());
+    let dir = std::env::temp_dir()
+        .join("atomacode-run")
+        .join(format!("{key:016x}"));
+    file_steps(file, build_only, &dir, &|p| crate::proc::find(p))
+}
+
+/// [`file_runner`] with the build folder and the `PATH` lookup given.
+fn file_steps(
+    file: &Path,
+    build_only: bool,
+    dir: &Path,
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Result<Vec<Task>, String> {
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = file
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    let lang = ext
+        .and_then(|e| LANGS.iter().find(|l| l.exts.contains(&e.as_str())))
+        .ok_or_else(|| {
+            format!(
+                "AtomaCode has no way to run {name}. Give a task run = true in \
+                 .atomacode/tasks.toml."
+            )
+        })?;
+    if build_only && lang.then.is_empty() {
+        return Err(format!("{name} needs no build: Run runs it."));
+    }
+    let program = |t: &str| t.split_whitespace().next().unwrap_or_default().to_owned();
+    let (tool, found) = lang
+        .tools
+        .iter()
+        .find_map(|t| Some((*t, find(&program(t))?)))
+        .ok_or_else(|| {
+            let mut names: Vec<String> = lang.tools.iter().map(|t| program(t)).collect();
+            names.dedup();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            format!(
+                "To run {name}, AtomaCode needs {} on PATH: none was found.",
+                any_of(&names)
+            )
+        })?;
+    let path = file.to_string_lossy();
+    // A batch file's arguments pass through cmd.exe, which reads these signs as its own.
+    if is_batch(&found)
+        && let Some(sign) = path.chars().find(|c| "&|<>^%!".contains(*c))
+    {
+        return Err(format!(
+            "{} is a batch file, which can't take a path with {sign} in it: rename {name} or \
+             its folder.",
+            program(tool)
+        ));
+    }
+    let stem = dir.join(file.file_stem().unwrap_or_default());
+    let step = |title: &str, template: &str, matcher: Option<&str>| {
+        let (program, args) = filled(template, &path, &stem.to_string_lossy());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut task = made(&format!("{title} {name}"), &program, &args, matcher);
+        // In the file's own folder, as when it is run by hand.
+        task.cwd = file.parent().map(|d| d.to_string_lossy().into_owned());
+        task
+    };
+    if lang.then.is_empty() {
+        return Ok(vec![step("Run", tool, Some(lang.matcher))]);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    let mut steps = vec![step("Build", tool, Some(lang.matcher))];
+    if !build_only {
+        steps.push(step("Run", lang.then, None));
+    }
+    Ok(steps)
+}
+
+/// Whether `program` is a Windows batch file. Windows starts one through cmd.exe, so it
+/// can't be started as a program with an argument list.
+fn is_batch(program: &Path) -> bool {
+    let ext = program
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    cfg!(windows) && matches!(ext.as_deref(), Some("bat" | "cmd"))
+}
+
+/// A PowerShell line that calls `program` with `args`, each word in single quotes: nothing
+/// inside them is read as PowerShell.
+fn call_line(program: &str, args: &[String]) -> String {
+    std::iter::once(program)
+        .chain(args.iter().map(String::as_str))
+        .fold("&".to_owned(), |line, word| {
+            format!("{line} '{}'", word.replace('\'', "''"))
+        })
+}
+
+/// What the terminal runs for `task`: the program, or `shell` running the command line. A
+/// program that is a batch file (`mvn`, `gradle`, `kotlinc` and npm's tools on Windows) is
+/// called from PowerShell.
+pub fn spec(task: &Task, shell: &ShellSpec) -> ShellSpec {
     let name = Path::new(&shell.program)
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
+    let mut powershell = matches!(name.as_str(), "pwsh" | "powershell");
+    let mut program = shell.program.clone();
+    let line = match &task.program {
+        Some(p) => match crate::proc::find(p).filter(|found| is_batch(found)) {
+            Some(batch) => {
+                if !powershell {
+                    program = first_found(&["pwsh", "powershell"]).to_owned();
+                    powershell = true;
+                }
+                call_line(&batch.to_string_lossy(), &task.args)
+            }
+            None => {
+                return ShellSpec {
+                    program: p.clone(),
+                    args: task.args.clone(),
+                };
+            }
+        },
+        None => task.command.clone().unwrap_or_default(),
+    };
     let args = match name.as_str() {
-        "pwsh" | "powershell" => vec![
+        _ if powershell => vec![
             "-NoLogo".into(),
             "-NoProfile".into(),
             "-Command".into(),
@@ -528,10 +838,7 @@ pub fn spec(task: &Task, shell: &ShellSpec) -> ShellSpec {
         "cmd" => vec!["/d".into(), "/c".into(), line],
         _ => vec!["-c".into(), line],
     };
-    ShellSpec {
-        program: shell.program.clone(),
-        args,
-    }
+    ShellSpec { program, args }
 }
 
 /// A chain being run: what was asked for, the steps left, and the step whose terminal is
@@ -1037,7 +1344,9 @@ depends_on = ["build"]
             program: p.into(),
             args: vec![],
         };
+        // A program that isn't found, or isn't a batch file, is started as it is.
         assert_eq!(spec(&t(None, Some("rojo")), &shell("pwsh")).args, ["a"]);
+        assert_eq!(spec(&t(None, Some("rojo")), &shell("pwsh")).program, "rojo");
         assert_eq!(
             spec(
                 &t(Some("echo hi"), None),
@@ -1297,25 +1606,242 @@ depends_on = ["build"]
         }
     }
 
-    /// F5 with no run task runs the open file with its interpreter, in the file's folder.
+    /// The other build systems, each by its file in the root: its build task is the default
+    /// one and its run task the F5 one.
     #[test]
-    fn a_file_runs_with_its_interpreter() {
-        let file = Path::new("/work/tools/gen.js");
-        let t = file_runner(file).unwrap();
-        assert_eq!(t.name, "Run gen.js");
-        assert_eq!(t.program.as_deref(), Some("node"));
-        assert_eq!(t.args, [file.to_string_lossy()]);
+    fn more_build_files_give_tasks() {
+        for (file, want) in BUILD_FILES {
+            let dir = Temp::new("detect-more");
+            dir.write(file, "");
+            let tasks = detect(&dir.0);
+            let got: Vec<String> = tasks
+                .iter()
+                .map(|t| {
+                    let mark = match (t.default, t.run) {
+                        (true, _) => "!",
+                        (_, true) => ">",
+                        _ => "",
+                    };
+                    let args = t.args.join(" ");
+                    format!("{mark}{} {args}", t.program.as_deref().unwrap())
+                })
+                .collect();
+            let got: Vec<&str> = got.iter().map(|g| g.trim()).collect();
+            assert_eq!(got, *want, "{file}");
+            for mut t in tasks {
+                assert_eq!(
+                    t.name,
+                    format!("{} {}", t.program.as_deref().unwrap(), t.args.join(" ")).trim()
+                );
+                resolve(&mut t, &[]).unwrap();
+            }
+        }
+        // Both Gradle files give one set of tasks, run by the project's own Gradle.
+        let dir = Temp::new("detect-gradle");
+        dir.write("build.gradle", "");
+        dir.write("build.gradle.kts", "");
+        let wrapper = if cfg!(windows) {
+            "gradlew.bat"
+        } else {
+            "gradlew"
+        };
+        dir.write(wrapper, "");
+        let tasks = detect(&dir.0);
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks[0].name, "gradle build");
         assert_eq!(
-            t.cwd.as_deref(),
+            tasks[0].program.as_deref(),
+            Some(&*dir.0.join(wrapper).to_string_lossy())
+        );
+    }
+
+    /// F5 with no run task runs the open file, in the file's folder: an interpreter runs it;
+    /// a compiler builds it into the build folder, and the program runs next.
+    #[test]
+    fn a_file_runs_with_its_languages_tool() {
+        let dir = Temp::new("file-run");
+        let out = dir.0.join("out");
+        // Only these programs are "on PATH".
+        let have = |names: &'static [&'static str]| {
+            move |p: &str| {
+                names
+                    .contains(&p)
+                    .then(|| PathBuf::from(format!("/bin/{p}")))
+            }
+        };
+        let file = Path::new("/work/tools/gen.js");
+        let steps = file_steps(file, false, &out, &have(&["node", "deno"])).unwrap();
+        assert_eq!(
+            lines(&steps),
+            [format!("Run gen.js|node {}|", file.to_string_lossy())]
+        );
+        assert_eq!(
+            steps[0].cwd.as_deref(),
             Some(&*Path::new("/work/tools").to_string_lossy())
         );
-        let t = file_runner(Path::new("/work/main.GO")).unwrap();
-        assert_eq!(t.args[0], "run");
-        let t = file_runner(Path::new("/work/x.ps1")).unwrap();
-        assert_eq!(t.args[..2], ["-NoProfile", "-File"]);
-        // A type with no interpreter, and a file with no ending.
-        assert!(file_runner(Path::new("/work/main.rs")).is_none());
-        assert!(file_runner(Path::new("/work/Makefile")).is_none());
+        assert!(!out.exists(), "an interpreter needs no build folder");
+        // The first of the language's tools that is installed; the ending in any case.
+        let ts = Path::new("/work/a.TS");
+        let steps = file_steps(ts, false, &out, &have(&["node", "deno"])).unwrap();
+        assert_eq!(steps[0].program.as_deref(), Some("deno"));
+        assert_eq!(steps[0].args[0], "run");
+
+        // A compiler, then the program it built.
+        let file = Path::new("/work/main.rs");
+        let exe = out.join(format!("main{}", std::env::consts::EXE_SUFFIX));
+        let steps = file_steps(file, false, &out, &have(&["rustc"])).unwrap();
+        assert_eq!(
+            lines(&steps),
+            [
+                format!(
+                    "Build main.rs|rustc --error-format=short {} -o {}|",
+                    file.display(),
+                    exe.display()
+                ),
+                format!("Run main.rs|{}|", exe.display()),
+            ]
+        );
+        assert_eq!(
+            steps[0].problem_matcher,
+            Some(Matcher::Builtin("rustc".into()))
+        );
+        assert_eq!(steps[1].problem_matcher, None);
+        assert!(out.is_dir(), "the build folder is made");
+        // Build alone is the compiler; a file that isn't compiled has nothing to build.
+        let steps = file_steps(file, true, &out, &have(&["rustc"])).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].name, "Build main.rs");
+        let py = Path::new("/work/a.py");
+        assert_eq!(
+            file_steps(py, true, &out, &have(&["python"])).unwrap_err(),
+            "a.py needs no build: Run runs it."
+        );
+
+        // None of the language's tools installed: the message names them.
+        assert_eq!(
+            file_steps(Path::new("/work/a.c"), false, &out, &have(&[])).unwrap_err(),
+            "To run a.c, AtomaCode needs gcc, clang, cc, zig or cl on PATH: none was found."
+        );
+        assert_eq!(
+            file_steps(Path::new("/work/a.rb"), false, &out, &have(&[])).unwrap_err(),
+            "To run a.rb, AtomaCode needs ruby on PATH: none was found."
+        );
+        // A type AtomaCode can't run, and a file with no ending.
+        for odd in ["/work/notes.txt", "/work/Makefile"] {
+            let e = file_steps(Path::new(odd), false, &out, &have(&["node"])).unwrap_err();
+            assert!(e.starts_with("AtomaCode has no way to run"), "{e}");
+        }
+        // A batch file's arguments go through cmd.exe: a path it would misread is refused.
+        if cfg!(windows) {
+            let batch = |p: &str| Some(PathBuf::from(format!(r"C:\kotlin\{p}.bat")));
+            let e = file_steps(Path::new(r"C:\r&d\a.kt"), false, &out, &batch).unwrap_err();
+            assert!(e.starts_with("kotlinc is a batch file"), "{e}");
+            assert!(file_steps(Path::new(r"C:\rd\a.kt"), false, &out, &batch).is_ok());
+        }
+
+        // The table: every tool is given the file, a compiler says where its program goes,
+        // and no ending is claimed twice.
+        let mut seen: Vec<&str> = Vec::new();
+        for l in LANGS {
+            assert!(BUILTIN.contains(&l.matcher), "{}", l.exts[0]);
+            for t in l.tools {
+                assert!(t.contains("{file}"), "{}: {t}", l.exts[0]);
+                let builds = t.contains("{out}") || t.contains("{stem}");
+                assert_eq!(builds, !l.then.is_empty(), "{}: {t}", l.exts[0]);
+            }
+            for e in l.exts {
+                assert!(!seen.contains(e), "{e} twice");
+                assert_eq!(*e, e.to_lowercase());
+                seen.push(e);
+            }
+        }
+    }
+
+    /// Runs a chain of steps in real terminals to its end. Returns whether every step ended
+    /// well, and each step's output by its name.
+    fn run_chain(steps: Vec<Task>, dir: &Path) -> (bool, HashMap<String, String>) {
+        let ctx = egui::Context::default();
+        let mut terms = Terminals::default();
+        terms.poll(&ctx);
+        let mut runner = Runner::default();
+        // Every step's output is read, with or without a matcher.
+        let steps: Vec<Task> = steps
+            .into_iter()
+            .map(|t| Task { watch: true, ..t })
+            .collect();
+        runner.start("chain", steps, dir.to_path_buf());
+        let mut output: HashMap<String, String> = HashMap::new();
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            terms.poll(&ctx);
+            let tick = runner.tick(&mut terms, &mut |name, text, _| {
+                if !text.is_empty() {
+                    output.insert(name.to_owned(), text.to_owned());
+                }
+            });
+            if let Some((_, ok)) = tick.finished.first() {
+                return (*ok, output);
+            }
+            assert!(Instant::now() < until, "the chain didn't end: {output:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A lone Rust file is compiled and run for real, from a folder with a space in its
+    /// name; a mistake in it stops the chain at the compiler, with the problem read.
+    #[test]
+    fn a_rust_file_is_built_and_run() {
+        if crate::proc::find("rustc").is_none() {
+            return;
+        }
+        let dir = Temp::new("run rust");
+        dir.write(
+            "hello.rs",
+            "fn main() {\n    println!(\"sum {}\", 20 + 22);\n}\n",
+        );
+        let file = dir.0.join("hello.rs");
+        let find = |p: &str| crate::proc::find(p);
+        let steps = file_steps(&file, false, &dir.0.join("out"), &find).unwrap();
+        let (ok, output) = run_chain(steps, &dir.0);
+        assert!(ok, "{output:?}");
+        assert!(output["Run hello.rs"].contains("sum 42"), "{output:?}");
+
+        dir.write("hello.rs", "fn main() {\n    let n: u8 = \"no\";\n}\n");
+        let steps = file_steps(&file, false, &dir.0.join("out"), &find).unwrap();
+        let matcher = steps[0].problem_matcher.clone().unwrap();
+        let (ok, output) = run_chain(steps, &dir.0);
+        assert!(!ok && !output.contains_key("Run hello.rs"), "{output:?}");
+        let found = problems(&matcher, &output["Build hello.rs"], &dir.0, "t");
+        let at = &found[&file][0];
+        assert_eq!(at.range.start.line, 1, "{output:?}");
+        assert!(at.message.contains("mismatched types"), "{output:?}");
+    }
+
+    /// On Windows a task whose program is a batch file is called from PowerShell, and its
+    /// arguments arrive whole.
+    #[test]
+    fn a_batch_program_is_called_from_powershell() {
+        let words = ["it's".to_owned(), "a b".to_owned()];
+        assert_eq!(
+            call_line(r"C:\k\kotlinc.bat", &words),
+            r"& 'C:\k\kotlinc.bat' 'it''s' 'a b'"
+        );
+        if !cfg!(windows) {
+            return;
+        }
+        let dir = Temp::new("batch task");
+        dir.write("show.cmd", "@echo off\r\necho got [%~1] [%~2]\r\n");
+        let program = dir.0.join("show.cmd").to_string_lossy().into_owned();
+        let task = made("show", &program, &["a b", "c"], None);
+        let cmd = ShellSpec {
+            program: "cmd.exe".into(),
+            args: vec![],
+        };
+        let made = spec(&task, &cmd);
+        assert!(made.program.contains("powershell") || made.program.contains("pwsh"));
+        assert_eq!(made.args[..3], ["-NoLogo", "-NoProfile", "-Command"]);
+        let (ok, output) = run_chain(vec![task], &dir.0);
+        assert!(ok && output["show"].contains("got [a b] [c]"), "{output:?}");
     }
 
     /// The matchers of the detected tasks, on lines the real tools print. The cargo lines

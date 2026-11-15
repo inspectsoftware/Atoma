@@ -1800,21 +1800,40 @@ impl App {
                 return;
             }
         }
-        let Some(path) = self.editors.active_path().map(Path::to_path_buf) else {
-            self.set_status(
-                "Nothing to run: open a file, or give a task run = true.",
-                true,
-            );
-            return;
-        };
-        let Some(task) = crate::tasks::file_runner(&path) else {
-            let text = format!(
-                "AtomaCode has no way to run {}. Give a task run = true in .atomacode/tasks.toml.",
-                file_name(&path)
-            );
-            self.set_status(text, true);
-            return;
-        };
+        if let Err(why) = self.run_file(false) {
+            self.set_status(why, true);
+        }
+    }
+
+    /// `Run build task` (Ctrl+Shift+B): the folder's build task; without one, the open
+    /// file's compiler; without that, the list of tasks.
+    fn build_default(&mut self, ctx: &egui::Context) {
+        if self.folder.is_some() {
+            let Some(tasks) = self.load_tasks() else {
+                return;
+            };
+            if let Some(name) = tasks.iter().find(|t| t.default).map(|t| t.name.clone()) {
+                return self.run_task(&name);
+            }
+            match self.run_file(true) {
+                Ok(()) => {}
+                Err(_) if !tasks.is_empty() => self.run(Command::RunTask, ctx),
+                Err(why) => self.set_status(why, true),
+            }
+        } else if let Err(why) = self.run_file(true) {
+            self.set_status(why, true);
+        }
+    }
+
+    /// Runs the open file with its language's tool (`tasks::file_runner`), saved first;
+    /// `build_only` stops after its compiler. The error says why nothing was started.
+    fn run_file(&mut self, build_only: bool) -> Result<(), String> {
+        let path = self
+            .editors
+            .active_path()
+            .map(Path::to_path_buf)
+            .ok_or("Nothing to run: open a file, or give a task run = true.")?;
+        let steps = crate::tasks::file_runner(&path, build_only)?;
         if self.editors.is_dirty(&path)
             && let Some(s) = self.editors.save_active()
         {
@@ -1824,8 +1843,10 @@ impl App {
             Some(f) => f.root.clone(),
             None => path.parent().map(Path::to_path_buf).unwrap_or_default(),
         };
-        let name = task.name.clone();
-        self.start_chain(&name, vec![task], dir);
+        // The chain is named after its last step: `Run a.c`, or `Build a.c`.
+        let name = steps.last().map(|t| t.name.clone()).unwrap_or_default();
+        self.start_chain(&name, steps, dir);
+        Ok(())
     }
 
     /// Once per frame: moves the running tasks on (`tasks::Runner`), with their problems
@@ -2606,17 +2627,7 @@ impl App {
             Command::TestAtCaret => self.run_tests(TestScope::Caret),
             Command::TestFile => self.run_tests(TestScope::File),
             Command::TestAll => self.run_tests(TestScope::All),
-            Command::RunBuildTask => {
-                if let Some(tasks) = self.load_tasks() {
-                    match tasks.iter().find(|t| t.default) {
-                        Some(t) => {
-                            let name = t.name.clone();
-                            self.run_task(&name);
-                        }
-                        None => self.run(Command::RunTask, ctx),
-                    }
-                }
-            }
+            Command::RunBuildTask => self.build_default(ctx),
             Command::BlameLine | Command::DiffHead => {
                 let (Some(f), Some(b)) = (
                     self.folder.as_ref(),
