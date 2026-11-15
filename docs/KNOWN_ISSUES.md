@@ -39,7 +39,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - It needs `curl` on `PATH`, as the Roblox definitions download does. Without it the view says so.
   - Only the first 30 results of a search are shown; there is no next page. Narrow the query instead.
   - Typing in the search field sends the query to open-vsx.org after half a second. Nothing is sent before the field is used.
-  - A result has no page of its own: no readme, licence, rating or icon.
   - Results are not filtered to extensions AtomaCode can use. Most extensions on Open VSX are code, which AtomaCode doesn't run; such an extension installs and gives only its data.
 - **An extension's code never runs** (by design, ADR 0020). Its commands, views and its own language client do nothing. Its languages, grammars, snippets, colour themes and problem matchers are used, and AtomaCode's own entries for language servers, formatters and tasks.
 - **Language servers and formatters from extensions (ADR 0020 decisions 3 and 4):**
@@ -81,7 +80,20 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Archives over 4 GB (zip64) and archives with more than 20,000 entries or 512 MB unpacked are refused.
   - An extension can't be turned off, only uninstalled. Extensions don't update themselves.
   - An extension copied into the folder by hand is seen after a restart, or after the next install or uninstall.
-- **The Extensions view shows the manifest's texts as they are.** It does not show an extension's icon, licence or readme.
+- **An extension's page (ADR 0020 decision 13):**
+  - **Nobody has used it by hand.** It was checked in pictures of the running app (a real search result with its README's picture, and a built-in extension) and against the real registry in a test; its clicks, its links opening the browser, its Esc and its Install button were not tried.
+  - **Pictures are PNG and JPEG only.** An animated GIF (many READMEs show the extension at work in one), a WebP and an SVG show as a line with the picture's words. Each needs a crate new to the build, which waits for the owner's word.
+  - **Badges are left out by their address:** an SVG, shields.io, badgen.net, badge.fury.io, or `/badge` in it. A badge served as a PNG from another address shows as a picture; a real picture with `/badge` in its address is left out.
+  - **A picture is not kept on disk:** it is fetched again in each run, and again after 128 pictures or 192 MB of them, when all are let go at once.
+  - **Showing a README asks the hosts of its pictures,** which its author chose. They see the request as they would from a browser. Only `https` addresses are asked; a picture behind plain `http` is not shown.
+  - **HTML in a README is read for its text and pictures only.** Its layout (centring, tables, columns, sizes other than a picture's width) is lost, a `<h1>` is plain text, and a link written as `<a href>` shows its text but does not open.
+  - **A link inside the document or its repository** (`#usage`, `./docs/x.md`) does not open: only web addresses do.
+  - **A picture in an installed extension's README, given by a path with `%20` or another escape,** is looked for under that literal name and not found.
+  - **A search result's page is the newest version's,** also when an older one is installed. An installed extension's page shows no downloads or rating: it asks the registry nothing.
+  - **`What it gives` counts what the manifest declares.** For a search result the `%key%` names of its languages are shown as written, since its translation file is not fetched; the installed page reads them.
+  - **A README or changelog over 1 MB is not shown.**
+  - **The page takes the place of the code, tabs too:** the open file comes back when the page closes.
+- **The Extensions view's rows show the manifest's texts as they are.**
 - **Highlighting from grammars:**
   - The engine, `irosashi` 0.3.1, was first published in 2026 by one author. It matched VS Code on every line of spike S4's 20 files, and nothing else is known about it. It sits behind `grammar.rs`.
   - Grammars in plist format (`.tmLanguage`) are skipped with a message in Output. About 3 in 66 grammar files of popular extensions are plist [measured, research 0010].
@@ -228,8 +240,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Killing a Unix process group after all of it has exited** could in theory signal a new group that reused the id (`proc.rs`, `shortcut:` on `kill`).
 - **The login-shell environment** (macOS and Linux GUI launches) needs `env -0`. A shell slower than 10 s is skipped, and programs then get AtomaCode's own environment. The first program started can wait up to that long.
 - **Markdown (`markdown.rs`):**
-  - Links are coloured and underlined but not clickable yet.
-  - Images show their alt text.
+  - In an agent's message and a hover, links are coloured and underlined but not clickable, and images show their alt text: nothing in them is fetched or opened. An extension's page shows both (above).
   - Tables are monospace rows with `│` between cells, not aligned columns.
   - Streaming re-parses only the last two top-level blocks. A link whose reference definition arrives later stays unresolved in earlier blocks.
 - **Line diffs (`diff.rs`)** split lines at `\n`. A file with only CR line breaks diffs as one line, which is correct but coarse.

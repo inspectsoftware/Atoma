@@ -22,6 +22,7 @@ mod diff;
 mod editing;
 mod editor;
 mod ext;
+mod ext_page;
 mod ext_ui;
 mod fileops;
 mod files;

@@ -589,6 +589,31 @@ Record each decision as an ADR in `docs/decisions/`.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **M18c, an extension's own page, 2026-11-15** (ADR 0020 decision 13; design spec §4.33; the owner's words: "I want to enhance the Extensions window, give a full preview of what each extension gives, images, documentations etc"). **M18 is complete.**
+    - **The page** (`ext_page.rs`): a click on an extension's name, among the installed ones or in the search results, shows its page in the place of the code: icon, name, facts (downloads, rating, date, licence), Install, Update or Uninstall, links to its repository, home page and issues, and three tabs.
+      - **Details:** its README with its pictures.
+      - **What it gives** (`ext::gives`): what AtomaCode uses (languages and their file endings, the languages it colours, colour themes, snippets, language servers, formatters, tasks, problem matchers), then, under `FOR VS CODE ONLY`, what only VS Code would run, counted: program code, commands, settings, shortcuts, menus, views, debuggers and more.
+      - **Changelog.**
+    - **Icons** in every row of the Extensions view, 32px, asked for as a row comes into view.
+    - **An installed extension's page** is read from its folder (`ext::about`); **a search result's** from Open VSX (`openvsx::Registry::page`): its metadata, then its README, changelog and manifest.
+    - **Pictures** (`openvsx::Registry::picture`): loaded and decoded on a thread of their own. From the extension's own folder or an `https` address; 8 MB a file; PNG and JPEG, told by their first bytes; one that claims over 6,000 pixels a side is refused; a large one is made smaller; at most 128 pictures and 192 MB kept.
+    - **Markdown has a rich view** (`Markdown::rich`): pictures, links that open in the browser, and HTML read for its text and `<img>`. Agent messages and hovers stay plain.
+    - **Dependency:** `image` 0.25 is now a direct one, with `png` and `jpeg`. It was in the build through eframe; `jpeg` adds `zune-jpeg` and `zune-core`, which the lock file held through `tiff`. `Cargo.lock` gained three dependency lines and no crate; `installer/third-party/rust-crates.txt` is unchanged (it already listed them).
+    - **Not shown: GIF, WebP and SVG.** Each needs crates new to the lock file, which is the owner's to approve.
+    - **Tests:** 330 pass (8 new), 29 ignored, plus 2 integration tests. Clippy and fmt are clean. The new ones cover: what a manifest gives, used and not, and its web links; a page read from a folder (README in any case, the icon, a path that leaves the folder refused), and every built-in extension's; Open VSX's details read from a recorded answer; PNG and JPEG decoded, a large one made smaller, and a GIF, an SVG, a web page, a cut-off file and a 20,000-pixel claim refused; a picture loaded from a file off the UI thread, with a missing file, a plain-`http` address and an offline registry giving none; the rich view's pictures, badges, links and HTML; a rich view asking only for the pictures in view; the page drawn for each source, state and tab, and closed by Esc.
+    - **Measured against the real registry** [2026-11-15, this machine; the ignored test `searches_and_installs_from_open_vsx`, 8 requests to open-vsx.org]: a search answers in 0.25 s; `rust-lang.rust-analyzer`'s page (metadata, a 2,503-byte README, the manifest) is ready 1.5 s after its search was sent, with `What it gives` holding commands among its VS Code-only lines; its icon (600 × 600) has loaded at 1.9 s. It ships no changelog.
+    - **Measured** (`bench_markdown_5k_lines`, release build, this machine; the parser and the block loop gained the rich view's branches):
+
+      | 5,004 lines, 2,235 blocks | before (2 runs) | after (3 runs) |
+      |---|---|---|
+      | parsing the whole text | 2.6–2.7 ms | 2.7–3.0 ms |
+      | scrolling, per frame: median, max | 0.31, 5.1–8.0 ms | 0.30–0.31, 5.2–5.3 ms |
+      | streaming, per frame: median, max | 0.16, 0.45–0.47 ms | 0.15–0.17, 0.41–0.45 ms |
+
+      The gate (under 8 ms a frame) holds. The code view is not touched by this step.
+    - **Checked on screen** [2026-11-15, debug build, the dark print, a scratch state folder, through a temporary hook (removed)]: the search `dracula` with an icon in each result row; the page of `nszihan.vscode-dracula-colorful` with its icon, facts, `INSTALL`, three links, and its README's screenshot loaded from the web; its `What it gives` (`Colour themes: Dracula Colorful (dark)`); a built-in extension's page (`Rust`: `Languages`, `Colours for the code of`). One change came from it: a page with no README opens on `What it gives`.
+    - **Not checked:** anything by hand: a click on a name, a link, a tab or `INSTALL`; Esc; the light print; a README with HTML, on screen (its reading is tested); a page with the network off.
+    - **Not built** (ADR 0020 decision 13): GIF, WebP and SVG; a picture cache on disk; reviews; a page for an older version.
   - **M18b, the Settings window, 2026-11-15** (ADR 0023; design spec §4.36; the owner's words: "Settings, a window opens with every setting you'd need for customization or the IDE itself").
     - **The window:** `Open settings` (Ctrl+,) opens a second OS window, `AtomaCode Settings`, drawn as the agent window is. **Open settings file** is the new command for what Ctrl+, did before.
     - **Nine pages** (`settings_ui.rs`): Appearance, Editor, Saving, Languages, Terminal, Agents, Keyboard, Trust and About, with a search over every setting. A setting is a switch, a row of pills, a stepper or a text field.

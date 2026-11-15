@@ -4,6 +4,11 @@
 //! table rows, rules). Each block is laid out once per width, and only blocks inside the clip
 //! rect are laid out or drawn; the rest count with an estimated height. Appending text (an
 //! agent streaming) re-parses only the last two top-level blocks.
+//!
+//! A *rich* view ([`Markdown::rich`], ADR 0020 decision 13) is for a document a person
+//! chose to read, an extension's README: its pictures are shown, its links open in the
+//! browser, and its HTML is read for its text and its pictures. An agent's message and a
+//! hover stay plain: nothing in them is fetched or opened.
 
 use std::sync::Arc;
 
@@ -23,6 +28,27 @@ enum Kind {
     Text,
     Code,
     Rule,
+    /// A picture on a line of its own (a rich view only).
+    Image,
+}
+
+/// A picture a rich view asks its owner for, by the address the document gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Picture {
+    Loading,
+    /// The texture and its size in points.
+    Ready(egui::TextureId, egui::Vec2),
+    /// It can't be shown: the document's own words for it are shown.
+    Failed,
+}
+
+/// A picture in a document.
+#[derive(Clone, Debug, PartialEq)]
+struct Image {
+    url: String,
+    alt: String,
+    /// The width its HTML asks for, in points.
+    width: Option<f32>,
 }
 
 /// One laid-out unit of the document.
@@ -38,6 +64,10 @@ struct Block {
     job: LayoutJob,
     /// A code block's text, collected until the block ends (its last line break dropped).
     code: String,
+    /// The picture of an `Image` block.
+    image: Option<Image>,
+    /// A rich view's links: the chars of `job.text` each covers, and where it goes.
+    links: Vec<(std::ops::Range<usize>, String)>,
 }
 
 impl Block {
@@ -49,8 +79,140 @@ impl Block {
             marker,
             job: LayoutJob::default(),
             code: String::new(),
+            image: None,
+            links: Vec::new(),
         }
     }
+}
+
+/// A piece of the HTML inside a document.
+#[derive(Debug, PartialEq)]
+enum Bit {
+    Text(String),
+    Image(Image),
+    /// The end of a line or of a block.
+    Break,
+}
+
+/// The value of attribute `name` in the inside of an HTML tag.
+fn attr(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    loop {
+        let at = from + lower[from..].find(name)?;
+        let after = at + name.len();
+        let starts_word = at > 0 && lower.as_bytes()[at - 1].is_ascii_whitespace();
+        let rest = tag[after..].trim_start();
+        if !starts_word || !rest.starts_with('=') {
+            from = after;
+            continue;
+        }
+        let value = rest[1..].trim_start();
+        return Some(match value.chars().next()? {
+            q @ ('"' | '\'') => value[1..].split(q).next()?.to_owned(),
+            _ => value.split_ascii_whitespace().next()?.to_owned(),
+        });
+    }
+}
+
+/// The text, pictures and line ends in a run of HTML, for a rich view: every other tag is
+/// dropped, and nothing in it is run. `in_comment` carries an open `<!--` to the next run.
+fn html_bits(html: &str, in_comment: &mut bool) -> Vec<Bit> {
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let flush = |text: &mut String, out: &mut Vec<Bit>| {
+        let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lead = text.starts_with(char::is_whitespace) && !plain.is_empty();
+        let trail = text.ends_with(char::is_whitespace) && !plain.is_empty();
+        text.clear();
+        if !plain.is_empty() {
+            let mut s = plain;
+            for (from, to) in [
+                ("&lt;", "<"),
+                ("&gt;", ">"),
+                ("&quot;", "\""),
+                ("&#39;", "'"),
+                ("&apos;", "'"),
+                ("&nbsp;", " "),
+                ("&amp;", "&"),
+            ] {
+                s = s.replace(from, to);
+            }
+            let pad = |on: bool| if on { " " } else { "" };
+            out.push(Bit::Text(format!("{}{s}{}", pad(lead), pad(trail))));
+        }
+    };
+    let mut rest = html;
+    loop {
+        if *in_comment {
+            let Some(end) = rest.find("-->") else { break };
+            rest = &rest[end + 3..];
+            *in_comment = false;
+            continue;
+        }
+        let Some(lt) = rest.find('<') else {
+            text.push_str(rest);
+            break;
+        };
+        text.push_str(&rest[..lt]);
+        rest = &rest[lt..];
+        if rest.starts_with("<!--") {
+            *in_comment = true;
+            rest = &rest[4..];
+            continue;
+        }
+        // A `<` that opens no tag is text.
+        let Some(gt) = rest.find('>') else {
+            text.push_str(rest);
+            break;
+        };
+        let tag = &rest[1..gt];
+        rest = &rest[gt + 1..];
+        let name: String = tag
+            .trim_start_matches('/')
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        match name.as_str() {
+            "img" => {
+                flush(&mut text, &mut out);
+                if let Some(url) = attr(tag, "src").filter(|u| !u.is_empty()) {
+                    out.push(Bit::Image(Image {
+                        url,
+                        alt: attr(tag, "alt").unwrap_or_default(),
+                        width: attr(tag, "width")
+                            .and_then(|w| w.trim_end_matches("px").parse().ok()),
+                    }));
+                }
+            }
+            "br" | "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "li" | "tr" | "ul"
+            | "ol" | "table" | "center" | "details" | "summary" | "blockquote" => {
+                flush(&mut text, &mut out);
+                out.push(Bit::Break);
+            }
+            _ => {}
+        }
+    }
+    flush(&mut text, &mut out);
+    out
+}
+
+/// A picture that is a badge: a small status image, most often an SVG, which a rich view
+/// leaves out with no word.
+fn is_badge(url: &str) -> bool {
+    let lower = url.to_lowercase();
+    let path = lower.split(['?', '#']).next().unwrap_or_default();
+    path.ends_with(".svg")
+        || [
+            "shields.io",
+            "badgen.net",
+            "badge.fury.io",
+            "/badge",
+            "badges/",
+        ]
+        .iter()
+        .any(|b| lower.contains(b))
 }
 
 /// The inline styles in effect.
@@ -84,8 +246,8 @@ fn format(style: Style, code: bool) -> TextFormat {
 }
 
 /// Parses `text` into blocks. Also returns where each top-level block starts: (byte offset in
-/// `text`, index of its first block).
-fn parse(text: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
+/// `text`, index of its first block). `rich` keeps pictures and links and reads HTML.
+fn parse(text: &str, rich: bool) -> (Vec<Block>, Vec<(usize, usize)>) {
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut blocks: Vec<Block> = Vec::new();
     let mut tops = Vec::new();
@@ -96,6 +258,16 @@ fn parse(text: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
     let mut quotes = 0u8;
     let mut marker: Option<String> = None;
     let mut cells = 0usize;
+    // A rich view's open link (the char it starts at, and where it goes), the picture whose
+    // words are being read, and an HTML comment left open.
+    let mut link: Option<(usize, String)> = None;
+    let mut picture: Option<Image> = None;
+    let mut in_comment = false;
+    let chars = |b: &Option<Block>| b.as_ref().map_or(0, |b| b.job.text.chars().count());
+    let image_block = |image: Image, indent: u8, quote: bool| Block {
+        image: Some(image),
+        ..Block::new(Kind::Image, indent, quote, None)
+    };
 
     let indent = |lists: &Vec<Option<u64>>, quotes: u8| (lists.len() as u8).saturating_add(quotes);
     let finish = |cur: &mut Option<Block>, blocks: &mut Vec<Block>| {
@@ -108,7 +280,12 @@ fn parse(text: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
                     format(Style::default(), true),
                 );
             }
-            if !b.job.text.is_empty() || b.kind == Kind::Rule {
+            // A paragraph that held only badges has nothing but the spaces between them.
+            let empty = match b.kind {
+                Kind::Text => b.job.text.trim().is_empty(),
+                _ => b.job.text.is_empty(),
+            };
+            if !empty || b.kind == Kind::Rule {
                 blocks.push(b);
             }
         }
@@ -133,6 +310,7 @@ fn parse(text: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
         if block_start && depth == 0 {
             tops.push((range.start, blocks.len()));
         }
+        let html_block = matches!(&event, Event::Html(_));
         // Inline content with no block open: a tight list item's text.
         let open = |cur: &mut Option<Block>, marker: &mut Option<String>| {
             if cur.is_none() {
@@ -218,6 +396,17 @@ fn parse(text: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
                     Tag::Emphasis => style.emphasis = true,
                     Tag::Strong => style.strong = true,
                     Tag::Strikethrough => style.strike = true,
+                    Tag::Image { dest_url, .. } if rich => {
+                        picture = Some(Image {
+                            url: dest_url.to_string(),
+                            alt: String::new(),
+                            width: None,
+                        });
+                    }
+                    Tag::Link { dest_url, .. } if rich => {
+                        style.link = true;
+                        link = Some((chars(&cur), dest_url.to_string()));
+                    }
                     Tag::Link { .. } | Tag::Image { .. } => style.link = true,
                     _ => {}
                 }
@@ -261,8 +450,57 @@ fn parse(text: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
                     TagEnd::Emphasis => style.emphasis = false,
                     TagEnd::Strong => style.strong = false,
                     TagEnd::Strikethrough => style.strike = false,
+                    TagEnd::Image if rich => {
+                        // On a line of its own; a badge is left out.
+                        if let Some(image) = picture.take().filter(|i| !is_badge(&i.url)) {
+                            finish(&mut cur, &mut blocks);
+                            blocks.push(image_block(image, indent(&lists, quotes), quotes > 0));
+                        }
+                    }
+                    TagEnd::Link if rich => {
+                        style.link = false;
+                        // Only an address a browser takes; a place inside the document
+                        // or its repository is not one.
+                        let web = |u: &str| u.starts_with("https://") || u.starts_with("http://");
+                        if let (Some((from, url)), Some(b)) = (link.take(), &mut cur)
+                            && web(&url)
+                        {
+                            let to = b.job.text.chars().count();
+                            b.links.push((from.min(to)..to, url));
+                        }
+                    }
                     TagEnd::Link | TagEnd::Image => style.link = false,
                     _ => {}
+                }
+            }
+            // A picture's own words are kept for when it can't be shown.
+            Event::Text(t) if picture.is_some() => {
+                if let Some(p) = &mut picture {
+                    p.alt.push_str(&t);
+                }
+            }
+            Event::Html(t) | Event::InlineHtml(t) if rich => {
+                for bit in html_bits(&t, &mut in_comment) {
+                    match bit {
+                        Bit::Text(s) => {
+                            open(&mut cur, &mut marker);
+                            if let Some(b) = &mut cur {
+                                b.job.append(&s, 0.0, format(style, false));
+                            }
+                        }
+                        Bit::Image(image) => {
+                            if !is_badge(&image.url) {
+                                finish(&mut cur, &mut blocks);
+                                blocks.push(image_block(image, indent(&lists, quotes), quotes > 0));
+                            }
+                        }
+                        Bit::Break if html_block => finish(&mut cur, &mut blocks),
+                        Bit::Break => {
+                            if let Some(b) = &mut cur {
+                                b.job.append("\n", 0.0, format(style, false));
+                            }
+                        }
+                    }
                 }
             }
             Event::Text(t) => {
@@ -339,11 +577,25 @@ pub struct Markdown {
     galleys: Vec<Option<(f32, Arc<Galley>)>>,
     /// Per block: exact once laid out, estimated before.
     heights: Vec<f32>,
+    /// Pictures are shown, links open, and HTML is read ([`Markdown::rich`]).
+    rich: bool,
 }
 
 impl Markdown {
     pub fn new(text: &str) -> Self {
         let mut m = Markdown::default();
+        m.push_str(text);
+        m
+    }
+
+    /// A document a person chose to read, such as an extension's README: with its pictures
+    /// ([`Markdown::ui_with`] asks for them), links that open in the browser, and its HTML
+    /// read for its text and pictures.
+    pub fn rich(text: &str) -> Self {
+        let mut m = Markdown {
+            rich: true,
+            ..Default::default()
+        };
         m.push_str(text);
         m
     }
@@ -362,7 +614,7 @@ impl Markdown {
         let keep = self.tops.len().saturating_sub(2);
         let (from_byte, from_block) = self.tops.get(keep).copied().unwrap_or((0, 0));
         self.source.push_str(s);
-        let (blocks, tops) = parse(&self.source[from_byte..]);
+        let (blocks, tops) = parse(&self.source[from_byte..], self.rich);
         self.tops.truncate(keep);
         self.tops.extend(
             tops.into_iter()
@@ -405,6 +657,12 @@ impl Markdown {
     /// Draws the document at the available width. Call it inside a vertical `ScrollArea`:
     /// blocks outside the clip rect are neither laid out nor drawn.
     pub fn ui(&mut self, ui: &mut Ui) {
+        self.ui_with(ui, &mut |_| Picture::Failed);
+    }
+
+    /// [`Markdown::ui`] for a rich view: `picture` is asked for each picture that comes
+    /// into view, by the address the document gives it.
+    pub fn ui_with(&mut self, ui: &mut Ui, picture: &mut dyn FnMut(&str) -> Picture) {
         let width = ui.available_width();
         let gaps = GAP * self.blocks.len().saturating_sub(1) as f32;
         let total: f32 = self.heights.iter().sum::<f32>() + gaps;
@@ -423,10 +681,16 @@ impl Markdown {
                         y + 4.5,
                         Stroke::new(1.0, theme::LINE_STRONG()),
                     );
+                } else if let Some(image) = &self.blocks[i].image {
+                    let x = rect.left() + self.left(i);
+                    self.heights[i] =
+                        paint_image(ui, image, picture(&image.url), x, y, rect.right());
+                    moved |= (self.heights[i] - h).abs() > 0.5;
                 } else {
                     let g = self.layout(ui, i, width);
                     moved |= (self.heights[i] - h).abs() > 0.5;
-                    self.paint(ui, i, rect, y, g);
+                    self.paint(ui, i, rect, y, g.clone());
+                    self.links(ui, i, rect, y, &g);
                 }
             }
             y += self.heights[i] + GAP;
@@ -465,12 +729,86 @@ impl Markdown {
             p.galley(pos2(x, y), g, Color32::PLACEHOLDER);
         }
     }
+
+    /// A rich view's links in block `i`: the hand and the address over one, and a click
+    /// opens it in the browser.
+    fn links(&self, ui: &Ui, i: usize, rect: Rect, y: f32, g: &Galley) {
+        let b = &self.blocks[i];
+        if b.links.is_empty() {
+            return;
+        }
+        let pad = if b.kind == Kind::Code { CODE_PAD } else { 0.0 };
+        let origin = pos2(rect.left() + self.left(i) + pad, y + pad);
+        let area = Rect::from_min_size(origin, g.size());
+        let resp = ui.interact(area, ui.scope_id().with(("link", i)), Sense::click());
+        let Some(at) = resp.hover_pos() else {
+            return;
+        };
+        let cursor = g.cursor_from_pos(at - origin);
+        // The nearest char is not under the pointer past the end of a line.
+        let near = g.pos_from_cursor(cursor).translate(origin.to_vec2());
+        if (near.center().x - at.x).abs() > 12.0 {
+            return;
+        }
+        if let Some((_, url)) = b
+            .links
+            .iter()
+            .find(|(chars, _)| chars.contains(&cursor.index.0))
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+            resp.on_hover_text(url);
+        }
+    }
 }
+
+/// Draws a picture at (`x`, `y`), no wider than to `right`, and returns the height it
+/// takes. While it loads, and when it can't be shown, a line of small text stands for it.
+fn paint_image(ui: &Ui, image: &Image, picture: Picture, x: f32, y: f32, right: f32) -> f32 {
+    let (texture, size) = match picture {
+        Picture::Ready(texture, size) if size.x >= 1.0 && size.y >= 1.0 => (texture, size),
+        other => {
+            let words = if image.alt.trim().is_empty() {
+                image.url.as_str()
+            } else {
+                image.alt.trim()
+            };
+            let text = match other {
+                Picture::Loading => format!("Loading the picture: {words}"),
+                _ => format!("Picture: {words}"),
+            };
+            let job = LayoutJob::simple_singleline(
+                text,
+                theme::ui_font(theme::SMALL),
+                theme::TEXT_MUTED(),
+            );
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let clip = Rect::from_min_max(pos2(x, y), pos2(right, y + IMAGE_LINE));
+            ui.painter()
+                .with_clip_rect(clip.intersect(ui.clip_rect()))
+                .galley(pos2(x, y), g, Color32::PLACEHOLDER);
+            return IMAGE_LINE;
+        }
+    };
+    // Its own size, or the width its HTML asks for; never wider than the page.
+    let w = image.width.unwrap_or(size.x).min(right - x).max(1.0);
+    let h = w * size.y / size.x;
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let at = Rect::from_min_size(pos2(x, y), vec2(w, h));
+    ui.painter().image(texture, at, uv, Color32::WHITE);
+    h
+}
+
+/// The height of the line that stands for a picture not shown.
+const IMAGE_LINE: f32 = 18.0;
 
 /// A block's height before it is laid out: its text wrapped at about 7 px per char.
 fn estimate(b: &Block, width: f32) -> f32 {
     match b.kind {
         Kind::Rule => 9.0,
+        Kind::Image => IMAGE_LINE,
         Kind::Code => b.job.text.lines().count().max(1) as f32 * 17.0 + 2.0 * CODE_PAD,
         Kind::Text => {
             let per_line = (width / 7.0).max(10.0);
@@ -521,6 +859,148 @@ mod tests {
             ]
         );
         assert!(m.blocks[7].quote);
+    }
+
+    /// A rich view (an extension's README): pictures on lines of their own, badges left out,
+    /// links that know where they go, and HTML read for its text and pictures. A plain view
+    /// of the same text keeps no picture and no link.
+    #[test]
+    fn a_rich_view_keeps_pictures_and_links_and_reads_html() {
+        let doc = "<p align=\"center\">\n  <img src=\"https://x.example/logo.png\" alt=\"Toy logo\" width=\"128\">\n</p>\n\n\
+            # Toy\n\n\
+            [![Build](https://img.shields.io/badge/build-ok-green)](https://ci.example/toy) \
+            ![count](https://x.example/count.svg)\n\n\
+            See the [docs](https://toy.example/docs) and the [notes](./NOTES.md).\n\n\
+            ![The editor](images/shot.png)\n\nAfter.\n\n\
+            <!-- a comment\nover two lines -->\n\n\
+            <b>Bold</b> &amp; <a href=\"https://toy.example\">a link</a><br>next line\n";
+        let m = Markdown::rich(doc);
+        // A block's kind and text, and its picture's address, words and width.
+        type Row<'a> = (Kind, &'a str, Option<(&'a str, &'a str, Option<f32>)>);
+        let got: Vec<Row> = m
+            .blocks
+            .iter()
+            .map(|b| {
+                let image = b.image.as_ref();
+                let image = image.map(|i| (i.url.as_str(), i.alt.as_str(), i.width));
+                (b.kind, b.job.text.as_str(), image)
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    Kind::Image,
+                    "",
+                    Some(("https://x.example/logo.png", "Toy logo", Some(128.0)))
+                ),
+                (Kind::Text, "Toy", None),
+                (Kind::Text, "See the docs and the notes.", None),
+                (
+                    Kind::Image,
+                    "",
+                    Some(("images/shot.png", "The editor", None))
+                ),
+                (Kind::Text, "After.", None),
+                (Kind::Text, "Bold & a link\nnext line", None),
+            ]
+        );
+        // A link to the web is kept with the chars it covers; one into the repository is not.
+        assert_eq!(
+            m.blocks[2].links,
+            [(8..12, "https://toy.example/docs".to_owned())]
+        );
+        // The same text, plain: the pictures' words are text, and nothing is a link.
+        let plain = Markdown::new(doc);
+        assert!(
+            plain
+                .blocks
+                .iter()
+                .all(|b| b.image.is_none() && b.links.is_empty())
+        );
+        assert!(
+            plain
+                .blocks
+                .iter()
+                .any(|b| b.job.text.contains("The editor"))
+        );
+
+        // The HTML reader alone.
+        let mut open = false;
+        assert_eq!(
+            html_bits("a <IMG SRC='x.png' alt=two&nbsp;words> b<br/>c", &mut open),
+            [
+                Bit::Text("a ".into()),
+                Bit::Image(Image {
+                    url: "x.png".into(),
+                    alt: "two&nbsp;words".into(),
+                    width: None
+                }),
+                Bit::Text(" b".into()),
+                Bit::Break,
+                Bit::Text("c".into()),
+            ]
+        );
+        assert_eq!(
+            html_bits("x <!-- hidden", &mut open),
+            [Bit::Text("x ".into())]
+        );
+        assert!(open, "the comment is still open");
+        assert_eq!(
+            html_bits("still --> y", &mut open),
+            [Bit::Text(" y".into())]
+        );
+        assert_eq!(html_bits("1 < 2", &mut open), [Bit::Text("1 < 2".into())]);
+        assert_eq!(
+            attr("img data-src=\"no\" src=\"yes\"", "src").as_deref(),
+            Some("yes")
+        );
+        for badge in [
+            "https://img.shields.io/npm/v/x",
+            "https://x.example/a.svg?style=flat",
+            "https://github.com/a/b/actions/workflows/ci.yml/badge.svg",
+        ] {
+            assert!(is_badge(badge), "{badge}");
+        }
+        assert!(!is_badge("https://x.example/shot.png"));
+    }
+
+    /// A rich view asks for the pictures in view only, and takes each one's height from it.
+    #[test]
+    fn a_rich_view_asks_for_the_pictures_in_view() {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let filler: String = (0..200).map(|i| format!("Paragraph {i}.\n\n")).collect();
+        let mut m = Markdown::rich(&format!("![top](a.png)\n\n{filler}![far](b.png)\n"));
+        let mut asked: Vec<String> = Vec::new();
+        let mut draw = |m: &mut Markdown, ready: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 800.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    m.ui_with(ui, &mut |url| {
+                        asked.push(url.to_owned());
+                        if ready {
+                            Picture::Ready(egui::TextureId::default(), vec2(1200.0, 600.0))
+                        } else {
+                            Picture::Loading
+                        }
+                    });
+                });
+            });
+            out.textures_delta.clear();
+        };
+        draw(&mut m, false);
+        assert_eq!(
+            m.heights[0], IMAGE_LINE,
+            "a line stands for it while it loads"
+        );
+        draw(&mut m, true);
+        // No wider than the page (600, less the scroll bar), with its proportions.
+        assert!((290.0..=300.0).contains(&m.heights[0]), "{}", m.heights[0]);
+        assert!(asked.iter().all(|a| a == "a.png"), "{asked:?}");
     }
 
     /// Streaming in small pieces ends with the same blocks as parsing the whole text once.

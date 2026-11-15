@@ -137,6 +137,16 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - install an extension that has code (for example a language-server extension): the view says its code doesn't run;
   - choose a file that is not a `.vsix`: the status bar says why, and nothing is installed;
   - **Uninstall** removes it, and the `.rs` file loses its Rust colours.
+- [ ] An extension's page (ADR 0020 decision 13). It was seen in pictures; nothing was clicked:
+  - search `dracula`: each result has its icon after a moment; click a result's name: its page takes the place of the code, with its icon, its facts and its README, and the README's screenshot loads;
+  - **What it gives** lists its colour theme; for an extension you know from VS Code (for example `rust-analyzer`) it counts its commands and settings under `FOR VS CODE ONLY`;
+  - **Changelog** shows the changes, or says there are none;
+  - click a link in the README, and `REPOSITORY`: the browser opens the address the tooltip showed;
+  - **Install** on the page: the button turns to `INSTALLING…`, then `INSTALLED`, and `UNINSTALL` appears; **Uninstall** removes it;
+  - Esc, the ×, and opening a file each close the page, and the file that was open is back;
+  - click an installed extension's name, and a built-in one's: the built-in page opens on **What it gives**;
+  - open a page with the network off: the page says Open VSX couldn't be reached, and the rest of the window keeps working;
+  - a README with an animated GIF: a line with the picture's words stands in its place.
 - [ ] Tooltips and the install offer (ADR 0020 decisions 4 and 12). None of this was done by hand:
   - with no Python server installed, open a `.py` file in a folder: the status bar shows `pyright not installed`;
   - rest the mouse on `def` or `await`: a card with AtomaCode's note; on the same word inside a string or a comment: no card;

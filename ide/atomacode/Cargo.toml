@@ -45,6 +45,10 @@ trash = { version = "5.3.0", default-features = false, features = ["coinit_apart
 irosashi = { version = "=0.3.1", default-features = false }
 # ADR 0020: unpacking .vsix files (vsix.rs). Already in the tree (1.1.11) through egui's png.
 flate2 = "1"
+# ADR 0020 decision 13: an extension's icon and the pictures of its README. Already in the
+# tree (0.25.10) through eframe, with png; jpeg adds zune-jpeg and zune-core, which the lock
+# file had through tiff. No other format: no crate new to the lock file.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [target."cfg(windows)".dependencies]
 # Win32_System_SystemInformation: GetLocalTime for Output's local times (output.rs).

@@ -182,6 +182,26 @@
     - **Not in a string or a comment:** the code view's token class at the word decides (`CodeView::tok_at`).
     - HTML and CSS have no keywords in this sense and have no notes.
 
+13. **An extension has a page of its own** (owner, 2026-11-15: "give a full preview of what each extension gives, images, documentations etc"). The layout is the builder's and waits for the owner's review [choice].
+    - **Where:** a click on an extension's name in the Extensions view shows its page in the place of the code, as VS Code does. The page closes with its ×, with Esc, and when a file is opened. It is shown with or without an open folder.
+    - **What is on it:** the icon, the name, the id and version, the description, a line of facts (downloads, rating, the day it was published, the licence), Install, Update or Uninstall, links to its repository, home page and issues, and three tabs:
+      - **Details:** its README, as Markdown, with its pictures;
+      - **What it gives:** what AtomaCode uses from it (languages with their file endings, the languages its grammars colour, colour themes, snippets, language servers, formatters, tasks, problem matchers), then, under `FOR VS CODE ONLY`, what it holds that only VS Code would run, counted: its program code, commands, settings, keyboard shortcuts, menu entries, views, debuggers, icon themes, task types, custom editors, notebook types and walkthroughs. This is the consequence below ("the Extensions view must say so clearly") done in full. An installed extension's themes and programs have their `Use` and `Allow` here too;
+      - **Changelog:** its `CHANGELOG.md`.
+    - **An installed extension's page is read from its folder:** `package.json` (and `package.nls.json` for its `%key%` texts), `README.md` and `CHANGELOG.md` in any case, each up to 1 MB, and the picture its `icon` names. A built-in extension's manifest is read from the program; it has no README and opens on What it gives.
+    - **A search result's page comes from Open VSX** [V: the field names were read from two real answers on 2026-11-15, `vscode.theme-monokai` and `rust-lang.rust-analyzer`]: `GET /api/{namespace}/{name}` gives `license`, `timestamp`, `averageRating`, `reviewCount`, `downloadCount`, `repository`, `homepage`, `bugs`, and under `files` the addresses of `readme`, `changelog`, `manifest` and `icon`. The README, the changelog and the manifest are then fetched, each up to 1 MB. That is up to four requests for a page, 400 ms apart as before.
+      - What the manifest gives is read with the same function as an installed one's (`ext::gives`), from its JSON as written.
+    - **Icons in the lists:** each row of the Extensions view has its extension's icon, 32px: from its folder when installed, from the search result's `files.icon` otherwise. An icon is asked for when its row comes into view.
+    - **Pictures are loaded off the UI thread, and are a trust boundary** (`openvsx.rs`):
+      - **From where:** a file inside the extension's own folder (a path that leaves it is refused, as for every manifest path), or an `https` address. Plain `http` and every other kind of address is not fetched.
+      - **How:** through the system's `curl`, as every request here (decision 5), https only, redirects too, on a thread of its own, so a slow picture never holds up a search. Requests to open-vsx.org from either thread share one 400 ms gap.
+      - **Limits:** 8 MB a file. A picture that claims more than 6,000 pixels a side is refused before its pixels are made. One larger than 1,200 × 2,400 is made smaller. At most 128 pictures and 192 MB of them are kept; past that all are let go and those on screen load again.
+      - **Formats: PNG and JPEG,** told by the file's first bytes, never by its name. They are decoded by the `image` crate, already in the build through eframe with `png`; `jpeg` adds its `zune-jpeg` decoder, which the lock file already held through `tiff`. No crate is new to the lock file [V: `Cargo.lock` gained three dependency lines].
+      - **GIF, WebP and SVG are not shown** [choice]: each would add crates new to the lock file (`gif`, `image-webp`, an SVG renderer), which is the owner's to approve (`AGENTS.md`). A picture that can't be shown is a line of small text with its own words. Badges (an SVG, or an address of a known badge service) are left out with no word.
+    - **This is a new kind of network request.** Until now AtomaCode asked only open-vsx.org, and GitHub for luau-lsp's definitions. A README's pictures are on hosts the extension's author chose (most often GitHub's), and showing a page asks those hosts, as a browser showing the same page on open-vsx.org would. Nothing is asked until a page's README is on screen, and only for the pictures in view. `curl` sends its own `User-Agent` and no cookie.
+    - **Markdown gained a rich view** (`markdown.rs`, `Markdown::rich`) for a document the user chose to read: pictures, links that open in the browser (web addresses only; the address shows on hover), and HTML read for its text, its `<img>` and its line ends, with every other tag dropped. Nothing in a README is run. Agent messages and hovers stay plain: nothing in them is fetched or opened.
+    - **Not in this step:** GIF, WebP and SVG pictures; a picture cache on disk; the README of a version other than the newest; the reviews; a page's settings and commands listed by name; an installed extension's rating and downloads (its page asks the registry nothing).
+
 ## Build order
 
 - **M14a, grammar highlighting:** the extension model (reading installed folders), the language registry, `grammar.rs`, the code view on either lexer, comment tokens from extensions. Extensions are installed by hand in this step.
@@ -208,6 +228,7 @@ Each step ends with tests, the benchmark where the code view changes, a STATUS e
 - Thousands of existing extensions install, but only their data works. The Extensions view must say so clearly, or users will expect VS Code's behaviour.
 - The `atomacode` manifest entries become a format others write against. Changing them later breaks their extensions.
 - AtomaCode starts to make network requests the user did not type as a command: Open VSX search, as the user types in the Extensions view. Nothing is fetched until that view is used.
+- Since decision 13, showing an extension's page also asks the hosts of the pictures in its README.
 
 ## Out of scope
 

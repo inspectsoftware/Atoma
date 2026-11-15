@@ -1,27 +1,44 @@
-//! The Open VSX registry (ADR 0020 decision 5): searching it, and installing from it.
+//! The Open VSX registry (ADR 0020 decisions 5 and 13): searching it, installing from it,
+//! and an extension's page: its details, its README and the pictures in it.
 //!
-//! Requests go through the system's `curl` (as ADR 0012 decision 9 does), on one worker
-//! thread, at least 400 ms apart: Open VSX allows under 3 requests a second. Nothing is
-//! asked until the Extensions view searches or installs. The Microsoft Marketplace is never
-//! contacted.
+//! Requests go through the system's `curl` (as ADR 0012 decision 9 does), off the UI
+//! thread. Those to open-vsx.org are at least 400 ms apart, whichever thread makes them:
+//! Open VSX allows under 3 requests a second. Nothing is asked until the Extensions view
+//! searches, installs or shows a page. The Microsoft Marketplace is never contacted.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use crate::ext::Gift;
+use crate::markdown::Picture;
 use crate::vsix::Installed;
 
+const SITE: &str = "https://open-vsx.org/";
 const API: &str = "https://open-vsx.org/api";
-/// The least time between two requests.
+/// The least time between two requests to the registry.
 const GAP: Duration = Duration::from_millis(400);
 /// Search results asked for at once.
 const PAGE: usize = 30;
-/// Most bytes of a JSON answer, and of one download.
+/// Most bytes of a JSON answer, of a README or a changelog, and of one picture.
 const MAX_JSON: u64 = 8 << 20;
-const MAX_DOWNLOAD: &str = "536870912";
+const MAX_TEXT: u64 = 1 << 20;
+const MAX_PICTURE: u64 = 8 << 20;
+/// Most bytes of an extension's download.
+const MAX_DOWNLOAD: u64 = 512 << 20;
+/// A picture wider or taller than this is not decoded, and one decoded is shown no larger
+/// than `SHOWN`: a README's screenshot, not a poster.
+const MAX_SIDE: u32 = 6000;
+const SHOWN: (u32, u32) = (1200, 2400);
+/// The pictures kept at once, and their bytes as textures. Past either, all are let go and
+/// those on screen load again.
+const MAX_PICTURES: usize = 128;
+const MAX_PICTURE_BYTES: usize = 192 << 20;
 
 /// One search result.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +52,8 @@ pub struct Found {
     /// Its namespace has a verified owner on Open VSX.
     pub verified: bool,
     pub deprecated: bool,
+    /// Where its icon is, when it has one.
+    pub icon: Option<String>,
 }
 
 impl Found {
@@ -61,6 +80,45 @@ struct RawFound {
     verified: bool,
     #[serde(default)]
     deprecated: bool,
+    #[serde(default)]
+    files: RawFiles,
+}
+
+/// The addresses of an extension's files, of which a page uses these.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawFiles {
+    icon: Option<String>,
+    readme: Option<String>,
+    changelog: Option<String>,
+    manifest: Option<String>,
+}
+
+/// An address the registry gave, if it is one curl may be given: `https`, and no option.
+fn web(url: Option<String>) -> Option<String> {
+    url.filter(|u| {
+        u.starts_with("https://") && !u.contains(|c: char| c.is_whitespace() || c.is_control())
+    })
+}
+
+impl RawFound {
+    fn found(self) -> Found {
+        Found {
+            title: if self.display_name.is_empty() {
+                self.name.clone()
+            } else {
+                self.display_name
+            },
+            namespace: self.namespace,
+            name: self.name,
+            version: self.version,
+            description: self.description,
+            downloads: self.download_count,
+            verified: self.verified,
+            deprecated: self.deprecated,
+            icon: web(self.files.icon),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -79,25 +137,61 @@ pub type Results = Result<(Vec<Found>, u64), String>;
 pub fn parse_search(json: &str) -> Results {
     let raw: RawSearch = serde_json::from_str(json)
         .map_err(|e| format!("Open VSX sent an answer AtomaCode can't read: {e}"))?;
-    let found = raw
-        .extensions
-        .into_iter()
-        .map(|r| Found {
-            title: if r.display_name.is_empty() {
-                r.name.clone()
-            } else {
-                r.display_name
-            },
-            namespace: r.namespace,
-            name: r.name,
-            version: r.version,
-            description: r.description,
-            downloads: r.download_count,
-            verified: r.verified,
-            deprecated: r.deprecated,
-        })
-        .collect();
+    let found = raw.extensions.into_iter().map(RawFound::found).collect();
     Ok((found, raw.total_size))
+}
+
+/// An extension's page as Open VSX gives it (ADR 0020 decision 13).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Details {
+    /// The registry's newest word on what a search result holds.
+    pub found: Found,
+    pub licence: String,
+    /// The day this version was published, as `2026-11-14`.
+    pub updated: String,
+    /// The average of its ratings, and how many there are.
+    pub rating: Option<(f32, u64)>,
+    /// Its repository, home page and issues, by name.
+    pub links: Vec<(&'static str, String)>,
+    /// Its README and its changelog, as Markdown, and what its manifest gives. Filled from
+    /// the files below, once they are fetched.
+    pub readme: Option<String>,
+    pub changelog: Option<String>,
+    pub gives: Vec<Gift>,
+    /// The picture key of its icon.
+    pub icon: Option<String>,
+    /// Where its README, its changelog and its `package.json` are.
+    files: [Option<String>; 3],
+}
+
+/// Reads an extension's metadata (`GET /api/{namespace}/{name}`). Its files are not
+/// fetched yet.
+pub fn parse_details(metadata: &str) -> Result<Details, String> {
+    let unreadable =
+        |e: serde_json::Error| format!("Open VSX sent an answer AtomaCode can't read: {e}");
+    let v: serde_json::Value = serde_json::from_str(metadata).map_err(unreadable)?;
+    let raw: RawFound = serde_json::from_value(v.clone()).map_err(unreadable)?;
+    let files: RawFiles = serde_json::from_value(v["files"].clone()).unwrap_or_default();
+    let rating = v["averageRating"].as_f64().zip(v["reviewCount"].as_u64());
+    Ok(Details {
+        icon: web(files.icon),
+        files: [web(files.readme), web(files.changelog), web(files.manifest)],
+        found: raw.found(),
+        licence: v["license"].as_str().unwrap_or_default().to_owned(),
+        updated: v["timestamp"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(10)
+            .collect(),
+        rating: rating
+            .filter(|r| r.1 > 0)
+            .map(|(stars, by)| (stars as f32, by)),
+        links: crate::ext::links(&v),
+        readme: None,
+        changelog: None,
+        gives: Vec::new(),
+    })
 }
 
 /// The registry's name for this machine's kind of build.
@@ -169,8 +263,33 @@ fn metadata_url(namespace: &str, name: &str) -> Result<String, String> {
     }
 }
 
+/// Waits for this thread's turn to ask the registry: [`GAP`] after the request before it,
+/// whichever thread made that one.
+fn turn() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(wait) = last.and_then(|t| GAP.checked_sub(t.elapsed())) {
+        std::thread::sleep(wait);
+    }
+    *last = Some(Instant::now());
+}
+
 /// Fetches `url` with curl: into `to`, or as text when `to` is `None`. Blocks.
 fn fetch(url: &str, to: Option<&Path>) -> Result<String, String> {
+    let max = if to.is_some() { MAX_DOWNLOAD } else { MAX_JSON };
+    fetch_bytes(url, to, max).map(|body| String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Fetches `url` with curl, at most `max` bytes of it: into `to`, or as the bytes when `to`
+/// is `None`. Blocks. A request to the registry waits for its [`turn`].
+fn fetch_bytes(url: &str, to: Option<&Path>, max: u64) -> Result<Vec<u8>, String> {
+    // It becomes a curl argument: a web address, never an option or a file.
+    if !url.starts_with("https://") || url.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err("it is not an https address".to_owned());
+    }
+    if url.starts_with(SITE) {
+        turn();
+    }
     let mut cmd = crate::proc::command("curl")
         .map_err(|_| "curl was not found on PATH, so Open VSX can't be reached.".to_owned())?;
     // HTTPS only, redirects too (downloads move to openvsx.eclipsecontent.org). A stalled
@@ -178,7 +297,7 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<String, String> {
     cmd.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https"])
         .args(["--retry", "1", "--connect-timeout", "20"])
         .args(["--speed-limit", "1024", "--speed-time", "30"])
-        .args(["--max-filesize", MAX_DOWNLOAD]);
+        .args(["--max-filesize", &max.to_string()]);
     match to {
         Some(path) => cmd.arg("-o").arg(path).stdout(std::process::Stdio::null()),
         None => cmd.stdout(std::process::Stdio::piped()),
@@ -189,14 +308,14 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<String, String> {
     let mut p = crate::proc::Proc::spawn(cmd).map_err(|e| format!("Couldn't run curl: {e}"))?;
     let mut body = Vec::new();
     if let Some(out) = p.child().stdout.take() {
-        let _ = out.take(MAX_JSON).read_to_end(&mut body);
+        let _ = out.take(max).read_to_end(&mut body);
     }
     let mut err = String::new();
     if let Some(mut s) = p.child().stderr.take() {
         let _ = s.read_to_string(&mut err);
     }
     if p.child().wait().is_ok_and(|s| s.success()) {
-        Ok(String::from_utf8_lossy(&body).into_owned())
+        Ok(body)
     } else {
         let line = err.trim().lines().next().unwrap_or("curl failed");
         Err(format!("Open VSX couldn't be reached: {line}"))
@@ -207,7 +326,6 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<String, String> {
 fn install(namespace: &str, name: &str, dir: &Path) -> Result<Installed, String> {
     let metadata = fetch(&metadata_url(namespace, name)?, None)?;
     let url = download_url(&metadata)?;
-    std::thread::sleep(GAP);
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
     // A file, and a name with a dot first: `ext::scan` reads folders only.
     let file = dir.join(format!(".download-{}.vsix", std::process::id()));
@@ -225,6 +343,60 @@ fn install(namespace: &str, name: &str, dir: &Path) -> Result<Installed, String>
     Ok(done)
 }
 
+/// Fetches what an extension's page shows: its metadata, then its README, its changelog
+/// and its `package.json`. A file that can't be fetched is left out.
+fn details(namespace: &str, name: &str) -> Result<Details, String> {
+    let mut d = parse_details(&fetch(&metadata_url(namespace, name)?, None)?)?;
+    let text = |url: &Option<String>| -> Option<String> {
+        let body = fetch_bytes(url.as_deref()?, None, MAX_TEXT).ok()?;
+        Some(String::from_utf8_lossy(&body).into_owned())
+    };
+    d.readme = text(&d.files[0]);
+    d.changelog = text(&d.files[1]);
+    let manifest =
+        text(&d.files[2]).and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok());
+    d.gives = crate::ext::gives(&manifest.unwrap_or_default(), &serde_json::Value::Null);
+    Ok(d)
+}
+
+/// A picture's bytes as an image egui can show: PNG or JPEG, told by its first bytes, never
+/// by its name. One wider or taller than [`SHOWN`] is made smaller.
+pub fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(u64::from(MAX_SIDE) * u64::from(MAX_SIDE) * 4);
+    reader.limits(limits);
+    let mut image = reader.decode().map_err(|e| e.to_string())?;
+    if image.width() > SHOWN.0 || image.height() > SHOWN.1 {
+        image = image.resize(SHOWN.0, SHOWN.1, image::imageops::FilterType::Triangle);
+    }
+    let rgba = image.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        size,
+        rgba.as_raw(),
+    ))
+}
+
+/// Loads the picture `key` names: `file:` and a path, or an `https` address. Blocks.
+fn load_picture(key: &str) -> Result<egui::ColorImage, String> {
+    let bytes = match key.strip_prefix("file:") {
+        Some(path) => {
+            let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+            if size > MAX_PICTURE {
+                return Err("the file is too large".to_owned());
+            }
+            std::fs::read(path).map_err(|e| e.to_string())?
+        }
+        None => fetch_bytes(key, None, MAX_PICTURE)?,
+    };
+    decode(&bytes)
+}
+
 /// What the worker is asked.
 enum Request {
     Search(String),
@@ -232,6 +404,10 @@ enum Request {
         namespace: String,
         name: String,
         dir: PathBuf,
+    },
+    Page {
+        namespace: String,
+        name: String,
     },
 }
 
@@ -242,28 +418,67 @@ pub enum Reply {
     Found(String, Results),
     /// `namespace.name` and how its install went.
     Installed(String, Result<Installed, String>),
+    /// `namespace.name` and what its page shows.
+    Page(String, Result<Box<Details>, String>),
 }
 
-/// The worker thread and its two channels. It starts on first use.
+/// A picture asked for: on its way, shown, or not to be had.
+enum Slot {
+    Loading,
+    Ready(egui::TextureHandle),
+    Failed,
+}
+
+type Loaded = (String, Result<egui::ColorImage, String>);
+
+/// The two worker threads and their channels: one for the registry's answers, one for
+/// pictures, so a slow picture never holds up a search. Each starts on first use.
 pub struct Registry {
     tx: Option<Sender<Request>>,
     rx: Receiver<Reply>,
     replies: Sender<Reply>,
     ctx: egui::Context,
+    /// The pictures asked for, by their key, and the bytes of those shown as textures.
+    pictures: HashMap<String, Slot>,
+    picture_bytes: usize,
+    picture_tx: Option<Sender<String>>,
+    picture_rx: Receiver<Loaded>,
+    loaded: Sender<Loaded>,
+    /// Asks for nothing and has no picture: for tests that only draw.
+    offline: bool,
 }
 
 impl Registry {
     pub fn new(ctx: &egui::Context) -> Self {
         let (replies, rx) = channel();
+        let (loaded, picture_rx) = channel();
         Registry {
             tx: None,
             rx,
             replies,
             ctx: ctx.clone(),
+            pictures: HashMap::new(),
+            picture_bytes: 0,
+            picture_tx: None,
+            picture_rx,
+            loaded,
+            offline: false,
+        }
+    }
+
+    /// A registry that asks for nothing.
+    #[cfg(test)]
+    pub fn offline(ctx: &egui::Context) -> Self {
+        Registry {
+            offline: true,
+            ..Self::new(ctx)
         }
     }
 
     fn send(&mut self, request: Request) {
+        if self.offline {
+            return;
+        }
         let tx = self.tx.get_or_insert_with(|| {
             let (tx, requests) = channel::<Request>();
             let (replies, ctx) = (self.replies.clone(), self.ctx.clone());
@@ -288,16 +503,82 @@ impl Registry {
         });
     }
 
-    /// The answers that arrived since the last call.
-    pub fn poll(&self) -> Vec<Reply> {
+    /// Asks for what the page of this search result shows; [`Reply::Page`] answers.
+    pub fn page(&mut self, found: &Found) {
+        self.send(Request::Page {
+            namespace: found.namespace.clone(),
+            name: found.name.clone(),
+        });
+    }
+
+    /// The picture `key` names, asked for on first use: `file:` and a path, or an `https`
+    /// address. Anything else is not a picture. It is loaded and decoded off the UI thread.
+    pub fn picture(&mut self, key: &str) -> Picture {
+        match self.pictures.get(key) {
+            Some(Slot::Ready(t)) => return Picture::Ready(t.id(), t.size_vec2()),
+            Some(Slot::Loading) => return Picture::Loading,
+            Some(Slot::Failed) => return Picture::Failed,
+            None => {}
+        }
+        let web = key.starts_with("https://")
+            && key.len() < 2048
+            && !key.contains(|c: char| c.is_whitespace() || c.is_control());
+        if self.offline || !(web || key.starts_with("file:")) {
+            return Picture::Failed;
+        }
+        if self.pictures.len() >= MAX_PICTURES || self.picture_bytes >= MAX_PICTURE_BYTES {
+            // shortcut: all go at once, and those on screen load again; keep the newest
+            // ones instead if this is ever seen.
+            self.pictures.clear();
+            self.picture_bytes = 0;
+        }
+        let tx = self.picture_tx.get_or_insert_with(|| {
+            let (tx, keys) = channel::<String>();
+            let (loaded, ctx) = (self.loaded.clone(), self.ctx.clone());
+            std::thread::Builder::new()
+                .name("pictures".into())
+                .spawn(move || {
+                    for key in keys {
+                        let image = load_picture(&key);
+                        if loaded.send((key, image)).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                })
+                .ok();
+            tx
+        });
+        let _ = tx.send(key.to_owned());
+        self.pictures.insert(key.to_owned(), Slot::Loading);
+        Picture::Loading
+    }
+
+    /// The answers that arrived since the last call. The pictures that arrived become
+    /// textures here.
+    pub fn poll(&mut self) -> Vec<Reply> {
+        for (key, image) in self.picture_rx.try_iter() {
+            // One let go since it was asked for is not kept.
+            let Some(slot) = self.pictures.get_mut(&key) else {
+                continue;
+            };
+            *slot = match image {
+                Ok(image) => {
+                    self.picture_bytes += image.pixels.len() * 4;
+                    let options = egui::TextureOptions::LINEAR;
+                    Slot::Ready(self.ctx.load_texture(key, image, options))
+                }
+                Err(_) => Slot::Failed,
+            };
+        }
         self.rx.try_iter().collect()
     }
 }
 
 fn worker(requests: &Receiver<Request>, replies: &Sender<Reply>, ctx: &egui::Context) {
-    let mut last: Option<Instant> = None;
     while let Ok(first) = requests.recv() {
-        // Everything waiting: installs all run, and of the searches only the newest.
+        // Everything waiting: installs and pages all run, and of the searches only the
+        // newest.
         let mut waiting: Vec<Request> = std::iter::once(first).chain(requests.try_iter()).collect();
         let newest = waiting
             .iter()
@@ -308,9 +589,6 @@ fn worker(requests: &Receiver<Request>, replies: &Sender<Reply>, ctx: &egui::Con
             !matches!(r, Request::Search(_)) || Some(i - 1) == newest
         });
         for request in waiting {
-            if let Some(wait) = last.and_then(|t| GAP.checked_sub(t.elapsed())) {
-                std::thread::sleep(wait);
-            }
             let reply = match request {
                 Request::Search(query) => {
                     let found =
@@ -325,8 +603,11 @@ fn worker(requests: &Receiver<Request>, replies: &Sender<Reply>, ctx: &egui::Con
                     let done = install(&namespace, &name, &dir);
                     Reply::Installed(format!("{namespace}.{name}"), done)
                 }
+                Request::Page { namespace, name } => {
+                    let page = details(&namespace, &name).map(Box::new);
+                    Reply::Page(format!("{namespace}.{name}"), page)
+                }
             };
-            last = Some(Instant::now());
             if replies.send(reply).is_err() {
                 return;
             }
@@ -334,7 +615,6 @@ fn worker(requests: &Receiver<Request>, replies: &Sender<Reply>, ctx: &egui::Con
         }
     }
 }
-
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -347,14 +627,15 @@ pub mod tests {
       {"url":"https://open-vsx.org/api/vscode/rust","files":{"download":"https://open-vsx.org/api/vscode/rust/1.95.3/file/vscode.rust-1.95.3.vsix"},"name":"rust","namespace":"vscode","version":"1.95.3","timestamp":"2024-12-10T11:10:12.390996Z","verified":true,"downloadCount":324755,"displayName":"Rust Language Basics (built-in)","description":"Provides syntax highlighting and bracket matching in Rust files.","deprecated":false},
       {"name":"bare","namespace":"someone"}]}"#;
 
-    /// The real registry, through the worker: a search, then an install of the smallest
-    /// extension there is. It makes three requests to open-vsx.org.
+    /// The real registry, through the workers: a search, an install of the smallest
+    /// extension there is, then a page with its README and its icon. It makes eight requests
+    /// to open-vsx.org.
     #[test]
     #[ignore = "contacts open-vsx.org: run by hand"]
     fn searches_and_installs_from_open_vsx() {
         let t = crate::ext::tests::Temp::new("openvsx-real");
         let mut registry = Registry::new(&egui::Context::default());
-        let wait = |registry: &Registry| {
+        let wait = |registry: &mut Registry| {
             let until = Instant::now() + Duration::from_secs(90);
             loop {
                 if let Some(reply) = registry.poll().pop() {
@@ -366,7 +647,7 @@ pub mod tests {
         };
         let started = Instant::now();
         registry.search("rust language basics");
-        let Reply::Found(query, found) = wait(&registry) else {
+        let Reply::Found(query, found) = wait(&mut registry) else {
             panic!("a search answers with results");
         };
         let (found, total) = found.unwrap();
@@ -380,7 +661,7 @@ pub mod tests {
             .find(|f| f.id() == "vscode.rust")
             .expect("vscode.rust is among the results");
         registry.install(rust, &t.0);
-        let Reply::Installed(id, done) = wait(&registry) else {
+        let Reply::Installed(id, done) = wait(&mut registry) else {
             panic!("an install answers with its outcome");
         };
         let done = done.unwrap();
@@ -397,6 +678,49 @@ pub mod tests {
             !t.0.join(format!(".download-{}.vsix", std::process::id()))
                 .exists()
         );
+
+        // A page: the details, the README, what the manifest gives, and the icon.
+        let started = Instant::now();
+        registry.search("rust-analyzer");
+        let Reply::Found(_, found) = wait(&mut registry) else {
+            panic!("a search answers with results");
+        };
+        let (found, _) = found.unwrap();
+        let ra = found
+            .iter()
+            .find(|f| f.id() == "rust-lang.rust-analyzer")
+            .expect("rust-analyzer is among the results");
+        let icon = ra.icon.clone().expect("a search result names its icon");
+        registry.page(ra);
+        let Reply::Page(id, page) = wait(&mut registry) else {
+            panic!("a page answers with its details");
+        };
+        let page = page.unwrap();
+        println!(
+            "  page of {id} {}: README {} bytes, changelog {:?}, {} sections, in {:?}",
+            page.found.version,
+            page.readme.as_ref().map_or(0, String::len),
+            page.changelog.as_ref().map(String::len),
+            page.gives.len(),
+            started.elapsed()
+        );
+        assert!(page.readme.is_some_and(|r| r.contains("rust-analyzer")));
+        assert!(
+            page.gives
+                .iter()
+                .any(|g| !g.used && g.lines.iter().any(|l| l.ends_with("commands")))
+        );
+        let until = Instant::now() + Duration::from_secs(60);
+        let size = loop {
+            let _ = registry.poll();
+            match registry.picture(&icon) {
+                Picture::Ready(_, size) => break size,
+                Picture::Failed => panic!("the icon didn't load"),
+                Picture::Loading => assert!(Instant::now() < until, "no icon in 60 s"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        println!("  icon {size:?} in {:?}", started.elapsed());
     }
 
     #[test]
@@ -477,5 +801,171 @@ pub mod tests {
         for (ns, name) in [("a/b", "c"), ("a", "../x"), ("", "x"), ("a", "x?y=1")] {
             assert!(metadata_url(ns, name).is_err(), "{ns} {name}");
         }
+    }
+
+    /// What open-vsx.org sent on 2026-11-15 for `GET /api/rust-lang/rust-analyzer`, with
+    /// the fields AtomaCode doesn't read cut, and a changelog address added for the test.
+    pub const DETAILS: &str = r#"{"namespaceUrl":"https://open-vsx.org/api/rust-lang","reviewsUrl":"https://open-vsx.org/api/rust-lang/rust-analyzer/reviews",
+      "files":{"download":"https://open-vsx.org/api/rust-lang/rust-analyzer/0.4.3119/file/rust-lang.rust-analyzer-0.4.3119.vsix",
+               "manifest":"https://open-vsx.org/api/rust-lang/rust-analyzer/0.4.3119/file/package.json",
+               "icon":"https://open-vsx.org/api/rust-lang/rust-analyzer/0.4.3119/file/icon.png",
+               "readme":"https://open-vsx.org/api/rust-lang/rust-analyzer/0.4.3119/file/README.md",
+               "changelog":"http://open-vsx.org/api/rust-lang/rust-analyzer/0.4.3119/file/CHANGELOG.md",
+               "license":"https://open-vsx.org/api/rust-lang/rust-analyzer/0.4.3119/file/LICENSE.txt"},
+      "name":"rust-analyzer","namespace":"rust-lang","version":"0.4.3119","preRelease":true,
+      "publishedBy":{"loginName":"rust-lang-owner"},"verified":true,"namespaceDisplayName":"rust-lang",
+      "timestamp":"2026-11-15T00:49:37.498056Z","displayName":"rust-analyzer",
+      "description":"Rust language support for Visual Studio Code","engines":{"vscode":"^1.93.0"},
+      "categories":["Formatters","Programming Languages"],"license":"MIT OR Apache-2.0",
+      "homepage":"https://rust-analyzer.github.io/","repository":"https://github.com/rust-lang/rust-analyzer.git",
+      "bugs":"https://github.com/rust-lang/rust-analyzer/issues","averageRating":4.521739130434782,
+      "downloadCount":7736031,"reviewCount":23,"deprecated":false,"downloadable":true}"#;
+
+    #[test]
+    fn reads_an_extensions_details() {
+        let d = parse_details(DETAILS).unwrap();
+        assert_eq!(d.found.id(), "rust-lang.rust-analyzer");
+        assert_eq!(
+            (
+                d.found.version.as_str(),
+                d.found.downloads,
+                d.found.verified
+            ),
+            ("0.4.3119", 7_736_031, true)
+        );
+        assert_eq!(d.licence, "MIT OR Apache-2.0");
+        assert_eq!(d.updated, "2026-11-15");
+        assert_eq!(
+            d.rating.map(|r| (format!("{:.1}", r.0), r.1)),
+            Some(("4.5".into(), 23))
+        );
+        let icon = "https://open-vsx.org/api/rust-lang/rust-analyzer/0.4.3119/file/icon.png";
+        assert_eq!(d.icon.as_deref(), Some(icon));
+        assert_eq!(d.found.icon.as_deref(), Some(icon));
+        assert_eq!(
+            d.links,
+            [
+                (
+                    "Repository",
+                    "https://github.com/rust-lang/rust-analyzer".to_owned()
+                ),
+                ("Home page", "https://rust-analyzer.github.io/".to_owned()),
+                (
+                    "Issues",
+                    "https://github.com/rust-lang/rust-analyzer/issues".to_owned()
+                ),
+            ]
+        );
+        // The files to fetch: an address that is not https is not one.
+        assert!(
+            d.files[0]
+                .as_deref()
+                .is_some_and(|u| u.ends_with("/README.md"))
+        );
+        assert_eq!(d.files[1], None, "the changelog's address is plain http");
+        assert!(
+            d.files[2]
+                .as_deref()
+                .is_some_and(|u| u.ends_with("/package.json"))
+        );
+        assert!(
+            d.readme.is_none() && d.gives.is_empty(),
+            "nothing is fetched yet"
+        );
+        // No ratings yet is no rating; an answer that is not JSON is said.
+        let unrated = DETAILS.replace("\"reviewCount\":23", "\"reviewCount\":0");
+        assert_eq!(parse_details(&unrated).unwrap().rating, None);
+        assert!(parse_details("<html>").unwrap_err().contains("can't read"));
+        assert!(parse_details("{}").is_err(), "an extension has a name");
+    }
+
+    /// A picture file as bytes.
+    fn encoded(width: u32, height: u32, format: image::ImageFormat) -> Vec<u8> {
+        let pixels = image::RgbImage::from_fn(width, height, |x, _| image::Rgb([x as u8, 40, 200]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut bytes, format).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn decodes_png_and_jpeg_and_nothing_else() {
+        let png = decode(&encoded(4, 2, image::ImageFormat::Png)).unwrap();
+        assert_eq!(png.size, [4, 2]);
+        assert_eq!(png.pixels[1], egui::Color32::from_rgb(1, 40, 200));
+        assert_eq!(
+            decode(&encoded(16, 8, image::ImageFormat::Jpeg))
+                .unwrap()
+                .size,
+            [16, 8]
+        );
+        // One too large for a page is made smaller, with its proportions.
+        let wide = decode(&encoded(2400, 20, image::ImageFormat::Png)).unwrap();
+        assert_eq!(wide.size, [1200, 10]);
+        // A GIF, an SVG, a web page and a cut-off file are not pictures.
+        let png_bytes = encoded(4, 2, image::ImageFormat::Png);
+        for bad in [
+            &b"GIF89a\x01\x00\x01\x00\x80\x00\x00"[..],
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+            b"<html>not found</html>",
+            &png_bytes[..20],
+            b"",
+        ] {
+            assert!(decode(bad).is_err());
+        }
+        // A picture that claims a huge size is refused before its pixels are made.
+        let mut huge = encoded(4, 2, image::ImageFormat::Png);
+        huge[16..24].copy_from_slice(&[0, 0, 0x4e, 0x20, 0, 0, 0x4e, 0x20]);
+        assert!(decode(&huge).is_err(), "20000 by 20000");
+    }
+
+    /// A picture is loaded off the UI thread and becomes a texture; a key that is no
+    /// picture, a missing file and an offline registry give none, and ask for nothing.
+    #[test]
+    fn a_picture_loads_from_a_file_once() {
+        let t = crate::ext::tests::Temp::new("pictures");
+        let file = t.0.join("icon.png");
+        std::fs::write(&file, encoded(8, 6, image::ImageFormat::Png)).unwrap();
+        let ctx = egui::Context::default();
+        let mut registry = Registry::new(&ctx);
+        let wait = |registry: &mut Registry, key: &str| {
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                let _ = registry.poll();
+                match registry.picture(key) {
+                    Picture::Loading => {}
+                    done => return done,
+                }
+                assert!(Instant::now() < until, "the picture didn't load");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let key = format!("file:{}", file.display());
+        assert!(matches!(registry.picture(&key), Picture::Loading));
+        let Picture::Ready(_, size) = wait(&mut registry, &key) else {
+            panic!("the file is a picture");
+        };
+        assert_eq!(size, egui::vec2(8.0, 6.0));
+        assert_eq!(registry.picture_bytes, 8 * 6 * 4);
+        let missing = format!("file:{}", t.0.join("none.png").display());
+        assert!(matches!(wait(&mut registry, &missing), Picture::Failed));
+        for not_one in [
+            "http://plain.example/a.png",
+            "ftp://x/a.png",
+            "a.png",
+            "https://a b/c.png",
+        ] {
+            assert!(
+                matches!(registry.picture(not_one), Picture::Failed),
+                "{not_one}"
+            );
+        }
+        assert_eq!(
+            registry.pictures.len(),
+            2,
+            "only the two files were asked for"
+        );
+        let mut offline = Registry::offline(&ctx);
+        assert!(matches!(offline.picture(&key), Picture::Failed));
+        assert!(offline.picture_tx.is_none() && offline.tx.is_none());
     }
 }

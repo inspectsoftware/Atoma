@@ -503,6 +503,7 @@ dependencies = [
  "getrandom 0.3.4",
  "globset",
  "ignore",
+ "image",
  "imara-diff",
  "irosashi",
  "libc",
@@ -2021,6 +2022,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

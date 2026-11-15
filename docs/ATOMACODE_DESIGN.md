@@ -1563,7 +1563,45 @@ For such an extension the "what is used" line reads `Language servers: {names}` 
 
 A built-in extension (ADR 0020 decision 11) comes after the installed ones. In place of the pill it has `Built into AtomaCode.` in small text.muted. `INSTALLED · {n}` counts the installed ones only, and the empty text shows while only built-in ones are listed.
 
-The list scrolls. Nothing in a row is clickable except its pill.
+The list scrolls.
+
+**Icons and the name (ADR 0020 decision 13, owner request, 2026-11-15).** Every row, installed or a result, starts with the extension's icon in a 32px square at the left of its name and id lines: the picture, whole and centred, once it has loaded; until then, and for an extension with no icon, the Extensions glyph in text.gutter on a bg.raised square. An icon is asked for when its row comes into view. The name is a link: the pointing hand over it, the tooltip `Show its page`, and a click shows the extension's page. (Until 2026-11-15 nothing in a row was clickable except its pills.)
+
+**An extension's page.** It takes the place of the code, tabs and all, with or without an open folder. It closes with its ×, with Esc while no field has the focus, and when a file is opened.
+
+```
++--------------------------------------------------------------------------------+
+| [icon]  Dracula Colorful                                     (20px semibold) × |
+|  64px   nszihan.vscode-dracula-colorful · 2.2.2              (12px muted)      |
+|         A vibrant variant of Dracula theme with…             (13px secondary)  |
+|         24.4K downloads · updated 2026-10-23 · Apache-2.0    (12px muted)      |
+|         [INSTALL] REPOSITORY  HOME PAGE  ISSUES                                |
+|                                                                                |
+| [DETAILS] [WHAT IT GIVES] [CHANGELOG]                                          |
++--------------------------------------------------------------------------------+
+| the tab: the README with its pictures, at most 860px wide                      |
++--------------------------------------------------------------------------------+
+```
+
+- **Head,** bg.panel, padding 24 × 16, over a 1px line.hairline:
+  - the icon in a 64px square, as in a row;
+  - the name in 20px semibold text.primary; at the far right a 24px × in text.muted (text.primary on hover), tooltip `Close this page (Esc)`;
+  - `{id} · {version}` in 12px text.muted; the description in 13px text.secondary;
+  - **the facts,** in 12px text.muted, joined with ` · `: `{count} downloads`, `rated {4.5} by {n}` when it has ratings, `updated {yyyy-mm-dd}`, the licence. An installed extension's page has its licence, and `Built into AtomaCode` first for a built-in one;
+  - in 12px warn, as they apply: `Its publisher isn't verified by Open VSX.`, `Deprecated by its publisher.`, `Has code that AtomaCode doesn't run. See What it gives.`;
+  - **the buttons,** 6px below, 6px apart: for a search result a primary `INSTALL`, a primary `UPDATE` when another version is installed, a disabled `INSTALLED`, or a disabled `INSTALLING…`; `UNINSTALL` (outlined) when it is installed and not built in; then a ghost pill per place on the web, `REPOSITORY`, `HOME PAGE`, `ISSUES`, with the address as its tooltip. A click opens it in the browser.
+  - **the tabs,** 12px below: `DETAILS`, `WHAT IT GIVES`, `CHANGELOG`; the one shown is the primary pill, the others outlined. A page with no README opens on `WHAT IT GIVES`.
+- **The tab** scrolls, padding 24 × 16, its text at most 860px wide.
+  - **While Open VSX is asked:** `Asking open-vsx.org…` in 12px text.muted. **When it can't answer:** the reason in 12px error.
+  - **Details and Changelog:** the document as Markdown (§4.26's blocks), in a rich view:
+    - a picture is on a line of its own, at its own size or the width its HTML asks for, never wider than the text. While it loads: `Loading the picture: {its words}` in 12px text.muted. When it can't be shown (a GIF, a WebP, an address that is not `https`): `Picture: {its words}`. A badge is left out;
+    - a link to the web is link-coloured and underlined; over it the pointing hand and the address as a tooltip; a click opens it in the browser;
+    - HTML is shown as its text, with its `<img>` as pictures.
+    - With none: `It has no README.` or `It has no changelog.` in 12px text.muted.
+  - **What it gives:**
+    - the micro label `ATOMACODE USES`, then a block per kind, 6px apart: its name in 13px semibold text.primary and its lines in 13px text.secondary. The kinds, in order: `Languages` (`{name}: {file endings}`), `Colours for the code of` (the languages, and `and {n} grammars that others build on`), `Colour themes` (`{label} (dark|light)`), `Snippets for`, `Language servers` (`{name}: {command line}`), `Formatters`, `Tasks`, `Problem matchers` (`$name`). With none: `Nothing AtomaCode uses yet.`;
+    - for an installed extension, its colour themes with `USE` or `IN USE`, and its programs with `ALLOW` or `STOP ALLOWING`, as in its row;
+    - 16px below, when there is any: the micro label `FOR VS CODE ONLY`, the sentence `AtomaCode reads an extension's data and runs none of its code, so these do nothing here.` in 12px text.secondary, and a 12px text.muted line each: `Its program code`, `{n} commands`, `{n} settings`, `{n} keyboard shortcuts`, `{n} menu entries`, `{n} views`, `{n} debuggers`, `{n} icon themes`, `{n} task types`, `{n} custom editors`, `{n} notebook types`, `{n} walkthroughs`.
 
 **Status messages:** `Installing {file or id}…`, `Installed {id} {version}.` (for a file, with ` AtomaCode uses its data; its code doesn't run.` when the extension has code), `Couldn't install {file or id}: {reason}` (also a row in Output › AtomaCode), `Uninstalled {folder}.`, `Couldn't uninstall {folder}: {reason}`.
 

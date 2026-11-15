@@ -37,6 +37,276 @@ pub struct Extension {
     pub tasks: Vec<OfferedTask>,
     /// Its snippet files (`contributes.snippets`): the language id and the file.
     pub snippets: Vec<(String, PathBuf)>,
+    /// Its icon (`icon`), a picture inside its folder; none for a built-in one.
+    pub icon: Option<PathBuf>,
+}
+
+/// One thing an extension gives, for its page (decision 13): a heading and its lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gift {
+    pub title: &'static str,
+    pub lines: Vec<String>,
+    /// AtomaCode uses it. `false` for what only VS Code would run.
+    pub used: bool,
+}
+
+/// What a manifest gives, read from its JSON as written: an installed extension's
+/// `package.json`, or the one Open VSX sent for a search result. `nls` holds its `%key%`
+/// texts (`package.nls.json`), or nothing.
+pub fn gives(manifest: &serde_json::Value, nls: &serde_json::Value) -> Vec<Gift> {
+    use serde_json::Value;
+    let c = &manifest["contributes"];
+    let text = |v: &Value| -> String {
+        let s = v.as_str().unwrap_or_default();
+        let key = s.strip_prefix('%').and_then(|k| k.strip_suffix('%'));
+        let found = key
+            .map(|k| &nls[k])
+            .and_then(|v| v.as_str().or_else(|| v["message"].as_str()));
+        found.unwrap_or(s).to_owned()
+    };
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let strings = |v: &Value| -> Vec<String> { list(v).iter().map(&text).collect() };
+    // No doubles, in the order first seen.
+    let unique = |all: Vec<String>| {
+        let mut out: Vec<String> = Vec::new();
+        for s in all.into_iter().filter(|s| !s.is_empty()) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+        out
+    };
+    let line = |command: &Value, args: &Value| {
+        std::iter::once(text(command))
+            .chain(strings(args))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut out = Vec::new();
+    let mut used = |title: &'static str, lines: Vec<String>| {
+        if !lines.is_empty() {
+            out.push(Gift {
+                title,
+                lines,
+                used: true,
+            });
+        }
+    };
+
+    let languages = list(&c["languages"])
+        .iter()
+        .filter(|l| l["id"].as_str().is_some_and(|id| !id.is_empty()))
+        .map(|l| {
+            let name = strings(&l["aliases"]).into_iter().next();
+            let name = name.unwrap_or_else(|| text(&l["id"]));
+            let mut files = strings(&l["extensions"]);
+            files.extend(strings(&l["filenames"]));
+            let more = files.len().saturating_sub(8);
+            files.truncate(8);
+            match (files.is_empty(), more) {
+                (true, _) => name,
+                (false, 0) => format!("{name}: {}", files.join(" ")),
+                (false, n) => format!("{name}: {} and {n} more", files.join(" ")),
+            }
+        })
+        .collect();
+    used("Languages", languages);
+
+    let grammars = list(&c["grammars"]);
+    let coloured = unique(grammars.iter().map(|g| text(&g["language"])).collect());
+    let helpers = grammars.iter().filter(|g| g["language"].as_str().is_none());
+    let mut colours = Vec::new();
+    if !coloured.is_empty() {
+        colours.push(coloured.join(", "));
+    }
+    match helpers.count() {
+        0 => {}
+        1 => colours.push("and 1 grammar that others build on".to_owned()),
+        n => colours.push(format!("and {n} grammars that others build on")),
+    }
+    used("Colours for the code of", colours);
+
+    let themes = list(&c["themes"])
+        .iter()
+        .map(|t| {
+            let label = [text(&t["label"]), text(&t["id"]), text(&t["path"])]
+                .into_iter()
+                .find(|l| !l.is_empty())
+                .unwrap_or_default();
+            let dark = matches!(t["uiTheme"].as_str(), Some("vs-dark" | "hc-black"));
+            format!("{label} ({})", if dark { "dark" } else { "light" })
+        })
+        .collect();
+    used("Colour themes", themes);
+
+    let snippets = unique(
+        list(&c["snippets"])
+            .iter()
+            .map(|s| text(&s["language"]))
+            .collect(),
+    );
+    if !snippets.is_empty() {
+        used("Snippets for", vec![snippets.join(", ")]);
+    }
+
+    let own = &manifest["atomacode"];
+    let servers = list(&own["languageServers"])
+        .iter()
+        .map(|p| format!("{}: {}", text(&p["name"]), line(&p["command"], &p["args"])))
+        .collect();
+    used("Language servers", servers);
+    let formatters = list(&own["formatters"])
+        .iter()
+        .map(|p| line(&p["command"], &p["args"]))
+        .collect();
+    used("Formatters", formatters);
+    let tasks = list(&own["tasks"])
+        .iter()
+        .map(|t| {
+            let runs = match t["command"].as_str() {
+                Some(c) => c.to_owned(),
+                None => line(&t["program"], &t["args"]),
+            };
+            format!("{}: {runs}", text(&t["name"]))
+        })
+        .collect();
+    used("Tasks", tasks);
+    let matchers = list(&c["problemMatchers"])
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .map(|n| format!("${n}"))
+        .collect::<Vec<_>>();
+    if !matchers.is_empty() {
+        used("Problem matchers", vec![matchers.join(", ")]);
+    }
+
+    // What only VS Code would run: counted, so the page can say what is missing here.
+    let count = |v: &Value| match v {
+        Value::Array(a) => a.len(),
+        // `menus` and `views` are lists by place; settings are `properties` by name.
+        Value::Object(o) => o.values().map(|v| v.as_array().map_or(1, Vec::len)).sum(),
+        _ => 0,
+    };
+    let settings: usize = match &c["configuration"] {
+        Value::Array(parts) => parts.iter().map(|p| count(&p["properties"])).sum(),
+        one => count(&one["properties"]),
+    };
+    let mut rest = Vec::new();
+    if !manifest["main"].is_null() || !manifest["browser"].is_null() {
+        rest.push("Its program code".to_owned());
+    }
+    for (n, one, many) in [
+        (count(&c["commands"]), "command", "commands"),
+        (settings, "setting", "settings"),
+        (
+            count(&c["keybindings"]),
+            "keyboard shortcut",
+            "keyboard shortcuts",
+        ),
+        (count(&c["menus"]), "menu entry", "menu entries"),
+        (count(&c["views"]), "view", "views"),
+        (count(&c["debuggers"]), "debugger", "debuggers"),
+        (count(&c["iconThemes"]), "icon theme", "icon themes"),
+        (count(&c["taskDefinitions"]), "task type", "task types"),
+        (
+            count(&c["customEditors"]),
+            "custom editor",
+            "custom editors",
+        ),
+        (count(&c["notebooks"]), "notebook type", "notebook types"),
+        (count(&c["walkthroughs"]), "walkthrough", "walkthroughs"),
+    ] {
+        match n {
+            0 => {}
+            1 => rest.push(format!("1 {one}")),
+            n => rest.push(format!("{n} {many}")),
+        }
+    }
+    if !rest.is_empty() {
+        out.push(Gift {
+            title: "For VS Code only",
+            lines: rest,
+            used: false,
+        });
+    }
+    out
+}
+
+/// A manifest's places on the web, by name: its repository, home page and issues. Only
+/// `https` addresses; a `git+` address and a `.git` ending are read as the page they mean.
+pub fn links(manifest: &serde_json::Value) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (name, key) in [
+        ("Repository", "repository"),
+        ("Home page", "homepage"),
+        ("Issues", "bugs"),
+    ] {
+        let v = &manifest[key];
+        let url = v.as_str().or_else(|| v["url"].as_str()).unwrap_or_default();
+        let url = url.strip_prefix("git+").unwrap_or(url);
+        let url = url.strip_suffix(".git").unwrap_or(url);
+        let plain = url.starts_with("https://") && !url.contains(char::is_whitespace);
+        if plain && !out.iter().any(|(_, u)| u == url) {
+            out.push((name, url.to_owned()));
+        }
+    }
+    out
+}
+
+/// What an installed extension's page shows beyond the [`Extension`] itself (decision 13).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub gives: Vec<Gift>,
+    pub readme: Option<String>,
+    pub changelog: Option<String>,
+    pub licence: String,
+    pub links: Vec<(&'static str, String)>,
+    /// The picture key of its icon: `file:` and its path.
+    pub icon: Option<String>,
+}
+
+/// The most of a README or a changelog that is read.
+const MAX_DOC: u64 = 1 << 20;
+
+/// Reads an extension's page from its folder, or from the built-in table: what its manifest
+/// gives, its README and its changelog. What can't be read is left out.
+pub fn about(e: &Extension) -> About {
+    let builtin = e.dir.file_name().and_then(|n| {
+        let files = BUILTIN.iter().find(|(id, _)| *id == n.to_string_lossy());
+        files.filter(|_| e.builtin).map(|f| f.1)
+    });
+    let read = |name: &str| -> Option<String> {
+        match builtin {
+            Some(files) => embedded(files, name).map(str::to_owned),
+            None => std::fs::read_to_string(e.dir.join(name)).ok(),
+        }
+    };
+    let json = |name: &str| -> serde_json::Value {
+        read(name)
+            .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or_default()
+    };
+    // `README.md` in any case, as the packaging tools leave it.
+    let doc = |want: &str| -> Option<String> {
+        let entries = std::fs::read_dir(&e.dir)
+            .ok()
+            .filter(|_| builtin.is_none())?;
+        let file = entries
+            .flatten()
+            .map(|f| f.path())
+            .find(|p| p.is_file() && name_of(p).eq_ignore_ascii_case(want))?;
+        let small = std::fs::metadata(&file).is_ok_and(|m| m.len() <= MAX_DOC);
+        std::fs::read_to_string(file).ok().filter(|_| small)
+    };
+    let manifest = json("package.json");
+    About {
+        gives: gives(&manifest, &json("package.nls.json")),
+        readme: doc("readme.md"),
+        changelog: doc("changelog.md"),
+        licence: manifest["license"].as_str().unwrap_or_default().to_owned(),
+        links: links(&manifest),
+        icon: e.icon.as_ref().map(|p| format!("file:{}", p.display())),
+    }
 }
 
 /// One snippet from an extension's snippet file (ADR 0020 decision 9).
@@ -480,6 +750,7 @@ struct Manifest {
     #[serde(rename = "displayName")]
     display_name: String,
     description: String,
+    icon: String,
     main: Option<serde_json::Value>,
     browser: Option<serde_json::Value>,
     contributes: Contributes,
@@ -760,6 +1031,8 @@ fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<
         matchers,
         tasks,
         snippets,
+        // A picture file of its own; a built-in one has none.
+        icon: inside(dir, &m.icon).filter(|_| files.is_none() && !m.icon.is_empty()),
     })
 }
 
@@ -1621,5 +1894,153 @@ pub mod tests {
         assert_eq!(v["a"], "x // not, a comment /* */");
         assert_eq!(v["b"], serde_json::json!([1, 2]));
         assert_eq!(v["c"], "q\",}");
+    }
+
+    /// An extension's page (decision 13): what its manifest gives AtomaCode, and what only
+    /// VS Code would run.
+    #[test]
+    fn a_manifest_says_what_it_gives() {
+        let manifest = serde_json::json!({
+            "main": "./out/main.js",
+            "contributes": {
+                "languages": [
+                    { "id": "toy", "aliases": ["%toy.name%", "toylang"],
+                      "extensions": [".toy", ".d.toy"], "filenames": ["Toyfile"] },
+                    { "id": "bare" },
+                    { "id": "" }
+                ],
+                "grammars": [
+                    { "language": "toy", "scopeName": "source.toy", "path": "a.json" },
+                    { "language": "toy", "scopeName": "source.toy2", "path": "b.json" },
+                    { "scopeName": "source.shared", "path": "c.json" }
+                ],
+                "themes": [
+                    { "label": "Toy Night", "uiTheme": "vs-dark", "path": "n.json" },
+                    { "id": "toy-day", "uiTheme": "vs", "path": "d.json" }
+                ],
+                "snippets": [{ "language": "toy", "path": "s.json" },
+                             { "language": "toy", "path": "t.json" }],
+                "problemMatchers": [{ "name": "toyc" }],
+                "commands": [{ "command": "toy.run" }, { "command": "toy.stop" }],
+                "configuration": [{ "properties": { "toy.a": {}, "toy.b": {} } },
+                                  { "properties": { "toy.c": {} } }],
+                "menus": { "editor/title": [{}, {}], "commandPalette": [{}] },
+                "debuggers": [{ "type": "toy" }]
+            },
+            "atomacode": {
+                "languageServers": [{ "name": "toy-ls", "command": "toy-ls", "args": ["--stdio"] }],
+                "formatters": [{ "command": "toyfmt", "args": ["-"] }],
+                "tasks": [{ "name": "toy build", "command": "toyc build" }]
+            }
+        });
+        let nls = serde_json::json!({ "toy.name": "Toy" });
+        let got: Vec<(&str, Vec<String>, bool)> = gives(&manifest, &nls)
+            .into_iter()
+            .map(|g| (g.title, g.lines, g.used))
+            .collect();
+        let s = |lines: &[&str]| lines.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            got,
+            [
+                ("Languages", s(&["Toy: .toy .d.toy Toyfile", "bare"]), true),
+                (
+                    "Colours for the code of",
+                    s(&["toy", "and 1 grammar that others build on"]),
+                    true
+                ),
+                (
+                    "Colour themes",
+                    s(&["Toy Night (dark)", "toy-day (light)"]),
+                    true
+                ),
+                ("Snippets for", s(&["toy"]), true),
+                ("Language servers", s(&["toy-ls: toy-ls --stdio"]), true),
+                ("Formatters", s(&["toyfmt -"]), true),
+                ("Tasks", s(&["toy build: toyc build"]), true),
+                ("Problem matchers", s(&["$toyc"]), true),
+                (
+                    "For VS Code only",
+                    s(&[
+                        "Its program code",
+                        "2 commands",
+                        "3 settings",
+                        "3 menu entries",
+                        "1 debugger"
+                    ]),
+                    false
+                ),
+            ]
+        );
+        // Settings as one object; a manifest with nothing; one that is no object at all.
+        let one = serde_json::json!({ "contributes": { "configuration": { "properties": { "a": {} } } } });
+        assert_eq!(gives(&one, &nls)[0].lines, ["1 setting"]);
+        assert!(gives(&serde_json::json!({}), &nls).is_empty());
+        assert!(gives(&serde_json::json!("text"), &nls).is_empty());
+
+        // Its places on the web: https only, as a browser takes them, each once.
+        let web = serde_json::json!({
+            "repository": { "type": "git", "url": "git+https://github.com/acme/toy.git" },
+            "homepage": "https://github.com/acme/toy",
+            "bugs": { "url": "http://plain.example/issues" }
+        });
+        assert_eq!(
+            links(&web),
+            [("Repository", "https://github.com/acme/toy".to_owned())]
+        );
+        let web = serde_json::json!({ "homepage": "https://toy.example/", "bugs": "https://toy.example/bugs" });
+        assert_eq!(
+            links(&web),
+            [
+                ("Home page", "https://toy.example/".to_owned()),
+                ("Issues", "https://toy.example/bugs".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_is_read_from_the_extensions_folder() {
+        let t = Temp::new("about");
+        let dir = write_toy(&t.0);
+        fs::write(dir.join("ReadMe.MD"), "# Toy\n").unwrap();
+        fs::write(dir.join("icon.png"), [0u8; 4]).unwrap();
+        let manifest = fs::read_to_string(dir.join("package.json")).unwrap();
+        let with_icon = manifest.replacen(
+            "\"name\": \"toy\",",
+            "\"name\": \"toy\", \"icon\": \"icon.png\", \"license\": \"MIT\",",
+            1,
+        );
+        fs::write(dir.join("package.json"), with_icon).unwrap();
+        let (found, problems) = scan(&t.0);
+        assert_eq!(problems, Vec::<String>::new());
+        let about = about(&found[0]);
+        assert_eq!(
+            about.readme.as_deref(),
+            Some("# Toy\n"),
+            "its name in any case"
+        );
+        assert_eq!(about.changelog, None);
+        assert_eq!(about.licence, "MIT");
+        assert_eq!(
+            about.icon,
+            Some(format!("file:{}", dir.join("icon.png").display()))
+        );
+        let titles: Vec<&str> = about.gives.iter().map(|g| g.title).collect();
+        assert_eq!(
+            titles,
+            ["Languages", "Colours for the code of", "For VS Code only"]
+        );
+        // An icon outside the folder is not one.
+        let outside = fs::read_to_string(dir.join("package.json"))
+            .unwrap()
+            .replace("icon.png", "../icon.png");
+        fs::write(dir.join("package.json"), outside).unwrap();
+        assert_eq!(scan(&t.0).0[0].icon, None);
+
+        // A built-in one has no files of its own: its manifest is read from the program.
+        for e in builtin() {
+            let about = super::about(&e);
+            assert!(about.readme.is_none() && about.icon.is_none(), "{}", e.id);
+            assert!(!about.gives.is_empty(), "{} gives something", e.id);
+        }
     }
 }

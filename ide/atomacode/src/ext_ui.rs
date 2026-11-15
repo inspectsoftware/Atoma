@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use egui::{Frame, Id, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
 use crate::ext::{Extension, ProgramKind, ThemeChoice};
-use crate::openvsx::{Found, Reply, Results};
+use crate::ext_page::{Source, icon_ui};
+use crate::openvsx::{Found, Registry, Reply, Results};
 use crate::paint::{self, PillKind, PillSize};
 use crate::theme;
 
@@ -30,6 +31,23 @@ pub enum Action {
     Allow(String, bool),
     /// Use this colour theme in the code view; `None` for AtomaCode's own colours.
     UseTheme(Option<ThemeChoice>),
+    /// Show this extension's own page (ADR 0020 decision 13), and close the page shown.
+    Show(Source),
+    ClosePage,
+}
+
+/// The side of an extension's icon in a row of the view.
+const ROW_ICON: f32 = 32.0;
+
+/// An extension's name in a row: a click shows its page.
+fn title_link(ui: &mut Ui, title: &str) -> bool {
+    let text = RichText::new(title)
+        .font(theme::semibold(theme::BODY))
+        .color(theme::TEXT_PRIMARY());
+    let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Show its page")
+        .clicked()
 }
 
 /// The view's own state: the search box, and what the registry answered.
@@ -69,7 +87,7 @@ pub fn summary(e: &Extension) -> String {
 }
 
 /// `1234567` as `1.2M`, for download counts.
-fn short_count(n: u64) -> String {
+pub(crate) fn short_count(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
         1_000..=999_999 => format!("{:.1}K", n as f64 / 1e3),
@@ -77,11 +95,11 @@ fn short_count(n: u64) -> String {
     }
 }
 
-fn small(text: impl Into<String>, colour: egui::Color32) -> RichText {
+pub(crate) fn small(text: impl Into<String>, colour: egui::Color32) -> RichText {
     RichText::new(text).size(theme::SMALL).color(colour)
 }
 
-fn hairline(ui: &mut Ui) {
+pub(crate) fn hairline(ui: &mut Ui) {
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(line, 0.0, theme::LINE_HAIRLINE());
 }
@@ -105,6 +123,20 @@ impl View {
                     Err(e) => (format!("Couldn't install {id}: {e}"), true),
                 })
             }
+            // A page's answer goes to the page.
+            Reply::Page(..) => None,
+        }
+    }
+
+    /// The ids being downloaded and installed.
+    pub fn installing(&self) -> &[String] {
+        &self.installing
+    }
+
+    /// An install of `id` was asked for: its buttons wait for the outcome.
+    pub fn start_install(&mut self, id: String) {
+        if !self.installing.contains(&id) {
+            self.installing.push(id);
         }
     }
 
@@ -126,7 +158,8 @@ impl View {
     }
 
     /// Draws the view. `allowed` are the programs the user let extensions start
-    /// (`ext::allow_key`); `busy` is a `.vsix` file being installed.
+    /// (`ext::allow_key`); `busy` is a `.vsix` file being installed; `registry` gives the
+    /// icons.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
@@ -134,6 +167,7 @@ impl View {
         allowed: &[String],
         theme: Option<&ThemeChoice>,
         busy: bool,
+        registry: &mut Registry,
     ) -> Option<Action> {
         let mut action = None;
         let pad = Margin::symmetric(12, 8);
@@ -163,14 +197,20 @@ impl View {
             action = Some(Action::Search(query));
         }
         if self.query.trim().chars().count() >= MIN_QUERY {
-            self.results_ui(ui, extensions, &mut action);
+            self.results_ui(ui, extensions, registry, &mut action);
         } else {
-            Self::installed_ui(ui, extensions, allowed, theme, busy, &mut action);
+            Self::installed_ui(ui, extensions, allowed, theme, busy, registry, &mut action);
         }
         action
     }
 
-    fn results_ui(&mut self, ui: &mut Ui, extensions: &[Extension], action: &mut Option<Action>) {
+    fn results_ui(
+        &mut self,
+        ui: &mut Ui,
+        extensions: &[Extension],
+        registry: &mut Registry,
+        action: &mut Option<Action>,
+    ) {
         let pad = Margin::symmetric(12, 8);
         let waiting = self.asked.is_some() || self.typed.is_some();
         let (found, total) = match &self.answer {
@@ -198,17 +238,20 @@ impl View {
                 let id = f.id();
                 ui.push_id(&id, |ui| {
                     Frame::NONE.inner_margin(pad).show(ui, |ui| {
-                        ui.label(
-                            RichText::new(&f.title)
-                                .font(theme::semibold(theme::BODY))
-                                .color(theme::TEXT_PRIMARY()),
-                        );
-                        let line = format!(
-                            "{id} · {} · {} downloads",
-                            f.version,
-                            short_count(f.downloads)
-                        );
-                        ui.label(small(line, theme::TEXT_MUTED()));
+                        ui.horizontal_top(|ui| {
+                            icon_ui(ui, f.icon.as_deref(), ROW_ICON, registry);
+                            ui.vertical(|ui| {
+                                if title_link(ui, &f.title) {
+                                    *action = Some(Action::Show(Source::Found(f.clone())));
+                                }
+                                let line = format!(
+                                    "{id} · {} · {} downloads",
+                                    f.version,
+                                    short_count(f.downloads)
+                                );
+                                ui.label(small(line, theme::TEXT_MUTED()));
+                            });
+                        });
                         if !f.description.is_empty() {
                             ui.label(small(f.description.as_str(), theme::TEXT_SECONDARY()));
                         }
@@ -234,7 +277,6 @@ impl View {
                         if paint::pill(ui, label, kind, PillSize::Inline).clicked()
                             && kind != PillKind::Disabled
                         {
-                            self.installing.push(id.clone());
                             *action = Some(Action::Install(f.clone()));
                         }
                     });
@@ -249,6 +291,7 @@ impl View {
         allowed: &[String],
         theme: Option<&ThemeChoice>,
         busy: bool,
+        registry: &mut Registry,
         action: &mut Option<Action>,
     ) {
         let pad = Margin::symmetric(12, 8);
@@ -295,15 +338,20 @@ impl View {
                 hairline(ui);
                 ui.push_id(&e.dir, |ui| {
                     Frame::NONE.inner_margin(pad).show(ui, |ui| {
-                        ui.label(
-                            RichText::new(&e.title)
-                                .font(theme::semibold(theme::BODY))
-                                .color(theme::TEXT_PRIMARY()),
-                        );
-                        ui.label(small(
-                            format!("{} · {}", e.id, e.version),
-                            theme::TEXT_MUTED(),
-                        ));
+                        ui.horizontal_top(|ui| {
+                            let icon = e.icon.as_ref().map(|p| format!("file:{}", p.display()));
+                            icon_ui(ui, icon.as_deref(), ROW_ICON, registry);
+                            ui.vertical(|ui| {
+                                if title_link(ui, &e.title) {
+                                    let this = Source::Installed(Box::new(e.clone()));
+                                    *action = Some(Action::Show(this));
+                                }
+                                ui.label(small(
+                                    format!("{} · {}", e.id, e.version),
+                                    theme::TEXT_MUTED(),
+                                ));
+                            });
+                        });
                         if !e.description.is_empty() {
                             ui.label(small(e.description.as_str(), theme::TEXT_SECONDARY()));
                         }
@@ -455,6 +503,7 @@ mod tests {
         let results = crate::openvsx::parse_search(SEARCH).unwrap();
         let ctx = egui::Context::default();
         theme::choose(&ctx, false);
+        let mut registry = Registry::offline(&ctx);
         crate::ext::tests::write_tools(&t.0);
         let (with_tools, _) = crate::ext::scan(&t.0);
         let tools = with_tools.iter().find(|e| e.id == "acme.tools").unwrap();
@@ -474,13 +523,13 @@ mod tests {
             };
             let mut asked = None;
             let mut out = ctx.run_ui(input, |ui| {
-                asked = View::default().ui(ui, &with_tools, allowed, None, false)
+                asked = View::default().ui(ui, &with_tools, allowed, None, false, &mut registry)
             });
             out.textures_delta.clear();
             assert_eq!(asked, None, "programs listed, {} allowed", allowed.len());
         }
         let allowed: &[String] = &[];
-        let draw = |v: &mut View, list: &[Extension], busy: bool| {
+        let mut draw = |v: &mut View, list: &[Extension], busy: bool| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -489,7 +538,9 @@ mod tests {
                 ..Default::default()
             };
             let mut asked = None;
-            let mut out = ctx.run_ui(input, |ui| asked = v.ui(ui, list, allowed, None, busy));
+            let mut out = ctx.run_ui(input, |ui| {
+                asked = v.ui(ui, list, allowed, None, busy, &mut registry)
+            });
             out.textures_delta.clear();
             asked
         };

@@ -188,6 +188,8 @@ pub struct App {
     /// The Extensions view's search state, and the Open VSX worker it asks.
     ext_view: crate::ext_ui::View,
     registry: crate::openvsx::Registry,
+    /// An extension's own page (ADR 0020 decision 13), shown in the place of the code.
+    ext_page: Option<crate::ext_page::Page>,
     /// The Output channel shown: 0 AtomaCode (the default), 1 rustudio, then the agents' channels.
     channel: usize,
     /// The agents (§4.26, §4.35) and their window (ADR 0022): whether it is open, the size
@@ -354,6 +356,7 @@ impl App {
             colour_theme: None,
             ext_view: Default::default(),
             registry: crate::openvsx::Registry::new(&ctx),
+            ext_page: None,
             channel: 0,
             agent: AgentPanel::new(),
             show_agent: false,
@@ -921,6 +924,16 @@ impl App {
         // Open VSX's answers (ADR 0020): search results go to the view; a finished install
         // reads the extensions again.
         for reply in self.registry.poll() {
+            // A page's details go to the page, if it is still the one shown.
+            let reply = match reply {
+                crate::openvsx::Reply::Page(id, details) => {
+                    if let Some(page) = &mut self.ext_page {
+                        page.details(&id, details);
+                    }
+                    continue;
+                }
+                other => other,
+            };
             let installed = match &reply {
                 crate::openvsx::Reply::Installed(id, Ok(_)) => Some(id.clone()),
                 _ => None,
@@ -1670,6 +1683,8 @@ impl App {
 
     fn open_file(&mut self, path: &Path) {
         self.tree_focus = false;
+        // The file takes the place an extension's page had.
+        self.ext_page = None;
         if let Err(e) = self.editors.open(path) {
             let error = !e.contains("not UTF-8 text");
             self.set_status(e, error);
@@ -3372,24 +3387,18 @@ impl App {
     /// so the panel starts with the view itself.
     fn side_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         if self.side_tab == EXT_VIEW {
-            use crate::ext_ui::Action;
             let busy = self.installing.is_some();
-            let view = &mut self.ext_view;
             let theme = self.colour_theme.as_ref();
-            match view.ui(ui, &self.extensions, &self.allowed_programs, theme, busy) {
-                Some(Action::Allow(id, on)) => self.allow_programs(&id, on),
-                Some(Action::UseTheme(choice)) => self.use_theme(choice),
-                Some(Action::InstallVsix) => self.install_vsix(ctx),
-                Some(Action::Uninstall(folder)) => self.uninstall_extension(&folder),
-                Some(Action::Search(query)) => self.registry.search(&query),
-                Some(Action::Install(found)) => match self.state.as_deref().map(crate::ext::dir) {
-                    Some(dir) => {
-                        self.registry.install(&found, &dir);
-                        self.set_status(format!("Installing {}…", found.id()), false);
-                    }
-                    None => self.set_status("There is no state folder on this system.", true),
-                },
-                None => {}
+            let action = self.ext_view.ui(
+                ui,
+                &self.extensions,
+                &self.allowed_programs,
+                theme,
+                busy,
+                &mut self.registry,
+            );
+            if let Some(action) = action {
+                self.ext_action(action, ctx);
             }
             return;
         }
@@ -3861,7 +3870,60 @@ impl App {
         }
     }
 
+    /// Does what the Extensions view or an extension's page asked for.
+    fn ext_action(&mut self, action: crate::ext_ui::Action, ctx: &egui::Context) {
+        use crate::ext_page::{Page, Source};
+        use crate::ext_ui::Action;
+        match action {
+            Action::Allow(id, on) => self.allow_programs(&id, on),
+            Action::UseTheme(choice) => self.use_theme(choice),
+            Action::InstallVsix => self.install_vsix(ctx),
+            Action::Uninstall(folder) => {
+                // Its page goes with it, when the page was read from that folder.
+                let shown = self.extensions.iter().find(|e| e.dir == folder);
+                let shown = shown
+                    .zip(self.ext_page.as_ref())
+                    .is_some_and(|(e, p)| p.id() == e.id);
+                self.uninstall_extension(&folder);
+                if shown {
+                    self.ext_page = None;
+                }
+            }
+            Action::Search(query) => self.registry.search(&query),
+            Action::Install(found) => match self.state.as_deref().map(crate::ext::dir) {
+                Some(dir) => {
+                    self.registry.install(&found, &dir);
+                    self.ext_view.start_install(found.id());
+                    self.set_status(format!("Installing {}…", found.id()), false);
+                }
+                None => self.set_status("There is no state folder on this system.", true),
+            },
+            Action::Show(Source::Installed(e)) => self.ext_page = Some(Page::installed(&e)),
+            Action::Show(Source::Found(found)) => {
+                self.registry.page(&found);
+                self.ext_page = Some(Page::found(found));
+            }
+            Action::ClosePage => self.ext_page = None,
+        }
+    }
+
     fn central(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // An extension's page (§4.33) takes the place of the code, with or without a folder.
+        if let Some(page) = &mut self.ext_page {
+            self.caret = None;
+            let action = page.ui(
+                ui,
+                &self.extensions,
+                &self.allowed_programs,
+                self.colour_theme.as_ref(),
+                self.ext_view.installing(),
+                &mut self.registry,
+            );
+            if let Some(action) = action {
+                self.ext_action(action, ctx);
+            }
+            return;
+        }
         if self.folder.is_none() {
             self.hero(ui, ctx, true);
             return;

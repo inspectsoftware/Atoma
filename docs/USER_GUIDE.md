@@ -76,6 +76,17 @@ AtomaCode reads extensions in VS Code's format and uses their data: languages an
 
 **Install from VSIX…** installs a `.vsix` file you already have. Searching needs `curl`, which Windows 10, macOS and most Linux systems include.
 
+### An extension's page
+
+Click an extension's name, in the search results or among the installed ones, to see its page where the code is. Esc or the × closes it.
+
+- **Details** is its README, with its pictures. Links open in your browser.
+- **What it gives** lists what AtomaCode uses from it: its languages and their file endings, the languages it colours, its colour themes, snippets, language servers, formatters and tasks. Under **For VS Code only** it counts what it holds that AtomaCode doesn't run: its program code, commands, settings, debuggers and the like. Read this tab before installing an extension you know from VS Code: it says how much of it works here.
+- **Changelog** is its list of changes, when it ships one.
+- The page also has **Install**, **Update** or **Uninstall**, and links to its repository, home page and issues.
+
+Pictures are PNG and JPEG. An animated GIF, a WebP or an SVG shows as a line with the picture's name. A README's pictures are fetched from where its author put them (most often GitHub), over `https`, when the page shows them.
+
 **Colours are built in** for Luau, Python, JavaScript, TypeScript, Rust, Go, C, C++, C#, Java, HTML, CSS, shell scripts, JSON, Markdown, YAML and TOML. A file of any other language is shown without colours until its extension is installed: search for its name with `language basics`, for example `ruby language basics` for `vscode.ruby`.
 
 **A tool extension is not the colours.** Extensions such as `ms-python.python` are programs for VS Code; AtomaCode doesn't run them, and they bring no colours. The colours of a language are in its `Language Basics` extension.

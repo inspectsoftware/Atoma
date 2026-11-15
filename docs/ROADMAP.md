@@ -364,7 +364,9 @@ Sizes are estimates: S is small, M medium, L large.
   - **Status:** built on 2026-11-15 (STATUS).
 - **M18b, the Settings window** (ADR 0023; design spec §4.36): a second window with every setting as a control, shortcuts changed by pressing them, and eight new keys for the editor's look and for saving.
   - **Status:** built on 2026-11-15 (STATUS). The layout waits for the owner's review.
-- **M18c, an extension's own page** (ADR 0020 decision 13; design spec §4.33): its icon, its documentation with pictures, what it gives AtomaCode and what it doesn't, and its changelog, for an installed extension and for a search result. It takes M16e's "a result's own page" and M16i's Markdown links and images.
+- **M18c, an extension's own page** (ADR 0020 decision 13; design spec §4.33): its icon, its documentation with pictures, what it gives AtomaCode and what it doesn't, and its changelog, for an installed extension and for a search result. It takes M16e's "a result's own page" and, for a page's own documents, M16i's Markdown links and images.
+  - **Status:** built on 2026-11-15 (STATUS). The layout waits for the owner's review.
+  - **Open for the owner:** GIF, WebP and SVG pictures, each of which needs crates new to the lock file (`gif`; `image-webp`; an SVG renderer).
 
 ### Spikes (throwaway; each ends in a research doc)
 - **S1, ACP on Windows (gates M4/M5).** Drive the 5.2 crate from a std thread running a `futures` executor, against claude-agent-acp (the user's `claude.exe`), codex-acp, `gemini --acp` and a custom command. Record for each:
