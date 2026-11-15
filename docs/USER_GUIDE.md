@@ -74,6 +74,8 @@ comment = "//"          # the line comment Ctrl+/ uses for these files
 
 **Very long lines** (a minified file, a one-line log, a hex dump) open, scroll and edit like any other. On a line over 10,000 characters every character takes the width of one: a tab is one space wide, Chinese, Japanese or Korean text and emoji are drawn shrunk to that width, and an accent written as a separate character leaves a gap after its letter. With wrap on, such a line breaks after a fixed number of characters, not between words. A line over 20,000 bytes is shown without colours.
 
+**Files that change on disk.** A file with no unsaved edits reloads by itself when another program changes it, and the status bar says `Reloaded {name} from disk`; Ctrl+Z puts the old text back. To follow a growing log (a build or serial log, like `tail -f`), put the caret at its very end (Ctrl+End): each reload keeps it at the end and scrolls there. Elsewhere, the caret and the scroll stay where they are. A file with unsaved edits is never reloaded by itself: a CHANGED ON DISK banner asks first.
+
 ## Extensions
 
 AtomaCode reads extensions in VS Code's format and uses their data: languages and the grammars that colour them, snippets, colour themes and problem matchers. **It never runs an extension's code**, so an extension's commands, views and its own language server do nothing.

@@ -1378,7 +1378,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 **Graphemes.** Left, Right, Backspace and Delete move by grapheme, so an emoji with a skin tone is one step. CRLF counts as one.
 
-**Undo.** A run of single-char Backspaces joins one group, the same way typing does. So does a run of single-char Deletes (M16a); the two runs are separate groups. History keeps the last 10,000 groups.
+**Undo.** A run of single-char Backspaces joins one group, the same way typing does. So does a run of single-char Deletes (M16a); the two runs are separate groups. History keeps the last 10,000 groups, and at most about 64 MB of changed text; past either the oldest go first, but the newest group is always kept (ADR 0006, amended 2026-11-16).
 
 ### 4.30 Terminal (M8)
 
@@ -1806,9 +1806,9 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 | Saved | Status: `Saved {name}` | Mint check in the tab for 700 ms. The status message shows for 3 s. **(plan)** Protocol v1 is one-way, so AtomaCode never claims that rustudio picked the file up. |
 | Own write seen by the file watcher | — | Ignored: the bytes on disk are compared with the hash of the last-saved bytes, so no banner appears. |
 | Save failed | `NOT SAVED` · `Couldn't save {name}: {os error}` · `Your edits are still here.` · `Retry` | Wine banner. The tab stays dirty. Ctrl+S also retries. The banner clears on the next successful save. |
-| Changed on disk, buffer clean | Status: `Reloaded {name} from disk` | **(plan)** Silent reload. The caret line is kept, clamped to the new length. No banner, no ring. |
+| Changed on disk, buffer clean | Status: `Reloaded {name} from disk` | **(plan)** Silent reload, as one undo step holding only the part between what the old and new text share at their start and end (ADR 0006, amended 2026-11-16). Carets and selections outside that part stay on their text; one inside it keeps its line, at the line's start, clamped. A primary caret at the very end of the file follows an append and is scrolled into view (tail -f); otherwise the scroll stays where it was. No banner, no ring. |
 | Changed on disk, buffer dirty | `CHANGED ON DISK` · `{name} changed on disk.` · `You have unsaved edits.` · `Reload and discard` · `Keep mine` | `Keep mine` is the primary button. Amber ring on the tab. Background tabs get only the ring. |
-| Reload chosen | — | Buffer replaced from disk. The caret line is kept, clamped to the new length. The banner hides. |
+| Reload chosen | — | Buffer replaced from disk, the same way as a silent reload. The banner hides. |
 | Keep mine chosen | — | The banner hides and the buffer becomes dirty, so the next Ctrl+S overwrites the disk file. The banner returns only on a newer disk change. |
 | Deleted on disk | `DELETED ON DISK` · `{name} was deleted on disk.` · `Close tab` · `Keep mine` | `Keep mine` marks the buffer dirty; Ctrl+S recreates the file. |
 | Close a dirty tab | `UNSAVED` · `Save changes to {name}?` · `Your edits will be lost if you don't save.` · `Cancel` · `Don't save` · `Save` | Sheet. Enter = Save, Esc = Cancel, Alt+N = Don't save. |

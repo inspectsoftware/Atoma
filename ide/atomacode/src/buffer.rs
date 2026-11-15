@@ -194,6 +194,58 @@ impl ChangeSet {
         (new + pos.saturating_sub(old)).min(self.len_after)
     }
 
+    /// Roughly the heap it holds: its runs and the text it inserts. For the history caps.
+    fn bytes(&self) -> usize {
+        let text: usize = self
+            .ops
+            .iter()
+            .map(|op| match op {
+                Op::Insert(s) => s.len(),
+                _ => 0,
+            })
+            .sum();
+        self.ops.len() * std::mem::size_of::<Op>() + text
+    }
+
+    /// The change that turns `rope` into `text`, one replaced range between their common
+    /// start and common end, and that range in `rope`'s chars. Bytes are compared, not lines,
+    /// so it costs one pass however large the text, and an append is an insertion at the end.
+    fn spanning(rope: &Rope, text: &str) -> (Self, Range<usize>) {
+        let new = text.as_bytes();
+        let mut pre = 0;
+        for chunk in rope.chunks() {
+            let c = chunk.as_bytes();
+            let n = common_prefix(c, &new[pre..]);
+            pre += n;
+            if n < c.len() {
+                break;
+            }
+        }
+        // The bytes before agree, so a char boundary of `text` is one of the rope too.
+        while !text.is_char_boundary(pre) {
+            pre -= 1;
+        }
+        let room = rope.len_bytes().min(new.len()) - pre;
+        let mut suf = 0;
+        for chunk in rope.chunks_at_byte(rope.len_bytes()).0.reversed() {
+            let c = chunk.as_bytes();
+            let n = common_suffix(c, &new[..new.len() - suf]);
+            suf += n;
+            if n < c.len() || suf >= room {
+                break;
+            }
+        }
+        let mut suf = suf.min(room);
+        while !text.is_char_boundary(new.len() - suf) {
+            suf -= 1;
+        }
+        let span = rope.byte_to_char(pre)..rope.byte_to_char(rope.len_bytes() - suf);
+        let mid = &text[pre..new.len() - suf];
+        let cs = Self::replace(rope.len_chars(), [(span.clone(), mid)])
+            .expect("one range inside the text");
+        (cs, span)
+    }
+
     /// The changed ranges, last first, in the coordinates of the document before the change.
     /// Applied one by one in this order to the old text, they give the new text, so each can
     /// go as it is to a consumer that applies changes in sequence (LSP `didChange`,
@@ -360,6 +412,11 @@ pub const GROUP_PAUSE: f64 = 1.0;
 /// Undo groups kept; the oldest go first.
 const UNDO_CAP: usize = 10_000;
 
+/// Bytes the undo and redo history may hold ([`ChangeSet::bytes`] of every step); past it
+/// the oldest groups go first. The newest group is kept whatever its size, so the last edit
+/// can always be undone.
+const UNDO_BYTES: usize = 64 << 20;
+
 struct Step {
     change: ChangeSet,
     inverse: ChangeSet,
@@ -372,6 +429,8 @@ struct Group {
     after: Selections,
     kind: EditKind,
     last: f64,
+    /// The bytes of its steps.
+    bytes: usize,
 }
 
 /// The text of one open file with its selections and undo history.
@@ -389,10 +448,17 @@ pub struct Document {
     journal: VecDeque<(u64, ChangeSet)>,
     /// Every change after this revision is still in the journal.
     journal_floor: u64,
+    /// The bytes held by `undo` and `redo`, and by `journal`.
+    history_bytes: usize,
+    journal_bytes: usize,
 }
 
 /// Changes kept in the journal; a reader further behind resyncs from the whole text.
 const JOURNAL_CAP: usize = 1024;
+
+/// Bytes the journal may hold. A change bigger than this leaves at once, and every reader
+/// resyncs from the whole text, as it would after replacing that much anyway.
+const JOURNAL_BYTES: usize = 16 << 20;
 
 impl Document {
     /// A document holding `text` exactly as read, line endings included.
@@ -407,6 +473,8 @@ impl Document {
             newline: detect_newline(text),
             journal: VecDeque::new(),
             journal_floor: 0,
+            history_bytes: 0,
+            journal_bytes: 0,
         }
     }
 
@@ -425,17 +493,49 @@ impl Document {
     }
 
     fn record(&mut self, change: ChangeSet) {
+        self.journal_bytes += change.bytes();
         self.journal.push_back((self.revision, change));
-        while self.journal.len() > JOURNAL_CAP {
+        while self.journal.len() > JOURNAL_CAP || self.journal_bytes > JOURNAL_BYTES {
             // Drop a whole revision at a time: an undo can apply several changes as one.
-            let Some((r, _)) = self.journal.pop_front() else {
+            let Some((r, c)) = self.journal.pop_front() else {
                 break;
             };
+            self.journal_bytes -= c.bytes();
             while self.journal.front().is_some_and(|(f, _)| *f == r) {
-                self.journal.pop_front();
+                if let Some((_, c)) = self.journal.pop_front() {
+                    self.journal_bytes -= c.bytes();
+                }
             }
             self.journal_floor = r;
         }
+    }
+
+    /// Replaces the whole text with `text`, a file reloaded from disk, as one undo group that
+    /// holds only what differs: the span between the two texts' common start and common end
+    /// ([`ChangeSet::spanning`]). So a growing log costs what it grew by, not its size.
+    /// Selections outside the span keep their text, and a caret at the end follows an
+    /// append; one inside the span keeps its line, at the line's start.
+    pub fn reload(&mut self, text: &str, now: f64) {
+        let (change, span) = ChangeSet::spanning(&self.rope, text);
+        let line = |p: usize| (span.start < p && p < span.end).then(|| self.rope.char_to_line(p));
+        let marks: Vec<_> = self
+            .selections
+            .iter()
+            .map(|s| (s.anchor, line(s.anchor), s.head, line(s.head)))
+            .collect();
+        self.edit_with(change, EditKind::Other, now, move |cs, next| {
+            let put = |p: usize, line: Option<usize>| match line {
+                Some(l) => next.line_to_char(l.min(next.len_lines() - 1)),
+                None => cs.map_pos(p, Assoc::After),
+            };
+            marks
+                .iter()
+                .map(|&(a, la, h, lh)| Selection {
+                    anchor: put(a, la),
+                    head: put(h, lh),
+                })
+                .collect()
+        });
     }
 
     /// The lowest char index any change after `revision` touched: everything before it is
@@ -541,7 +641,9 @@ impl Document {
         let before = std::mem::replace(&mut self.selections, after);
         self.revision += 1;
         self.record(change.clone());
-        self.redo.clear();
+        self.history_bytes -= self.redo.drain(..).map(|g| g.bytes).sum::<usize>();
+        let bytes = change.bytes() + inverse.bytes();
+        self.history_bytes += bytes;
         let step = Step { change, inverse };
         let sealed = std::mem::take(&mut self.sealed);
         match self.undo.last_mut() {
@@ -555,21 +657,35 @@ impl Document {
                 g.steps.push(step);
                 g.after = self.selections.clone();
                 g.last = now;
+                g.bytes += bytes;
             }
-            _ => {
-                self.undo.push(Group {
-                    steps: vec![step],
-                    before,
-                    after: self.selections.clone(),
-                    kind,
-                    last: now,
-                });
-                if self.undo.len() > UNDO_CAP {
-                    self.undo.remove(0);
-                }
-            }
+            _ => self.undo.push(Group {
+                steps: vec![step],
+                before,
+                after: self.selections.clone(),
+                kind,
+                last: now,
+                bytes,
+            }),
         }
+        self.trim_undo();
         edits
+    }
+
+    /// Drops the oldest undo groups past [`UNDO_CAP`] or [`UNDO_BYTES`], keeping the newest.
+    /// Redo is empty here: every new edit clears it.
+    fn trim_undo(&mut self) {
+        let mut drop = self.undo.len().saturating_sub(UNDO_CAP);
+        let mut bytes =
+            self.history_bytes - self.undo[..drop].iter().map(|g| g.bytes).sum::<usize>();
+        while bytes > UNDO_BYTES && drop + 1 < self.undo.len() {
+            bytes -= self.undo[drop].bytes;
+            drop += 1;
+        }
+        if drop > 0 {
+            self.undo.drain(..drop);
+        }
+        self.history_bytes = bytes;
     }
 
     /// Applies `change` and sets the selections that `after` gives for the new text, for
@@ -665,6 +781,29 @@ impl Document {
             self.rope.utf16_cu_to_char(target)
         }
     }
+}
+
+/// How many bytes two slices share from their start.
+fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    // One memcmp for the usual whole-chunk match; byte by byte only where they differ.
+    if a[..n] == b[..n] {
+        return n;
+    }
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+/// How many bytes two slices share from their end.
+fn common_suffix(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    if a[a.len() - n..] == b[b.len() - n..] {
+        return n;
+    }
+    a.iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count()
 }
 
 /// Chars in a line without its line break (LF, CRLF or CR).
@@ -1032,6 +1171,124 @@ mod tests {
         d.redo();
         assert_eq!(d.changed_from(3), Some(Some(1)));
         assert_eq!(d.changed_from(99), None, "a revision it never had");
+    }
+
+    #[test]
+    fn spanning_change_replaces_only_what_differs() {
+        let mut rng = Rng(23);
+        for _ in 0..3000 {
+            let (n, m) = (rng.below(14), rng.below(14));
+            let (a, b) = (rng.text(n), rng.text(m));
+            // Often share a start or an end, so the trimming has work to do.
+            let b = match rng.below(3) {
+                0 => format!("{a}{b}"),
+                1 => format!("{b}{a}"),
+                _ => b,
+            };
+            let rope = Rope::from_str(&a);
+            let (cs, span) = ChangeSet::spanning(&rope, &b);
+            let mut r = rope.clone();
+            cs.apply(&mut r);
+            assert_eq!(r.to_string(), b, "{a:?} -> {b:?}");
+            let old: Vec<char> = a.chars().collect();
+            let new: Vec<char> = b.chars().collect();
+            let suf = old.len() - span.end;
+            assert!(span.start + suf <= new.len(), "{a:?} -> {b:?}");
+            assert_eq!(old[..span.start], new[..span.start]);
+            assert_eq!(old[span.end..], new[new.len() - suf..]);
+        }
+        // An append to a text bigger than one rope chunk is a plain insertion at the end.
+        let big = "line of a log\n".repeat(10_000);
+        let (cs, span) = ChangeSet::spanning(&Rope::from_str(&big), &format!("{big}more\n"));
+        assert_eq!(span, big.len()..big.len());
+        assert!(cs.bytes() < 100, "only the appended text: {}", cs.bytes());
+    }
+
+    #[test]
+    fn reload_keeps_carets_and_follows_an_append() {
+        let mut d = Document::new("a\nb\nc\nd\n");
+        d.set_selections(Selections::new(vec![sel(2, 2), sel(8, 8)], 1));
+        d.reload("a\nb\nc\nd\ne\n", 0.0);
+        let got: Vec<_> = d.selections().iter().copied().collect();
+        assert_eq!(got, vec![sel(2, 2), sel(10, 10)], "the end caret follows");
+        // A caret inside a replaced span keeps its line.
+        let mut d = Document::new("a\nb\nc\nd\n");
+        d.set_selections(Selections::single(Selection::caret(4)));
+        d.reload("1\n2\n3\n4\n", 0.0);
+        assert_eq!(d.selections().primary(), Selection::caret(4));
+        d.undo();
+        assert_eq!(d.text(), "a\nb\nc\nd\n", "a reload undoes like an edit");
+    }
+
+    /// A 5 MB file reloaded 50 times, appended to and rewritten whole: what the undo history
+    /// and the journal hold stays under their byte caps (B4 of the user study).
+    #[test]
+    fn reloads_keep_the_history_bounded() {
+        let base = "0123456789abcdef serial log line\n".repeat(5 << 20 >> 5);
+        let mut d = Document::new(&base);
+        let mut text = base.clone();
+        for i in 0..50 {
+            text.push_str(&format!("appended record {i}\n"));
+            d.reload(&text, i as f64);
+            assert_eq!(d.rope().len_bytes(), text.len());
+        }
+        assert!(
+            d.history_bytes < 1 << 20 && d.journal_bytes < 1 << 20,
+            "appends hold only what they add: {} {}",
+            d.history_bytes,
+            d.journal_bytes
+        );
+        let body = &base[1..base.len() - 1];
+        let mut prev = String::new();
+        for i in 0..50 {
+            // A new first and last byte: the whole text differs, as when a log is rotated.
+            let c = if i % 2 == 0 { "X" } else { "Y" };
+            prev = std::mem::replace(&mut text, format!("{c}{body}{c}"));
+            d.reload(&text, 100.0 + i as f64);
+        }
+        assert_eq!(d.text(), text);
+        let held: usize = d.undo.iter().chain(&d.redo).map(|g| g.bytes).sum();
+        assert_eq!(held, d.history_bytes, "the running count is right");
+        let journal: usize = d.journal.iter().map(|(_, c)| c.bytes()).sum();
+        assert_eq!(journal, d.journal_bytes);
+        let newest = d.undo.last().map_or(0, |g| g.bytes);
+        assert!(
+            d.history_bytes <= UNDO_BYTES + newest,
+            "{}",
+            d.history_bytes
+        );
+        assert!(d.journal_bytes <= JOURNAL_BYTES, "{}", d.journal_bytes);
+        assert!(d.undo.len() < 20, "older rewrites let go: {}", d.undo.len());
+        // A reader the trimmed journal no longer reaches resyncs from the text.
+        assert!(d.changes_since(1).is_none());
+        // The newest reload can still be undone.
+        d.undo();
+        assert!(d.text() == prev);
+    }
+
+    #[test]
+    fn undo_history_is_capped_by_bytes_and_keeps_the_newest() {
+        // Each whole-text swap holds both texts: just under 2 x 4 MB a group.
+        let n = UNDO_BYTES / 16 - 1024;
+        let (a, b) = ("a".repeat(n), "b".repeat(n));
+        let mut d = Document::new(&a);
+        for i in 0..20 {
+            d.reload(if i % 2 == 0 { &b } else { &a }, 0.0);
+        }
+        assert!(d.history_bytes <= UNDO_BYTES, "{}", d.history_bytes);
+        let mut undone = 0;
+        while d.undo().is_some() {
+            undone += 1;
+        }
+        assert_eq!(undone, 8, "as many groups as fit");
+        assert_eq!(d.text(), a, "an even number of swaps back");
+        // A group bigger than the cap is kept while it is the newest.
+        let mut d = Document::new("");
+        d.insert("x", 0.0);
+        d.insert(&"c".repeat(UNDO_BYTES + 1), 10.0);
+        assert_eq!(d.undo.len(), 1, "the older group let go");
+        assert!(d.undo().is_some());
+        assert_eq!(d.text(), "x");
     }
 
     #[test]

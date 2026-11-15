@@ -620,8 +620,8 @@ impl Editors {
         self.active = Some((a as i32 + dir).rem_euclid(n) as usize);
     }
 
-    /// The watcher saw these paths change. Clean buffers reload silently (caret line kept,
-    /// clamped) with status `Reloaded {name} from disk`; dirty ones get `DiskState::Changed`;
+    /// The watcher saw these paths change. Clean buffers reload silently ([`Document::reload`]:
+    /// carets keep their text, a caret at the end follows an append) with status `Reloaded {name} from disk`; dirty ones get `DiskState::Changed`;
     /// missing files get `DiskState::Deleted`. Our own saves are ignored.
     pub fn on_disk_changed(&mut self, paths: &[PathBuf]) -> Vec<Status> {
         let mut out = Vec::new();
@@ -1074,7 +1074,7 @@ impl Editors {
         }
     }
 
-    /// `Reload and discard`: replaces the buffer from disk, caret line kept and clamped.
+    /// `Reload and discard`: replaces the buffer from disk, as a silent reload does.
     fn reload(&mut self, i: usize) -> Status {
         let b = &mut self.bufs[i];
         let name = file_name(&b.path);
@@ -1359,21 +1359,15 @@ fn dismiss_button(ui: &mut Ui) -> egui::Response {
     resp
 }
 
-/// Replaces a buffer's whole text from disk as one undoable edit, keeps the caret line
-/// (clamped to the new length), and marks it clean and in sync.
+/// Replaces a buffer's whole text from disk as one undoable edit that holds only what
+/// differs ([`Document::reload`]), and marks it clean and in sync. A caret at the end
+/// follows a growing file into view (tail -f); otherwise the scroll stays where it was.
 fn replace_text(b: &mut Buffer, text: &str) {
-    let line = b
-        .text
-        .rope()
-        .char_to_line(b.text.selections().primary().head);
-    let len = b.text.rope().len_chars();
-    if let Some(cs) = ChangeSet::replace(len, [(0..len, text)]) {
-        b.text.edit(cs, EditKind::Other, 0.0);
+    let at_end = b.text.selections().primary().head == b.text.rope().len_chars();
+    b.text.reload(text, 0.0);
+    if at_end {
+        b.view.reveal_caret();
     }
-    let rope = b.text.rope();
-    let at = rope.line_to_char(line.min(rope.len_lines() - 1));
-    b.text
-        .set_selections(Selections::single(Selection::caret(at)));
     b.dirty = false;
     b.disk = DiskState::InSync;
 }
@@ -1830,6 +1824,30 @@ mod tests {
         e.keep_mine(0);
         assert!(e.save_active().is_some_and(|s| !s.error));
         assert_eq!(fs::read(&p).unwrap(), b"newer");
+    }
+
+    #[test]
+    fn a_growing_file_keeps_carets_and_the_end_caret_follows() {
+        let d = TempDir::new("grow");
+        let p = d.file("serial.log", b"boot\nok\n");
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        let end = e.bufs[0].text.rope().len_chars();
+        e.bufs[0].text.set_selections(Selections::new(
+            vec![Selection::caret(2), Selection::caret(end)],
+            1,
+        ));
+        fs::write(&p, b"boot\nok\nmore\n").unwrap();
+        e.on_disk_changed(std::slice::from_ref(&p));
+        let carets: Vec<usize> = e.bufs[0].text.selections().iter().map(|s| s.head).collect();
+        assert_eq!(carets, [2, 13], "the end caret follows the append");
+        assert!(!e.bufs[0].dirty);
+        // A dirty buffer is never reloaded silently.
+        type_into(&mut e, "z");
+        fs::write(&p, b"boot\nok\nmore\nagain\n").unwrap();
+        e.on_disk_changed(std::slice::from_ref(&p));
+        assert_eq!(e.bufs[0].disk, DiskState::Changed);
+        assert!(!e.bufs[0].text.text().contains("again"));
     }
 
     #[test]
