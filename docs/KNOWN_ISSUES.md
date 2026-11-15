@@ -97,6 +97,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **The built-in grammars are fixed copies** (`ide/atomacode/builtin`): VS Code's of version 1.95.3, and Even Better TOML's of 0.21.2. They change only with an AtomaCode release. They add about 3.1 MB to the program.
   - Fenced code inside Markdown is coloured only for languages whose grammar is installed or built in.
 
+## AtomaCode icons (§3.7)
+
+- **A file's icon comes from its name alone:** a few whole names and its ending. A language installed from an extension gets the plain page, and so do `Makefile`, `Dockerfile` and `LICENSE`. An extension's own file icons are not used.
+- **Red and amber icons are not warnings.** Rust, HTML and git files take the error colour's hue, and JavaScript, Java and archives the warning's, because the print has no other red and amber. A file's git state colours its name and letter, not its icon.
+- **C++ reads `C+`:** three characters don't fit 14px.
+- **Not redrawn:** the side switch's view icons, the toolbar and status-bar icons, and the warning triangle and error circle. They are AtomaCode's older line drawings.
+- **Nobody but the builder has looked at them.** They were checked in pictures at 14px, 28px and 56px in both prints, at 100% scaling; not at 125% or 150%.
+
 ## AtomaCode file operations and menus (§4.32)
 
 - **The Files tree selects one row at a time.** Cut, copy, delete and drag act on one file or folder; there is no Ctrl+click or Shift+click selection.

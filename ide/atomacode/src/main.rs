@@ -30,6 +30,7 @@ mod folds;
 mod format;
 mod git;
 mod grammar;
+mod icons;
 mod index;
 mod intel;
 mod keywords;

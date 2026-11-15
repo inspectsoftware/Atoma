@@ -59,7 +59,7 @@ Motion is used only for real state changes. Every animation ends within 1.6 s, e
 | Beam around Output while streaming, beam laps on save, halo per output batch, text shimmer, ribbed orb | Removed | Usability and feasibility must-drops (sustained repaints). |
 | Jump to error | Instant scroll and a static band. No fade. | Usability must-drop (motion in the code area, contrast at the band peak). |
 | Banner entry | Height appears at once; content fades in | Feasibility must-drop (animated height reflows the code). |
-| Instance class glyphs | Shape plus colour plus legend row. No S/L/M letters. | Shape meets the same colour-independence need. Letters at 9.5px render soft without hinting, and fidelity dropped them. |
+| Instance class glyphs | Shape plus colour plus legend row. No S/L/M letters. Since 2026-11-15 the shapes are pictograms (§3.7). | Shape meets the same colour-independence need. Letters at 9.5px render soft without hinting, and fidelity dropped them. The initials among the file icons are drawn as strokes, not set in a font, for that reason. |
 | Keyboard routes (Ctrl+Shift+E/U, Esc, F8, Ctrl+B/J), Ln/Col | Kept | Usability must-keeps. They make approved surfaces reachable by keyboard and add no new data or panels. |
 | Liquid-metal folder pill in the side panel | Removed | It repeats the status-bar folder chip, costs tree height, and its looping sweep was a feasibility must-drop. |
 
@@ -401,6 +401,60 @@ Non-text contrast against bg.code: selection 1.45, current line 1.12, jump band 
 
 **With a colour theme in use** (ADR 0020 decision 8), this table and the colours above give way in the code view only: a grammar's tokens take the theme's own colours and italics; the nine classes (for Luau and for semantic colours) take the theme's colour for one scope each; and the sheet's background, foreground, current line, selection and line numbers come from the theme. A class or colour the theme does not set keeps its value from this section. The contrast figures above then no longer hold: they are the theme author's.
 
+### 3.7 Icons (owner request, 2026-11-15)
+
+**Why:** files, instances and completion kinds were marked by small squares, circles and diamonds. The owner asked for icons in their place.
+
+**What they are.** AtomaCode's own line pictograms, 35 of them, in `icons.rs`.
+- **Grid:** 14 × 14, with 1.3px strokes and no fills except small dots. Each is written as a path in an SVG-like notation and painted with the painter, as every glyph is (§3.5): no font, no image and no new dependency.
+- **Sharpness:** an icon's corner is put on a whole pixel, and its straight lines sit on half units.
+- **Original drawings.** No language's or product's logo is copied. A language is shown by a thing its name means (a moon for Lua and Luau, a gear for Rust, a snake for Python, a cup for Java), by its own punctuation (`</>`, `#`, `{ }`, `[ ]`, `>_`), or by its initials drawn in the same strokes (`JS`, `TS`, `GO`, `C`, `C+`, `C#`).
+- **Colour:** each icon has a tint from the print's own tokens, so it holds on Paper and on Negative. A picture, not its colour, carries the meaning.
+
+| Tint | Token | Icons |
+|---|---|---|
+| violet | glyph.module | Luau, C#, ModuleScript, class |
+| blue | syn.function | Python, TypeScript, C, C++, function |
+| teal | glyph.local | Go, shell, LocalScript |
+| red | error | Rust, HTML, git files |
+| amber | warn | JavaScript, Java, archives |
+| pink | syn.number | CSS, YAML, images |
+| indigo | glyph.script | Script |
+| purple | syn.keyword | keyword |
+| ink | text.secondary | JSON, TOML, Markdown, variable, snippet |
+| dim ink | text.gutter | folders, plain files, lock files, settings files, other instances, words |
+
+**Files** get their icon from their name: `.git…` files first, then the ending.
+
+| Icon | Picture | Files |
+|---|---|---|
+| Folder, open folder | a tabbed folder; with its front tilted when open | folders |
+| File | a page with a folded corner and two lines | anything else |
+| Luau | a crescent moon | `.luau` `.lua` |
+| Rust | a gear | `.rs` |
+| Python | a snake: an S with a head | `.py` `.pyi` `.pyw` |
+| JavaScript, TypeScript, Go | `JS`, `TS`, `GO` | `.js` `.mjs` `.cjs` `.jsx`; `.ts` `.mts` `.cts` `.tsx`; `.go` |
+| C, C++, C# | `C`, `C+`, `C#` | `.c` `.h`; `.cpp` `.cc` `.cxx` `.hpp` `.hh` `.hxx` `.cu`; `.cs` |
+| Java | a steaming cup | `.java` |
+| HTML | `</>` | `.html` `.htm` |
+| CSS | `#` | `.css` `.scss` `.less` |
+| JSON | `{ }` | `.json` `.jsonc` `.json5` |
+| YAML | an indented list | `.yaml` `.yml` |
+| TOML | `[ ]` around a dot | `.toml` |
+| Markdown | an M and an arrow down | `.md` `.markdown` |
+| Shell | a prompt, `>_` | `.sh` `.bash` `.zsh` `.fish` `.ps1` `.psm1` `.bat` `.cmd` |
+| Image | a framed picture: hills and a sun | `.png` `.jpg` `.jpeg` `.gif` `.webp` `.bmp` `.ico` `.icns` `.svg` |
+| Lock | a padlock | `.lock` |
+| Git | a branch | names that start with `.git` |
+| Config | three sliders | `.ini` `.cfg` `.conf` `.env` `.editorconfig` `.properties` |
+| Archive | a box with a lid | `.zip` `.vsix` `.tar` `.gz` `.7z` `.rar` |
+
+**Instances** (§4.8): Script is a page with a prompt; LocalScript a screen; ModuleScript layers; a container a folder; any other instance a block.
+
+**Completion and symbol kinds** (§4.28): a function is brackets around a dot; a variable, field or constant a tag; a class, module or struct layers; a keyword a key; a snippet a sheet with a corner cut; anything else three lines.
+
+**Not redrawn:** the side switch's five view icons, the toolbar and status-bar icons, chevrons, the close cross, and the warning triangle and error circle of Output and Problems. They were line drawings or status marks already.
+
 ---
 
 ## 4. Components
@@ -553,11 +607,7 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 - Tree focused: the cursor row also gets a 1.5px mint 70% ring.
 - Dirty file: a 5px text.primary dot 10px from the right edge.
 
-**File glyphs** (painted 7x7, radius 2):
-- `.luau` / `.lua`: filled `#C49BFF`.
-- `.json`: 1.2px outline in text.secondary.
-- Other files: filled `#5C5962`. This is decorative; the label carries the meaning.
-- Folders have no glyph.
+**File and folder icons** (§3.7, since 2026-11-15): a 14px pictogram in the glyph slot, by the file's name; a folder has the folder icon, open while its row is expanded. Before, a file had a 7px square (violet for Luau, outlined for JSON, grey otherwise) and a folder had nothing.
 
 **egui notes.**
 - Flatten the visible nodes into `Vec<RowRef>` when expansion or the tree changes.
@@ -568,15 +618,15 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 
 **Rows.** Same metrics as 4.7. The label row shows the sourcemap root `name` as a micro label.
 
-**Class glyphs** (painted in a 10px box). Shape carries the meaning; colour is secondary.
+**Class icons** (14px, §3.7, since 2026-11-15). The picture carries the meaning; colour is secondary. Before, they were a square, a circle, a diamond, an outlined square and a dot.
 
-| Class | Glyph | Colour | Label | Clickable |
+| Class | Icon | Colour | Label | Clickable |
 |---|---|---|---|---|
-| Script | Filled rounded square 9x9, radius 2 | `#7FD3EA` | text.secondary | Yes: opens or activates the .luau tab |
-| LocalScript | Filled circle, diameter 9 | `#9CC2FF` | text.secondary | Yes |
-| ModuleScript | Filled diamond 10x10 | `#C49BFF` | text.secondary | Yes |
-| Service, Folder, Model (containers) | Outlined square 8x8, 1.2px | `#827E88` | text.code | Expands only |
-| Any other class | Dot, 4px | `#5C5962` | text.muted | No |
+| Script | A page with a prompt: code that runs on the server | glyph.script | text.secondary | Yes: opens or activates the .luau tab |
+| LocalScript | A screen with a prompt: code that runs on the player's machine | glyph.local | text.secondary | Yes |
+| ModuleScript | Layers: code that others take from | glyph.module | text.secondary | Yes |
+| Service, Folder, Model (containers) | A folder | text.gutter | text.code | Expands only |
+| Any other class | A block | text.gutter | text.muted | No |
 
 **Tooltips.**
 - Script rows: `{Instance.Path} · {ClassName}`, then `{relative file path}`. PointingHand cursor.
@@ -584,7 +634,7 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 
 **Legend row.**
 - Pinned to the bottom of the Instances tab, with a 1px top hairline.
-- Painted glyphs at 8px followed by 11.5px text.muted labels: `Script`, `Local`, `Module`, `Folder`, 10px apart.
+- The four class icons at 14px, each followed by its 11.5px text.muted label: `Script`, `Local`, `Module`, `Folder`.
 - `ui.horizontal_wrapped`, so it wraps to a second line (44px) when the panel is narrower than about 232px of content.
 
 **egui notes.** Same as 4.7. Map `className` with a small `match`. No icon font.
@@ -1171,7 +1221,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 **Completion popup.**
 - 360px wide, at most 10 rows of 22px, below the caret (above when there is no room). bg.surface, 1px line.strong, radius 8.
 - **Row:**
-  - a 14px kind glyph: function and method in syn.function; field, variable and property in text.secondary; class and module in glyph.module; keyword in syn.keyword;
+  - a 14px kind icon (§3.7): function and method (brackets around a dot) in syn.function; field, variable and property (a tag) in text.secondary; class and module (layers) in glyph.module; keyword (a key) in syn.keyword; a snippet (a cut sheet) and anything else (three lines) in text.secondary;
   - the label in 13px mono, with the typed characters in semibold text.primary;
   - `labelDetails` or `detail` right-aligned, in 12px text.muted, cut with `…`.
 - The selected row has a bg.pill fill. Its documentation shows to the right in a hover-card frame (Markdown), when there is room.

@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use egui::{
-    Align2, Color32, Event, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers, Rect, RichText,
-    Sense, Stroke, TextEdit, pos2, vec2,
+    Align2, Color32, Event, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers, RichText, Sense,
+    Stroke, TextEdit, pos2, vec2,
 };
 use serde::Deserialize;
 
@@ -1224,7 +1224,8 @@ pub struct Symbol {
     pub name: String,
     /// Muted text after the name: the container, or the file for the folder mode.
     pub detail: String,
-    /// The kind glyph's colour.
+    /// The kind's icon and its colour.
+    pub icon: crate::icons::Icon,
     pub colour: Color32,
     pub path: PathBuf,
     /// 1-based line and char column.
@@ -1259,8 +1260,8 @@ pub struct Sources<'a> {
 #[derive(Clone)]
 struct Row {
     glyph: Option<FileGlyph>,
-    /// A symbol's kind glyph colour.
-    mark: Option<Color32>,
+    /// A symbol's kind icon and its colour.
+    mark: Option<(crate::icons::Icon, Color32)>,
     title: String,
     /// Char positions in `title` that matched the query.
     bold: Vec<usize>,
@@ -1538,7 +1539,7 @@ impl Palette {
                         let s = &src.symbols[i];
                         Row {
                             glyph: None,
-                            mark: Some(s.colour),
+                            mark: Some((s.icon, s.colour)),
                             title: s.name.clone(),
                             bold,
                             after: s.detail.clone(),
@@ -1674,13 +1675,9 @@ impl Palette {
                         paint::file_glyph(p, pos2(x + 7.0, rect.center().y), g);
                         x += 22.0;
                     }
-                    if let Some(c) = row.mark {
-                        // The completion popup's kind glyph (§4.28).
-                        p.rect_filled(
-                            Rect::from_center_size(pos2(x + 7.0, rect.center().y), vec2(7.0, 7.0)),
-                            2.0,
-                            c,
-                        );
+                    if let Some((icon, c)) = row.mark {
+                        // The completion popup's kind icon (§4.28).
+                        crate::icons::paint(p, pos2(x + 7.0, rect.center().y), icon, c);
                         x += 22.0;
                     }
                     let mut job = egui::text::LayoutJob::default();
@@ -1984,6 +1981,7 @@ when = \"editor\"
         let sym = |name: &str, line| Symbol {
             name: name.into(),
             detail: "Util".into(),
+            icon: crate::icons::Icon::Function,
             colour: theme::SYN_FUNCTION(),
             path: root.join("src/Util.luau"),
             line,

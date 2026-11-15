@@ -1362,7 +1362,7 @@ impl AgentPanel {
                             clicks.push(Click::OpenInEditor);
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let (g, _) = ui.allocate_exact_size(vec2(8.0, 24.0), Sense::hover());
+                            let (g, _) = ui.allocate_exact_size(vec2(14.0, 24.0), Sense::hover());
                             paint::file_glyph(
                                 ui.painter(),
                                 g.center(),
@@ -3141,7 +3141,7 @@ fn change_row(
         if resp.clicked() {
             clicks.push(Click::ToggleFile(i, fi));
         }
-        let (g, _) = ui.allocate_exact_size(vec2(8.0, 24.0), Sense::hover());
+        let (g, _) = ui.allocate_exact_size(vec2(14.0, 24.0), Sense::hover());
         paint::file_glyph(
             ui.painter(),
             g.center(),

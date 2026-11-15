@@ -875,62 +875,35 @@ pub fn error_glyph(painter: &Painter, center: Pos2) {
     painter.circle_filled(center, 3.5, theme::ERROR());
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FileGlyph {
-    /// `.luau` / `.lua`: filled 7x7 radius 2 `GLYPH_MODULE`.
-    Luau,
-    /// `.json`: 1.2px outline in `TEXT_SECONDARY`.
-    Json,
-    /// Anything else: filled `TEXT_DISABLED` (decorative).
-    Other,
-}
+/// A file's icon (§3.7): one of AtomaCode's own pictograms, picked by the file's name.
+pub type FileGlyph = crate::icons::Icon;
 
-impl FileGlyph {
-    pub fn for_path(path: &std::path::Path) -> Self {
-        match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("luau" | "lua") => FileGlyph::Luau,
-            Some("json") => FileGlyph::Json,
-            _ => FileGlyph::Other,
-        }
-    }
-}
-
+/// Paints a file's 14px icon in its own tint, centred on `center`.
 pub fn file_glyph(painter: &Painter, center: Pos2, kind: FileGlyph) {
-    let r = Rect::from_center_size(center, vec2(7.0, 7.0));
-    match kind {
-        FileGlyph::Luau => {
-            painter.rect_filled(r, 2.0, theme::GLYPH_MODULE());
-        }
-        FileGlyph::Json => {
-            painter.rect_stroke(
-                r,
-                2.0,
-                Stroke::new(1.2, theme::TEXT_SECONDARY()),
-                StrokeKind::Inside,
-            );
-        }
-        FileGlyph::Other => {
-            painter.rect_filled(r, 2.0, theme::TEXT_DISABLED());
-        }
-    }
+    crate::icons::paint(painter, center, kind, kind.tint());
+}
+
+/// A folder's 14px icon, open or closed, centred on `center`.
+pub fn folder_glyph(painter: &Painter, center: Pos2, open: bool) {
+    let icon = if open {
+        crate::icons::Icon::FolderOpen
+    } else {
+        crate::icons::Icon::Folder
+    };
+    crate::icons::paint(painter, center, icon, icon.tint());
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClassGlyph {
-    /// Filled rounded square 9x9 radius 2, `GLYPH_SCRIPT`.
+    /// A page with a prompt, `GLYPH_SCRIPT`.
     Script,
-    /// Filled circle d 9, `GLYPH_LOCAL`.
+    /// A screen, `GLYPH_LOCAL`.
     LocalScript,
-    /// Filled diamond 10x10, `GLYPH_MODULE`.
+    /// Layers, `GLYPH_MODULE`.
     ModuleScript,
-    /// Outlined square 8x8, 1.2px `TEXT_GUTTER` (services, folders, models).
+    /// A folder, `TEXT_GUTTER` (services, folders, models).
     Container,
-    /// 4px dot, `TEXT_DISABLED`.
+    /// A block, `TEXT_GUTTER`: any other instance.
     Other,
 }
 
@@ -966,43 +939,18 @@ impl ClassGlyph {
     }
 }
 
-/// Instance class glyph (§4.8) in a 10px box; `dim` draws it at 40% (script with no file).
+/// An instance's 14px class icon (§4.8); `dim` draws it at 40% (a script with no file).
 pub fn class_glyph(painter: &Painter, center: Pos2, glyph: ClassGlyph, dim: bool) {
+    use crate::icons::Icon;
+    let icon = match glyph {
+        ClassGlyph::Script => Icon::Script,
+        ClassGlyph::LocalScript => Icon::LocalScript,
+        ClassGlyph::ModuleScript => Icon::ModuleScript,
+        ClassGlyph::Container => Icon::Folder,
+        ClassGlyph::Other => Icon::Part,
+    };
     let a = if dim { 0.4 } else { 1.0 };
-    match glyph {
-        ClassGlyph::Script => {
-            let r = Rect::from_center_size(center, vec2(9.0, 9.0));
-            painter.rect_filled(r, 2.0, theme::GLYPH_SCRIPT().gamma_multiply(a));
-        }
-        ClassGlyph::LocalScript => {
-            painter.circle_filled(center, 4.5, theme::GLYPH_LOCAL().gamma_multiply(a));
-        }
-        ClassGlyph::ModuleScript => {
-            let pts = vec![
-                center + vec2(0.0, -5.0),
-                center + vec2(5.0, 0.0),
-                center + vec2(0.0, 5.0),
-                center + vec2(-5.0, 0.0),
-            ];
-            painter.add(Shape::convex_polygon(
-                pts,
-                theme::GLYPH_MODULE().gamma_multiply(a),
-                Stroke::NONE,
-            ));
-        }
-        ClassGlyph::Container => {
-            let r = Rect::from_center_size(center, vec2(8.0, 8.0));
-            painter.rect_stroke(
-                r,
-                1.0,
-                Stroke::new(1.2, theme::TEXT_GUTTER().gamma_multiply(a)),
-                StrokeKind::Inside,
-            );
-        }
-        ClassGlyph::Other => {
-            painter.circle_filled(center, 2.0, theme::TEXT_DISABLED().gamma_multiply(a));
-        }
-    }
+    crate::icons::paint(painter, center, icon, icon.tint().gamma_multiply(a));
 }
 
 #[cfg(test)]

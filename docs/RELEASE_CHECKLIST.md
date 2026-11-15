@@ -107,6 +107,11 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - in a `.rs` file, type `(` after `fn f<'a>`: the closer is added;
   - put the caret after a `(` whose argument is a string holding a `)`: the outline is on the real partner;
   - fold a block, quit and start again: it is still folded.
+- [ ] Icons (§3.7). Looked at in pictures only:
+  - the Files tree of a folder with many kinds of files: each has its icon, a folder opens and closes its own;
+  - the same in the other print (`[editor] theme`), and at 125% and 150% Windows scaling: the strokes stay sharp and nothing is cut off;
+  - Go to file, Problems, Search results and the agent window's lists show the same icons, clear of their text;
+  - the Instances tree and its legend; the completion list after `game:`; Go to symbol.
 - [ ] Extensions (ADR 0020), as far as they are built:
   - in the Extensions view (Ctrl+Shift+X), search `rust language basics` and **Install** `vscode.rust`: an open `.rs` file is coloured as Rust at once, and the result's button reads `INSTALLED`;
   - search with the network off: the view says Open VSX couldn't be reached;

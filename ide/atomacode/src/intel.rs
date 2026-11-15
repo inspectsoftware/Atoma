@@ -364,6 +364,36 @@ fn documentation(item: &CompletionItem) -> String {
     }
 }
 
+/// The icon of a completion kind (§4.28): what sort of thing the item is.
+fn kind_icon(kind: Option<CompletionItemKind>) -> crate::icons::Icon {
+    use crate::icons::Icon;
+    match kind {
+        Some(
+            CompletionItemKind::FUNCTION
+            | CompletionItemKind::METHOD
+            | CompletionItemKind::CONSTRUCTOR,
+        ) => Icon::Function,
+        Some(
+            CompletionItemKind::CLASS
+            | CompletionItemKind::MODULE
+            | CompletionItemKind::INTERFACE
+            | CompletionItemKind::STRUCT
+            | CompletionItemKind::ENUM,
+        ) => Icon::Class,
+        Some(CompletionItemKind::KEYWORD) => Icon::Keyword,
+        Some(CompletionItemKind::SNIPPET) => Icon::Snippet,
+        Some(
+            CompletionItemKind::VARIABLE
+            | CompletionItemKind::FIELD
+            | CompletionItemKind::PROPERTY
+            | CompletionItemKind::CONSTANT
+            | CompletionItemKind::ENUM_MEMBER
+            | CompletionItemKind::VALUE,
+        ) => Icon::Variable,
+        _ => Icon::Word,
+    }
+}
+
 /// The colour of a completion kind's glyph (§4.28).
 fn kind_colour(kind: Option<CompletionItemKind>) -> Color32 {
     match kind {
@@ -617,6 +647,21 @@ fn decode_semantic(
     out
 }
 
+/// A symbol kind's icon, as for completion kinds (§4.28).
+fn symbol_icon(kind: SymbolKind) -> crate::icons::Icon {
+    use crate::icons::Icon;
+    match kind {
+        SymbolKind::FUNCTION | SymbolKind::METHOD | SymbolKind::CONSTRUCTOR => Icon::Function,
+        SymbolKind::CLASS
+        | SymbolKind::MODULE
+        | SymbolKind::INTERFACE
+        | SymbolKind::NAMESPACE
+        | SymbolKind::STRUCT
+        | SymbolKind::ENUM => Icon::Class,
+        _ => Icon::Variable,
+    }
+}
+
 /// The colour of a symbol kind's glyph, as for completion kinds (§4.28).
 fn symbol_colour(kind: SymbolKind) -> Color32 {
     match kind {
@@ -665,6 +710,7 @@ fn symbol_rows(
             Some(Symbol {
                 name,
                 detail,
+                icon: symbol_icon(kind),
                 colour: symbol_colour(kind),
                 path,
                 line: line + 1,
@@ -1984,12 +2030,10 @@ impl Intel {
                                     p.rect_filled(r, 0.0, theme::BG_PILL());
                                     resp.scroll_to_me(None);
                                 }
-                                p.rect_filled(
-                                    Rect::from_center_size(
-                                        pos2(r.left() + 11.0, r.center().y),
-                                        vec2(7.0, 7.0),
-                                    ),
-                                    2.0,
+                                crate::icons::paint(
+                                    p,
+                                    pos2(r.left() + 11.0, r.center().y),
+                                    kind_icon(item.kind),
                                     kind_colour(item.kind),
                                 );
                                 p.text(

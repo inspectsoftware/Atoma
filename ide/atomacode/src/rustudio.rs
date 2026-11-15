@@ -611,9 +611,9 @@ fn legend(ui: &mut Ui, rect: Rect) {
                     (ClassGlyph::ModuleScript, "Module"),
                     (ClassGlyph::Container, "Folder"),
                 ] {
-                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 24.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 24.0), Sense::hover());
                     paint::class_glyph(ui.painter(), r.center(), glyph, false);
-                    ui.add_space(-4.0);
+                    ui.add_space(-3.0);
                     ui.label(
                         egui::RichText::new(label)
                             .font(theme::ui_font(theme::CAPTION))

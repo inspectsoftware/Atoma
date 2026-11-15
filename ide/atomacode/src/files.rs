@@ -117,6 +117,8 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
 pub enum RowGlyph {
     None,
     File(FileGlyph),
+    /// A folder, open when its row is expanded.
+    Folder(bool),
     /// A class glyph, dimmed when the script has no usable file.
     Class(ClassGlyph, bool),
 }
@@ -339,6 +341,7 @@ fn paint_row(ui: &Ui, rect: Rect, r: &TreeRow<'_>, hovered: bool, cursor: bool, 
     match r.glyph {
         RowGlyph::None => {}
         RowGlyph::File(g) => paint::file_glyph(p, glyph_c, g),
+        RowGlyph::Folder(open) => paint::folder_glyph(p, glyph_c, open),
         RowGlyph::Class(g, dim) => paint::class_glyph(p, glyph_c, g, dim),
     }
     let (x, size, colour) = if r.message {
@@ -898,8 +901,8 @@ impl FileTree {
             Some(Naming {
                 what: NameFor::Folder,
                 ..
-            }) => RowGlyph::None,
-            Some(n) if Path::new(&n.dir).join(&n.text).is_dir() => RowGlyph::None,
+            }) => RowGlyph::Folder(false),
+            Some(n) if Path::new(&n.dir).join(&n.text).is_dir() => RowGlyph::Folder(false),
             Some(n) => RowGlyph::File(FileGlyph::for_path(Path::new(&n.text))),
             None => RowGlyph::None,
         };
@@ -919,7 +922,7 @@ impl FileTree {
                         theme::TEXT_SECONDARY()
                     },
                     glyph: if e.is_dir {
-                        RowGlyph::None
+                        RowGlyph::Folder(self.expanded.contains(&e.path))
                     } else {
                         RowGlyph::File(FileGlyph::for_path(&e.path))
                     },
