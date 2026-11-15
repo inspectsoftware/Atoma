@@ -1360,14 +1360,11 @@ fn dismiss_button(ui: &mut Ui) -> egui::Response {
 }
 
 /// Replaces a buffer's whole text from disk as one undoable edit that holds only what
-/// differs ([`Document::reload`]), and marks it clean and in sync. A caret at the end
-/// follows a growing file into view (tail -f); otherwise the scroll stays where it was.
+/// differs ([`CodeView::reload`]), and marks it clean and in sync. A caret at the end, with
+/// the end on screen, follows a growing file into view (tail -f); otherwise the scroll
+/// stays where it was.
 fn replace_text(b: &mut Buffer, text: &str) {
-    let at_end = b.text.selections().primary().head == b.text.rope().len_chars();
-    b.text.reload(text, 0.0);
-    if at_end {
-        b.view.reveal_caret();
-    }
+    b.view.reload(&mut b.text, text);
     b.dirty = false;
     b.disk = DiskState::InSync;
 }

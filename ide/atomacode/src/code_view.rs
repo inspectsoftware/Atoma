@@ -554,6 +554,29 @@ impl CodeView {
         self.reveal = true;
     }
 
+    /// Reloads `doc` from disk ([`Document::reload`]). A caret at the end follows a growing
+    /// file into view (tail -f), but only while the end is on screen: a view scrolled away
+    /// from the end keeps its scroll.
+    pub fn reload(&mut self, doc: &mut Document, text: &str) {
+        let follow =
+            doc.selections().primary().head == doc.rope().len_chars() && self.shows_end(doc);
+        doc.reload(text, 0.0);
+        if follow {
+            self.reveal_caret();
+        }
+    }
+
+    /// Whether the document's last row is on screen: in the viewport last shown, or in the
+    /// one a pending scroll or reveal will show.
+    fn shows_end(&self, doc: &Document) -> bool {
+        if self.reveal {
+            return true;
+        }
+        let top = self.scroll.1.unwrap_or(self.viewport.min.y);
+        let end = MARGIN + self.row_y(self.folds.rows(doc.rope().len_lines()));
+        end > top && end - line_h() < top + self.view_size.y
+    }
+
     /// Focus the code view on the next frame.
     pub fn request_focus(&mut self) {
         self.want_focus = true;
@@ -3540,6 +3563,53 @@ mod tests {
             h.view.valid <= visible + 1,
             "an edit at the top drops later lines"
         );
+    }
+
+    /// A growing file (tail -f): a caret at the end follows appends while the end is on
+    /// screen; scrolled away, the view stays put; scrolled back, it follows again.
+    #[test]
+    fn a_reload_follows_the_end_only_while_it_shows() {
+        let mut log: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        let mut h = Harness::new(&log);
+        let mut append = |h: &mut Harness, n: usize| {
+            for _ in 0..n {
+                log.push_str("more\n");
+                h.view.reload(&mut h.doc, &log);
+            }
+            h.frame(vec![]);
+            h.frame(vec![]);
+        };
+        h.set_caret(h.doc.rope().len_chars());
+        h.view.reveal_caret();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let bottom = h.view.scroll_top();
+        assert!(bottom > 0.0 && h.view.shows_end(&h.doc));
+        // Two appends between frames: the pending scroll counts as on screen.
+        append(&mut h, 2);
+        assert!(h.view.scroll_top() > bottom, "followed the append");
+        assert!(h.view.shows_end(&h.doc));
+        // Scrolled to the top (the wheel moves no caret): appends leave the scroll alone.
+        h.view.scroll_to(0.0);
+        h.frame(vec![]);
+        append(&mut h, 3);
+        assert_eq!(
+            h.view.scroll_top(),
+            0.0,
+            "scrolled away: no pull to the end"
+        );
+        assert_eq!(
+            h.caret(),
+            h.doc.rope().len_chars(),
+            "the caret still at the end"
+        );
+        // Back at the end, following resumes.
+        h.view.reveal_caret();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let bottom = h.view.scroll_top();
+        append(&mut h, 1);
+        assert!(h.view.scroll_top() > bottom && h.view.shows_end(&h.doc));
     }
 
     #[test]
