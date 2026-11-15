@@ -741,7 +741,8 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 **Visual.**
 - Background bg.code.
 - Code is 14px mono with a 20px line height (both follow `[editor] font_size`, ADR 0023). No indent guides or breadcrumbs, and no motion of any kind.
-- **Soft wrap** (`[editor] wrap`, ADR 0006 amended 2026-11-15): a long line goes on in the rows below at the view's width, at word breaks; its number is on its first row, and its bands (current line, jump, stopped line, git bar) cover all its rows. No horizontal scroll bar.
+- **Soft wrap** (`[editor] wrap`, ADR 0006 amended 2026-11-15): a long line goes on in the rows below at the view's width, at word breaks; its number is on its first row, and its bands (current line, jump, stopped line, git bar) cover all its rows. No horizontal scroll bar. A line over 10,000 chars breaks every N chars instead, N being as many advances of `0` as fit (ADR 0006 amended 2026-11-16).
+- **Very long lines** (over 10,000 chars, ADR 0006 amended 2026-11-16): look like any other line. Only their part on screen is laid out; each char sits at its column times the advance of `0`, and a tab or wide char inside the part on screen keeps its own width. Over 20,000 bytes a line is drawn plain in every language, and a line over 10,000 chars gets no semantic colours.
 - **Minimap** (`[editor] minimap`): 96px at the right edge, bg.code, a 1px line.hairline on its left. Each row is 2px tall; each char 1px wide in its token's colour at 75%, gaps for spaces. The rows on screen are under a band of text.primary at 8%. A press or a drag scrolls the view to that place.
 - Caret: 2px mint, no blink.
 - Selection: `#213229`.
@@ -760,7 +761,7 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
    - The text origin sits at `(gutter_w + 8, 8)` inside the content: the same margins as before.
    - Content height is `line_count * 20 + 16`.
    - Content width is the longest line's char count times the mono advance, plus the gutter and margins. Cache it per buffer revision. This is an estimate for monospace text; tabs and wide characters can exceed it.
-   - Only lines that intersect the viewport rect are laid out and painted.
+   - Only lines that intersect the viewport rect are laid out and painted. Of a line over 10,000 chars, only its slice on screen (cut at multiples of 1,024 chars, 512 to 1,536 beyond each side; wrapped, the rows on screen and one more each way), and its positions are kept from the slice's start, added to the screen's in `f64` (ADR 0006, amended 2026-11-16).
    - Focus: the widget allocates its rect with `Sense::click_and_drag()`. While focused it keeps Tab, the arrow keys and Esc handling, as `TextEdit::lock_focus(true)` did, through `Memory::set_focus_lock_filter`.
 2. **Pinned gutter.** Paint the gutter after the lines, pinned to the viewport's left edge: an opaque `#0C0B0E` rect over `[clip.left, clip.left + gutter_w]`, then the numbers for the visible lines. Text scrolled sideways slides under the gutter. Do not lay the gutter out beside the text inside the scroll area, or it scrolls away horizontally.
 3. **Bands.** Paint the current-line, selection and jump bands before each visible line's text. They come from the model's selections and jump line. The widget paints in order, so no `Shape::Noop` reservation is needed.
@@ -768,7 +769,7 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 5. **Highlighting and layout.**
    - `luau::lex_line` lexes one line at a time, carrying a `LexState` to the next line. The view caches lexed lines and drops the cache from the first changed line (`Document::take_changed_from`). It re-lexes lazily, only up to the last visible line (ADR 0006, amended decision 7).
    - Each visible line gets a `LayoutJob` built from its rope slice and its cached spans, with `line_height = Some(20.0)` and `italics` for comments.
-   - egui's galley cache keeps the galleys, keyed by the job, which includes the text, formats and font. Never tokenize, lay out or hash the whole text on every frame.
+   - egui's galley cache keeps the galleys, keyed by the job, which includes the text, formats and font. Never tokenize, lay out or hash the whole text on every frame, nor the whole of a line over 10,000 chars: a line over 20,000 bytes is neither lexed nor hashed.
 6. **Jump.**
    - Set the primary selection to the target position in the buffer model, and request focus with `ctx.memory_mut(|m| m.request_focus(id))`.
    - Scroll instantly with `vertical_scroll_offset((line - 1) * 20 + 8 - (view_h - 20) / 2)` on the next frame. There is no scroll animation.

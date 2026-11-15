@@ -26,6 +26,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - Every edit maps every closed fold and rebuilds the row map: with 7,693 folds in 100k lines that costs about 2.5 ms per keystroke [measured].
 - **The status bar works out the indentation each frame** from the first 2,000 lines (`app.rs`).
 - **The horizontal scroll width** is the widest visible line after each edit. A longer line off screen widens it again when it shows.
+- **Very long lines (ADR 0006, amended 2026-11-16; user study item B3):** a line over 10,000 chars is laid out only where it shows (`code_view.rs`, `LONG_LINE`, `Long`). Fixed 2026-11-16: before, a 4 MB one-line file crashed AtomaCode (exit 101, the vertex buffer over wgpu's 256 MiB limit) after taking about 2.5 GB, also on every start while its tab was in the session [measured by two testers].
+  - **Its columns are placed by the advance of `0`.** A tab or a wide char (CJK, an emoji) on such a line is drawn at its own width inside the slice on screen, so the text after it in the slice sits further right than its column says, and jumps back when the slice moves on (every 1,024 chars of scrolling). The caret and clicks follow what is drawn. Worth fixing if long lines of tabs or CJK text show up: lay the slice out per char at the advance.
+  - **Wrapped, it breaks every N chars** (as many advances as fit), not between words: prose over 10,000 chars on one line wraps mid-word.
+  - **Colours:** over 20,000 bytes a line is plain under every lexer (Luau's too), and no line over 10,000 chars gets semantic colours. The lexer state carries over such a line, so a Luau long string or comment that opens on it is not seen.
+  - **Typing on it costs time in proportion to its length:** a keystroke frame is 1.0 ms at 1 MB and 3.5 ms at 10 MB, against 0.2 ms on short lines [measured, headless, STATUS 2026-11-16]. Not profiled; likely typing's copy of the line's text before the caret (`editing::type_char`) [hypothesis].
+  - **Left, Right, Backspace and Delete look only 128 chars either side of the caret for graphemes** (`in_line`, `shortcut:`), so a grapheme of more chars than that is stepped in parts.
+  - **The minimap shows only its first chars,** as many as fit, and screen readers get only its slice on screen.
+  - **Opening a session restores the caret but not the sideways scroll,** so a tab on such a line comes back showing the line's start; any caret move scrolls to it. As for any line.
 - **Sourcemaps nest at most 256 instances deep** (`rustudio.rs`, `MAX_DEPTH`). A deeper one shows the Sourcemap error state.
 - **Clicking a file in the Files tree keeps keyboard focus in the tree.** Press Esc or click the code to type (§7 does not say which should happen).
 - **Find (§4.21) is limited:**
@@ -98,7 +106,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - The engine, `irosashi` 0.3.1, was first published in 2026 by one author. It matched VS Code on every line of spike S4's 20 files, and nothing else is known about it. It sits behind `grammar.rs`.
   - Grammars in plist format (`.tmLanguage`) are skipped with a message in Output. About 3 in 66 grammar files of popular extensions are plist [measured, research 0010].
   - The first pass over a large file is spread over frames, 4 ms each: jumping to the middle of 100,000 lines of Rust takes about 200 frames (820 ms of CPU) before that part is coloured [measured].
-  - Lines over 20,000 bytes are drawn plain (`grammar.rs`, `MAX_LINE`), as in VS Code.
+  - Lines over 20,000 bytes are drawn plain (`grammar.rs`, `MAX_LINE`), as in VS Code; the code view holds the Luau lexer to the same limit (B3).
   - Without a colour theme, tokens get one of nine colour classes (`grammar.rs`, `CLASS_THEME`).
   - `filenamePatterns`, `firstLine` and `embeddedLanguages` in a manifest are not used. So a file is recognised by its name or ending only, and Ctrl+/ inside an embedded language uses the outer language's comment token.
   - With two extensions claiming one file type, the one whose folder name sorts first wins. There is no way to choose yet.

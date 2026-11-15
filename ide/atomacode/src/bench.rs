@@ -404,6 +404,60 @@ fn lsp_report(lines: usize) -> Report {
     }
 }
 
+/// One line of `bytes` hex digits, no line break (B3: a one-line hex dump, minified JSON):
+/// the first frame with the caret in the middle, typing there, idle frames, then the caret
+/// sent to 30 places along the line, each a sideways (or, wrapped, a vertical) scroll; the
+/// frame that asks for the scroll and the one that shows it are both counted.
+fn long_line_report(bytes: usize, wrap: bool) {
+    let ctx = Context::default();
+    theme::choose(&ctx, false);
+    let unit = "0123456789abcdef";
+    let mut doc = Document::new(&unit.repeat(bytes / unit.len()));
+    let len = doc.rope().len_chars();
+    doc.set_selections(Selections::single(Selection::caret(len / 2)));
+    let mut view = CodeView::new(Id::unique("code"));
+    view.options.wrap = wrap;
+    view.request_focus();
+    view.reveal_caret();
+    let mut t = 0.0;
+    let show = |t: &mut f64, events, view: &mut CodeView, doc: &mut Document| {
+        frame(&ctx, t, events, &mut |ui| {
+            view.show(ui, doc);
+        })
+    };
+    let first = show(&mut t, vec![], &mut view, &mut doc);
+    for _ in 0..4 {
+        show(&mut t, vec![], &mut view, &mut doc);
+    }
+    let keystroke: Vec<f64> = (0..KEYSTROKES)
+        .map(|_| show(&mut t, vec![Event::Text("x".into())], &mut view, &mut doc))
+        .collect();
+    assert_eq!(
+        doc.rope().len_chars(),
+        len + KEYSTROKES,
+        "keystrokes applied"
+    );
+    let idle: Vec<f64> = (0..IDLE)
+        .map(|_| show(&mut t, vec![], &mut view, &mut doc))
+        .collect();
+    let mut along = Vec::new();
+    for k in 0..SCROLLS {
+        let at = doc.rope().len_chars() * k / SCROLLS;
+        doc.set_selections(Selections::single(Selection::caret(at)));
+        view.reveal_caret();
+        along.push(show(&mut t, vec![], &mut view, &mut doc));
+        along.push(show(&mut t, vec![], &mut view, &mut doc));
+    }
+    println!(
+        "{:>3} MB {:>9} | first {first:8.2} | {} | {} | {}",
+        bytes >> 20,
+        if wrap { "wrapped" } else { "unwrapped" },
+        Stats::of(keystroke),
+        Stats::of(idle),
+        Stats::of(along)
+    );
+}
+
 pub fn print(name: &str, reports: &[Report]) {
     println!("\n{name}: CPU ms per frame (median p95 max)");
     println!(
@@ -475,6 +529,23 @@ mod tests {
                 .map(|&n| code_view_options_report(n, 1, false, options))
                 .collect();
             print(&format!("Code view, {name}"), &reports);
+        }
+    }
+
+    /// B3, ADR 0006 amended 2026-11-16: a single line of 1 MB and of 10 MB, unwrapped and
+    /// wrapped. Memory is not counted here; read the process's peak working set from outside.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_code_view_long_line() {
+        println!("\nCode view, one long line: CPU ms per frame (median p95 max)");
+        println!(
+            "{:>16} | {:>14} | {:^26} | {:^26} | {:^26}",
+            "", "", "keystroke", "idle (focused)", "caret along the line"
+        );
+        for bytes in [1 << 20, 10 << 20] {
+            for wrap in [false, true] {
+                long_line_report(bytes, wrap);
+            }
         }
     }
 

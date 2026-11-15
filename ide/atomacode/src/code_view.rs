@@ -1,7 +1,8 @@
 //! The code view (ADR 0006, docs/ATOMACODE_DESIGN.md §4.12): a custom egui widget over a
 //! [`Document`].
 //!
-//! Only visible lines are lexed, laid out and painted. Lexing is cached per line and
+//! Only visible lines are lexed, laid out and painted, and of a line over [`LONG_LINE`] chars
+//! only its part on screen (B3). Lexing is cached per line and
 //! invalidated from the first changed line ([`Document::changed_from`]); galleys are
 //! cached by egui's galley cache, keyed by the line's layout job. Every key and mouse action
 //! becomes a [`Document`] edit or selection change.
@@ -43,6 +44,15 @@ const MAP_ROW: f32 = 2.0;
 const MAP_CHAR: f32 = 1.0;
 /// Lexing time per frame; lines past it are drawn plain until later frames lex them.
 const LEX_BUDGET: Duration = Duration::from_millis(4);
+/// A line longer than this many chars is laid out and painted only where it is on screen
+/// (B3, ADR 0006 amended 2026-11-16), its columns placed by the advance of `0`. It is VS
+/// Code's `editor.stopRenderingLineAfter`. Below it a line is one galley: at most about
+/// 800 KB of vertices (80 bytes a glyph), which egui caches and draws whole.
+const LONG_LINE: usize = 10_000;
+/// A long line's slice is cut at multiples of this many chars, at least half of it past each
+/// side of the view, so it stays the same, and egui's galley cache keeps it, while the view
+/// moves within it.
+const SLICE: usize = 1_024;
 
 /// What turns a line into tokens: AtomaCode's own Luau lexer, an extension's grammar, or
 /// nothing, for a file of no known language (ADR 0020 decision 6).
@@ -147,6 +157,11 @@ pub struct CodeView {
     pub options: ViewOptions,
     /// Soft wrap's rows, while it is on.
     wrap: Option<Wrap>,
+    /// This frame's viewport (content coordinates), the text origin's x in it and the
+    /// advance of `0`: where a long line's slice is cut.
+    viewport: Rect,
+    text_x: f32,
+    advance: f32,
 }
 
 /// Soft wrap (ADR 0006, amended 2026-11-15): how many screen rows each line takes at the
@@ -155,8 +170,9 @@ pub struct CodeView {
 /// A line's rows are estimated from its length until it is laid out; the layout corrects
 /// them. Painting, the mouse and Up and Down work in screen rows.
 struct Wrap {
-    /// The text's width in points.
+    /// The text's width in points, and in chars of the advance of `0`.
     width: f32,
+    cols: usize,
     /// Per document line, its screen rows.
     rows: Vec<u32>,
     /// The document revision `rows` follow.
@@ -295,6 +311,9 @@ impl CodeView {
             snippet: None,
             options: ViewOptions::default(),
             wrap: None,
+            viewport: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)),
+            text_x: 0.0,
+            advance: 8.0,
         }
     }
 
@@ -356,6 +375,7 @@ impl CodeView {
         };
         let w = self.wrap.get_or_insert_with(|| Wrap {
             width,
+            cols: 1,
             rows: Vec::new(),
             seen: 0,
             starts: Vec::new(),
@@ -366,9 +386,11 @@ impl CodeView {
         w.seen = doc.revision();
         // shortcut: lines are counted as chars of one width, tabs as one; the layout corrects
         // a line once it is on screen. Count widths per char if wrapped rows jump while
-        // scrolling.
+        // scrolling. A long line wraps by this count (`Long`).
         let cols = (width / advance).floor().max(1.0) as usize;
-        let from = from.min(n);
+        // A new advance (the font's size) with the same width: every line again.
+        let from = if w.cols == cols { from.min(n) } else { 0 };
+        w.cols = cols;
         if from < n || w.rows.len() != n {
             w.rows.truncate(from);
             w.rows
@@ -573,6 +595,7 @@ impl CodeView {
         self.sync(doc);
         let font = theme::mono(theme::code_size());
         let advance = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
+        self.advance = advance;
         // Without line numbers the gutter keeps its marks and the fold chevrons.
         let digits = if self.options.line_numbers {
             (doc.rope().len_lines().ilog10() + 1).max(3) as f32
@@ -664,22 +687,44 @@ impl CodeView {
                 (0, Lexer::Plain) => State::Plain,
                 _ => self.lines[l - 1].end.clone(),
             };
-            let hash = walk.next().map_or(0, |s| {
+            // A line over a grammar's limit is drawn plain under every lexer, as VS Code does
+            // (B3), and the state the line starts in carries over it. Such a line is not
+            // hashed either: that would cost 10 ms a keystroke on a 10 MB line.
+            let s = walk.next();
+            // Its bytes without the line break, looked up only for a line that may be long:
+            // the walk passes every other line at the cost of its hash.
+            let bytes = s
+                .filter(|s| s.len_bytes() > crate::grammar::MAX_LINE)
+                .map(|_| {
+                    let lr = line_range(rope, l);
+                    rope.char_to_byte(lr.end) - rope.char_to_byte(lr.start)
+                });
+            let long = bytes.is_some_and(|b| b > crate::grammar::MAX_LINE);
+            let hash = s.filter(|_| !long).map_or(0, |s| {
                 s.chunks().fold(0xcbf2_9ce4_8422_2325_u64, |h, c| {
                     c.bytes()
                         .fold(h, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
                 })
             });
             if let Some(entry) = self.lines.get(l)
+                && !long
                 && entry.hash == hash
                 && entry.start == start
             {
                 self.valid += 1;
                 continue;
             }
-            let text = line_text(rope, l);
             self.scratch.clear();
+            let text = if long {
+                Cow::Borrowed("")
+            } else {
+                line_text(rope, l)
+            };
             let state = match (&mut self.lexer, &start) {
+                _ if long => {
+                    self.scratch.push((0..bytes.unwrap_or(0), Tok::Plain));
+                    start.clone()
+                }
                 (Lexer::Grammar(g), State::Grammar(s)) => {
                     check = true;
                     State::Grammar(g.line(&text, s, l == 0, &mut self.scratch))
@@ -724,8 +769,102 @@ impl CodeView {
         true
     }
 
-    /// The laid-out galley of one line (without its line break).
-    fn galley(&mut self, ui: &Ui, rope: &Rope, l: usize, font: &FontId) -> Arc<Galley> {
+    /// One line (without its line break) laid out for this frame: whole, or, over
+    /// [`LONG_LINE`] chars, only its slice on screen.
+    fn galley(&mut self, ui: &Ui, rope: &Rope, l: usize, font: &FontId) -> Shaped {
+        let lr = line_range(rope, l);
+        let shaped = if lr.end - lr.start > LONG_LINE {
+            Shaped::Long(self.long_line(ui, rope, l, lr.end - lr.start, font))
+        } else {
+            Shaped::Whole(self.whole_line(ui, rope, l, font))
+        };
+        self.max_width = self.max_width.max(shaped.width());
+        // The layout knows the rows a line wraps into; the estimate gives way to it.
+        let rows = shaped.rows() as u32;
+        if let Some(w) = &mut self.wrap
+            && let Some(r) = w.rows.get_mut(l)
+            && *r != rows
+        {
+            *r = rows;
+            w.stale = true;
+            ui.ctx().request_repaint();
+        }
+        shaped
+    }
+
+    /// The columns of a long line of `len` chars to lay out: its slice on screen, cut at
+    /// [`SLICE`] chars (one range); wrapped, each row on screen and one more above and below.
+    fn long_cols(&self, l: usize, len: usize) -> Vec<Range<usize>> {
+        let v = self.viewport;
+        match &self.wrap {
+            None => {
+                let col = |x: f32| ((x - self.text_x) / self.advance).max(0.0) as usize;
+                let a = (col(v.min.x).saturating_sub(SLICE / 2) / SLICE * SLICE).min(len);
+                let b = ((col(v.max.x) + SLICE / 2) / SLICE * SLICE + SLICE).min(len);
+                std::iter::once(a..b).collect()
+            }
+            Some(w) => {
+                let top = MARGIN + self.row_y(self.folds.row_of(l));
+                let row = |y: f32| ((y - top) / line_h()).max(0.0) as usize;
+                let rows = len.div_ceil(w.cols);
+                let r0 = row(v.min.y).saturating_sub(1).min(rows);
+                let r1 = (row(v.max.y) + 2).min(rows);
+                (r0..r1)
+                    .map(|r| r * w.cols..((r + 1) * w.cols).min(len))
+                    .collect()
+            }
+        }
+    }
+
+    /// A long line's slice on screen (B3): a galley for each of [`Self::long_cols`], in the
+    /// lexer's colours. Semantic colours are not drawn on it.
+    fn long_line(&mut self, ui: &Ui, rope: &Rope, l: usize, len: usize, font: &FontId) -> Long {
+        let lexed = self.lex_to(rope, l);
+        if !lexed {
+            ui.ctx().request_repaint();
+        }
+        let ranges = self.long_cols(l, len);
+        let line = rope.line(l);
+        let spans = match self.lines.get(l) {
+            Some(e) if lexed => &e.spans[..],
+            _ => &[],
+        };
+        let mut pieces = Vec::with_capacity(ranges.len());
+        for r in ranges.iter().filter(|r| !r.is_empty()) {
+            let (b0, b1) = (line.char_to_byte(r.start), line.char_to_byte(r.end));
+            let text: Cow<'_, str> = line.slice(r.clone()).into();
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = f32::INFINITY;
+            let mut at = b0;
+            let first = spans.partition_point(|(end, _)| *end as usize <= b0);
+            for &(end, t) in &spans[first..] {
+                let end = (end as usize).clamp(at, b1);
+                job.append(&text[at - b0..end - b0], 0.0, luau::text_format(t, font));
+                at = end;
+                if at == b1 {
+                    break;
+                }
+            }
+            if at < b1 {
+                job.append(&text[at - b0..], 0.0, luau::text_format(Tok::Plain, font));
+            }
+            pieces.push((r.clone(), ui.fonts_mut(|f| f.layout_job(job))));
+        }
+        let base = match &self.wrap {
+            None => ranges.first().map_or(0, |r| r.start),
+            Some(_) => 0,
+        };
+        Long {
+            len,
+            cols: self.wrap.as_ref().map_or(usize::MAX, |w| w.cols),
+            advance: self.advance,
+            base,
+            pieces,
+        }
+    }
+
+    /// One line laid out whole.
+    fn whole_line(&mut self, ui: &Ui, rope: &Rope, l: usize, font: &FontId) -> Arc<Galley> {
         let lexed = self.lex_to(rope, l);
         let text = line_text(rope, l);
         let mut job = LayoutJob::default();
@@ -755,18 +894,7 @@ impl CodeView {
         if text.is_empty() {
             job.append("", 0.0, luau::text_format(Tok::Plain, font));
         }
-        let g = ui.fonts_mut(|f| f.layout_job(job));
-        self.max_width = self.max_width.max(g.size().x);
-        // The layout knows the rows a line wraps into; the estimate gives way to it.
-        if let Some(w) = &mut self.wrap
-            && let Some(rows) = w.rows.get_mut(l)
-            && *rows != g.rows.len().max(1) as u32
-        {
-            *rows = g.rows.len().max(1) as u32;
-            w.stale = true;
-            ui.ctx().request_repaint();
-        }
-        g
+        ui.fonts_mut(|f| f.layout_job(job))
     }
 
     /// The places a char range of line `l` covers in its galley, one per row it is on:
@@ -798,15 +926,22 @@ impl CodeView {
 
     /// The char index nearest to x (from the text origin) on line `l`, on its first row.
     fn char_at_x(&mut self, ui: &Ui, rope: &Rope, l: usize, x: f32, font: &FontId) -> usize {
-        self.char_at_xy(ui, rope, l, vec2(x, line_h() / 2.0), font)
+        self.char_at_xy(ui, rope, l, (x.into(), line_h() / 2.0), font)
     }
 
-    /// The char index nearest to `p`, from line `l`'s own origin: on a wrapped line, `p.y`
-    /// picks the row.
-    fn char_at_xy(&mut self, ui: &Ui, rope: &Rope, l: usize, p: Vec2, font: &FontId) -> usize {
+    /// The char index nearest to `(x, y)`, from line `l`'s own origin: on a wrapped line, `y`
+    /// picks the row. `x` is an `f64`: on a long line it can be too far right for `f32`.
+    fn char_at_xy(
+        &mut self,
+        ui: &Ui,
+        rope: &Rope,
+        l: usize,
+        (x, y): (f64, f32),
+        font: &FontId,
+    ) -> usize {
         let g = self.galley(ui, rope, l, font);
         let lr = line_range(rope, l);
-        let col = g.cursor_from_pos(p).index.0;
+        let col = g.cursor(vec2((x - g.x0()) as f32, y));
         (lr.start + col).min(lr.end)
     }
 
@@ -816,8 +951,8 @@ impl CodeView {
         let screen = ((p.y - origin.y) / line_h()).floor().max(0.0) as usize;
         let (row, sub) = self.row_of_screen(screen, n_rows);
         let l = self.folds.line_of(row);
-        let within = vec2(p.x - origin.x, (sub as f32 + 0.5) * line_h());
-        self.char_at_xy(ui, rope, l, within, font)
+        let x = f64::from(p.x) - f64::from(origin.x);
+        self.char_at_xy(ui, rope, l, (x, (sub as f32 + 0.5) * line_h()), font)
     }
 
     /// The line on the row at `y` from the text origin.
@@ -835,6 +970,7 @@ impl CodeView {
         m: &Metrics,
     ) -> Response {
         self.view_size = viewport.size();
+        (self.viewport, self.text_x) = (viewport, m.text_x);
         let n_rows = self.folds.rows(doc.rope().len_lines());
         let wide = if self.wrap.is_some() {
             0.0
@@ -948,7 +1084,17 @@ impl CodeView {
                 chars += 1;
             }
             let l = self.folds.line_of(row);
-            let lr = line_range(rope, l);
+            let mut lr = line_range(rope, l);
+            // A long line: the part laid out on screen only (B3).
+            let len = lr.end - lr.start;
+            if len > LONG_LINE {
+                let cols = self.long_cols(l, len);
+                let (a, b) = (
+                    cols.first().map_or(0, |r| r.start),
+                    cols.last().map_or(0, |r| r.end),
+                );
+                lr = lr.start + a..lr.start + b.max(a);
+            }
             let at = |c: usize| {
                 (lr.start..=lr.end)
                     .contains(&c)
@@ -956,7 +1102,7 @@ impl CodeView {
             };
             anchor = anchor.or(at(primary.anchor));
             head = head.or(at(primary.head));
-            text.push_str(&line_text(rope, l));
+            text.push_str(&Cow::<str>::from(rope.slice(lr.clone())));
             chars += lr.end - lr.start;
         }
         let selection = head.map(|h| {
@@ -1343,10 +1489,11 @@ impl CodeView {
         for (i, s) in sels.iter().enumerate() {
             let l = rope.char_to_line(s.head);
             let col = s.head - line_range(&rope, l).start;
-            let at = self.galley(ui, &rope, l, font).pos_from_cursor(at_col(col));
+            let g = self.galley(ui, &rope, l, font);
+            let at = g.pos(col);
             let x = match (i == primary, self.preferred_x) {
                 (true, Some(x)) => x,
-                _ => at.min.x,
+                _ => (g.x0() + f64::from(at.min.x)) as f32,
             };
             if i == primary {
                 self.preferred_x = Some(x);
@@ -1360,7 +1507,7 @@ impl CodeView {
             } else {
                 let (row, sub) = self.row_of_screen(target as usize, n_rows);
                 let line = self.folds.line_of(row);
-                let p = vec2(x, (sub as f32 + 0.5) * line_h());
+                let p = (x.into(), (sub as f32 + 0.5) * line_h());
                 self.char_at_xy(ui, &rope, line, p, font)
             };
             out.push(if extend {
@@ -1381,10 +1528,9 @@ impl CodeView {
         let head = doc.selections().primary().head;
         let l = rope.char_to_line(head);
         let col = head.min(line_range(rope, l).end) - rope.line_to_char(l);
-        let at = self
-            .galley(ui, rope, l, &m.font)
-            .pos_from_cursor(at_col(col));
-        let x = m.text_x + at.min.x;
+        let g = self.galley(ui, rope, l, &m.font);
+        let at = g.pos(col);
+        let x = m.text_x + (g.x0() + f64::from(at.min.x)) as f32;
         let y = MARGIN + self.row_y(self.folds.row_of(l)) + at.min.y;
         if y < viewport.min.y {
             self.scroll.1 = Some((y - MARGIN).max(0.0));
@@ -1459,20 +1605,23 @@ impl CodeView {
                 );
             }
             let g = self.galley(ui, rope, l, &m.font);
-            widest = widest.max(g.size().x);
+            widest = widest.max(g.width());
             let lr = line_range(rope, l);
             let next_start = rope.line_to_char(l + 1);
+            // Where this line's positions are measured from, on screen: added in f64, as a
+            // long line's x0 is far bigger than the screen.
+            let tx = (f64::from(tx) + g.x0()) as f32;
             // A char range of this line, row by row: (x0, x1, top) on screen.
             let spans = |a: usize, b: usize, past_end: bool| {
                 let cols =
                     a.clamp(lr.start, lr.end) - lr.start..b.clamp(lr.start, lr.end) - lr.start;
-                Self::spans(&g, cols, past_end, m.advance)
+                g.spans(cols, past_end, m.advance)
                     .into_iter()
                     .map(|(x0, x1, top)| (tx + x0, tx + x1, y + top))
                     .collect::<Vec<_>>()
             };
             let at = |c: usize| {
-                let r = g.pos_from_cursor(at_col(c.min(lr.end) - lr.start));
+                let r = g.pos(c.min(lr.end) - lr.start);
                 pos2(tx + r.min.x, y + r.min.y)
             };
             for s in doc.selections().iter() {
@@ -1516,13 +1665,10 @@ impl CodeView {
                     }
                 }
             }
-            painter.galley(pos2(tx, y), g.clone(), theme::code(theme::Code::Foreground));
+            g.paint(&painter, pos2(tx, y), theme::code(theme::Code::Foreground));
             // A folded header: the `⋯` marker after its text; a click opens it (§4.29).
             if self.folds.is_folded_header(l) {
-                let end = g
-                    .rows
-                    .last()
-                    .map_or(pos2(0.0, 0.0), |r| pos2(r.rect().right(), r.pos.y));
+                let end = g.end();
                 let r = Rect::from_min_size(
                     pos2(tx + end.x + 6.0, y + end.y + 3.0),
                     vec2(22.0, line_h() - 6.0),
@@ -1781,7 +1927,9 @@ impl CodeView {
         for row in first..(first + shown).min(n_rows) {
             let l = self.folds.line_of(row);
             let y = map.top() + row as f32 * MAP_ROW - offset;
-            let text = line_text(rope, l);
+            // Only the chars that fit: each takes a column or more (B3).
+            let lr = line_range(rope, l);
+            let text: Cow<'_, str> = rope.slice(lr.start..lr.end.min(lr.start + cols)).into();
             let spans = self
                 .lines
                 .get(l)
@@ -1852,6 +2000,203 @@ struct Metrics {
     text_x: f32,
 }
 
+/// A line laid out for this frame: one galley for the whole line, or, for a line over
+/// [`LONG_LINE`] chars, galleys for its slice on screen only (B3).
+///
+/// Columns and positions are the line's own. Positions are measured from the line's origin
+/// moved right by [`Shaped::x0`], which keeps a long line's numbers near its slice, small
+/// enough for `f32` to place every char exactly: 10 MB of chars is 80 million points.
+enum Shaped {
+    Whole(Arc<Galley>),
+    Long(Long),
+}
+
+/// A long line. Column `c` is at x `c * advance`; wrapped, it is at row `c / cols`, x
+/// `(c % cols) * advance`. Inside a piece on screen the piece's galley places it, so a tab or
+/// a wide char there is drawn at its own width and the chars after it in the piece sit
+/// further right than their column says, until the piece ends.
+struct Long {
+    /// The line's chars.
+    len: usize,
+    /// Chars a row when wrapped, else `usize::MAX`.
+    cols: usize,
+    advance: f32,
+    /// The column at x0: the slice's first, unwrapped; 0 wrapped.
+    base: usize,
+    /// The columns on screen and their galley: the slice, or each row of it wrapped.
+    pieces: Vec<(Range<usize>, Arc<Galley>)>,
+}
+
+impl Long {
+    fn rows(&self) -> usize {
+        self.len.div_ceil(self.cols).max(1)
+    }
+
+    /// The row of column `c`: where a row ends, the next one's start, except at the end.
+    fn row(&self, c: usize) -> usize {
+        (c / self.cols).min(self.rows() - 1)
+    }
+
+    /// Where column `c` is by the advance alone.
+    fn fixed(&self, c: usize) -> Pos2 {
+        let r = self.row(c);
+        // Unwrapped, the row is 0; wrapped, the base is.
+        let col = c as f64 - (r * self.cols) as f64 - self.base as f64;
+        pos2((col * f64::from(self.advance)) as f32, r as f32 * line_h())
+    }
+
+    /// The piece that shows column `c`, and where its galley starts.
+    fn piece(&self, c: usize) -> Option<(usize, &Arc<Galley>, Pos2)> {
+        let unwrapped = self.cols == usize::MAX;
+        self.pieces
+            .iter()
+            .find(|(r, _)| {
+                r.start <= c && (c < r.end || c == r.end && (unwrapped || c == self.len))
+            })
+            .map(|(r, g)| (r.start, g, self.fixed(r.start)))
+    }
+
+    fn pos(&self, c: usize) -> Rect {
+        match self.piece(c) {
+            Some((s, g, o)) => g
+                .pos_from_cursor(CCursor::new(c - s))
+                .translate(o.to_vec2()),
+            None => Rect::from_min_size(self.fixed(c), vec2(0.0, line_h())),
+        }
+    }
+
+    /// The column nearest to `p`: its row by y, then the piece on that row, else by the
+    /// advance, held to the row.
+    fn cursor(&self, p: Vec2) -> usize {
+        let r = ((p.y / line_h()).max(0.0) as usize).min(self.rows() - 1);
+        let (a, b) = match self.cols {
+            usize::MAX => (0, self.len),
+            cols => (r * cols, ((r + 1) * cols).min(self.len)),
+        };
+        for (cols, g) in self.pieces.iter().filter(|(c, _)| self.row(c.start) == r) {
+            let x = p.x - self.fixed(cols.start).x;
+            if (0.0..=g.size().x).contains(&x) {
+                return cols.start + g.cursor_from_pos(vec2(x, g.size().y / 2.0)).index.0;
+            }
+            if x > g.size().x {
+                let past = ((x - g.size().x) / self.advance).round() as usize;
+                return (cols.end + past).min(b);
+            }
+        }
+        let start = if self.cols == usize::MAX {
+            self.base
+        } else {
+            a
+        };
+        let col = start as f64 + (f64::from(p.x) / f64::from(self.advance)).round();
+        (col.max(0.0) as usize).clamp(a, b)
+    }
+
+    /// As [`CodeView::spans`]: rows on screen only, wrapped.
+    fn spans(&self, cols: Range<usize>, past_end: bool) -> Vec<(f32, f32, f32)> {
+        let reach = |x1: f32| x1 + self.advance * 0.5;
+        if self.cols == usize::MAX {
+            if cols.is_empty() && !past_end {
+                return Vec::new();
+            }
+            let x1 = if past_end {
+                reach(self.pos(self.len).min.x)
+            } else {
+                self.pos(cols.end).min.x
+            };
+            return vec![(self.pos(cols.start).min.x, x1, 0.0)];
+        }
+        let mut out = Vec::new();
+        for (r, g) in &self.pieces {
+            let o = self.fixed(r.start);
+            let x = |c: usize| o.x + g.pos_from_cursor(CCursor::new(c - r.start)).min.x;
+            let (from, to) = (cols.start.max(r.start), cols.end.min(r.end));
+            let reaches = past_end && r.end == self.len && cols.start <= r.end;
+            if from < to || reaches {
+                let x1 = if reaches {
+                    reach(o.x + g.size().x)
+                } else {
+                    x(to)
+                };
+                out.push((x(from.min(r.end)), x1, o.y));
+            }
+        }
+        out
+    }
+}
+
+impl Shaped {
+    /// Where positions are measured from, right of the line's origin.
+    fn x0(&self) -> f64 {
+        match self {
+            Shaped::Whole(_) => 0.0,
+            Shaped::Long(g) => g.base as f64 * f64::from(g.advance),
+        }
+    }
+
+    /// The caret's place at column `col`, as `Galley::pos_from_cursor`.
+    fn pos(&self, col: usize) -> Rect {
+        match self {
+            Shaped::Whole(g) => g.pos_from_cursor(at_col(col)),
+            Shaped::Long(g) => g.pos(col),
+        }
+    }
+
+    /// The column nearest to `p`.
+    fn cursor(&self, p: Vec2) -> usize {
+        match self {
+            Shaped::Whole(g) => g.cursor_from_pos(p).index.0,
+            Shaped::Long(g) => g.cursor(p),
+        }
+    }
+
+    fn spans(&self, cols: Range<usize>, past_end: bool, advance: f32) -> Vec<(f32, f32, f32)> {
+        match self {
+            Shaped::Whole(g) => CodeView::spans(g, cols, past_end, advance),
+            Shaped::Long(g) => g.spans(cols, past_end),
+        }
+    }
+
+    /// The line's width from its origin (not from x0).
+    fn width(&self) -> f32 {
+        match self {
+            Shaped::Whole(g) => g.size().x,
+            Shaped::Long(g) if g.cols == usize::MAX => g.len as f32 * g.advance,
+            Shaped::Long(g) => g.cols as f32 * g.advance,
+        }
+    }
+
+    fn rows(&self) -> usize {
+        match self {
+            Shaped::Whole(g) => g.rows.len().max(1),
+            Shaped::Long(g) => g.rows(),
+        }
+    }
+
+    /// The top right of the line's last char.
+    fn end(&self) -> Pos2 {
+        match self {
+            Shaped::Whole(g) => g
+                .rows
+                .last()
+                .map_or(pos2(0.0, 0.0), |r| pos2(r.rect().right(), r.pos.y)),
+            Shaped::Long(g) => g.pos(g.len).min,
+        }
+    }
+
+    /// Paints the line with x0 at `at`.
+    fn paint(&self, painter: &egui::Painter, at: Pos2, colour: egui::Color32) {
+        match self {
+            Shaped::Whole(g) => painter.galley(at, g.clone(), colour),
+            Shaped::Long(g) => {
+                for (r, galley) in &g.pieces {
+                    painter.galley(at + g.fixed(r.start).to_vec2(), galley.clone(), colour);
+                }
+            }
+        }
+    }
+}
+
 /// A caret's place at char `col` of a line. Where a wrapped line breaks, the caret is at the
 /// start of the next row, not the end of the one above: Down from there goes on.
 fn at_col(col: usize) -> CCursor {
@@ -1920,18 +2265,21 @@ fn append_overlaid(
     }
 }
 
-/// `p`'s line and its text (no line break), and `p`'s byte offset in it when `p` is inside
-/// that text (`None` when it sits in the line break).
+/// The text of `p`'s line around `p` (no line break), the char it starts at, and `p`'s byte
+/// offset in it when `p` is inside the line's text (`None` when it sits in the line break).
+/// shortcut: only 128 chars either side, so a long line costs no more than a short one (B3);
+/// a grapheme of more chars than that is stepped in parts. Widen it if one shows up.
 fn in_line(rope: &Rope, p: usize) -> (usize, Cow<'_, str>, Option<usize>) {
-    let l = rope.char_to_line(p);
-    let text = line_text(rope, l);
-    let col = p - rope.line_to_char(l);
-    let byte = text
-        .char_indices()
-        .map(|(b, _)| b)
-        .chain([text.len()])
-        .nth(col);
-    (l, text, byte)
+    const REACH: usize = 128;
+    let lr = line_range(rope, rope.char_to_line(p));
+    let start = p.saturating_sub(REACH).max(lr.start);
+    let text: Cow<'_, str> = rope.slice(start..(p + REACH).min(lr.end).max(start)).into();
+    let byte = (p <= lr.end).then(|| {
+        text.char_indices()
+            .nth(p - start)
+            .map_or(text.len(), |(b, _)| b)
+    });
+    (start, text, byte)
 }
 
 /// The grapheme before `p` (an emoji with modifiers is one step), treating CRLF as one.
@@ -1939,14 +2287,14 @@ fn prev_char(rope: &Rope, p: usize) -> usize {
     if p >= 2 && rope.char(p - 1) == '\n' && rope.char(p - 2) == '\r' {
         return p - 2;
     }
-    let (l, text, byte) = in_line(rope, p);
+    let (from, text, byte) = in_line(rope, p);
     match byte {
         Some(b) if b > 0 => {
             let start = text[..b]
                 .grapheme_indices(true)
                 .next_back()
                 .map_or(0, |(i, _)| i);
-            rope.line_to_char(l) + text[..start].chars().count()
+            from + text[..start].chars().count()
         }
         _ => p.saturating_sub(1),
     }
@@ -2445,6 +2793,141 @@ mod tests {
         h.view.options.wrap = false;
         h.frame(vec![]);
         assert!(h.view.wrap.is_none() && h.view.line_rows(0) == 1);
+    }
+
+    /// The vertices one frame of the harness's view tessellates into.
+    fn vertices(h: &mut Harness) -> usize {
+        let (view, doc) = (&mut h.view, &mut h.doc);
+        h.t += 1.0 / 60.0;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+            time: Some(h.t),
+            focused: true,
+            ..Default::default()
+        };
+        let mut out = h.ctx.run_ui(input, |ui| {
+            view.show(ui, doc);
+        });
+        out.textures_delta.clear();
+        h.ctx
+            .tessellate(out.shapes, out.pixels_per_point)
+            .iter()
+            .map(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
+                egui::epaint::Primitive::Callback(_) => 0,
+            })
+            .sum()
+    }
+
+    /// B3: a line of a million chars is laid out only where it shows, so a frame's vertices
+    /// stay those of a screenful (the whole line made a 335 MB vertex buffer at 4 MB, over
+    /// wgpu's limit); it is drawn plain, past a grammar's limit; and the caret, Home, End,
+    /// a click and the sideways scroll all agree on where its chars are.
+    #[test]
+    fn a_long_line_is_laid_out_only_where_it_shows() {
+        let unit = "0123456789abcdef";
+        let len = 1 << 20;
+        let mut h = Harness::new(&format!("{}\nshort", unit.repeat(len / unit.len())));
+        let short = vertices(&mut h);
+        assert!(short < 60_000, "{short} vertices");
+        assert_eq!(h.view.lines[0].spans, [(len as u32, Tok::Plain)], "plain");
+        let advance = h.view.advance;
+        assert_eq!(h.view.max_width, len as f32 * advance, "the scroll width");
+
+        // The caret in the middle: the view scrolls there and draws it on screen.
+        let mid = len / 2 + 3;
+        h.set_caret(mid);
+        h.view.reveal_caret();
+        h.frame(vec![]);
+        let n = vertices(&mut h);
+        assert!(n < 60_000, "{n} vertices in the middle of the line");
+        let c = h.view.caret_screen.expect("the caret is drawn");
+        assert!((0.0..800.0).contains(&c.min.x), "on screen: {c:?}");
+        // A click on a char's left half puts the caret before it (the caret's rect starts a
+        // point left of its place).
+        let p = pos2(c.min.x + 1.0 + 2.2 * advance, c.center().y);
+        h.click(p, NONE);
+        assert_eq!(h.caret(), mid + 2);
+        // Shift+End selects to the end, which the view follows; Home goes back to 0.
+        h.key(Key::End, Modifiers::SHIFT);
+        h.frame(vec![]);
+        assert_eq!(h.doc.selections().primary().range(), mid + 2..len);
+        let c = h.view.caret_screen.expect("the caret at the end");
+        assert!((0.0..800.0).contains(&c.min.x), "{c:?}");
+        assert!(vertices(&mut h) < 60_000);
+        h.key(Key::Home, NONE);
+        h.frame(vec![]);
+        assert_eq!(h.caret(), 0);
+        let c = h.view.caret_screen.unwrap();
+        assert!((c.min.x - (h.view.gutter_w + MARGIN)).abs() < 2.0, "{c:?}");
+        // Right and Backspace on the long line, and Down to the next one.
+        h.key(Key::ArrowRight, NONE);
+        h.key(Key::Backspace, NONE);
+        assert_eq!(h.doc.rope().char(0), '1');
+        h.key(Key::ArrowDown, NONE);
+        assert_eq!(h.doc.rope().char_to_line(h.caret()), 1);
+    }
+
+    /// B3: a long line still under a grammar's limit keeps the lexer's colours in its slice,
+    /// cut at chars of two bytes without a panic.
+    #[test]
+    fn a_long_line_under_the_lexing_limit_keeps_its_colours() {
+        let line = "s = \"é\"; ".repeat(1_500);
+        let len = line.chars().count();
+        assert!(len > LONG_LINE && line.len() < crate::grammar::MAX_LINE);
+        let mut h = Harness::new(&line);
+        h.set_caret(len / 2 + 1);
+        h.view.reveal_caret();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let font = theme::mono(theme::code_size());
+        let (view, doc) = (&mut h.view, &h.doc);
+        let mut out = h.ctx.run_ui(RawInput::default(), |ui| {
+            let Shaped::Long(g) = view.galley(ui, doc.rope(), 0, &font) else {
+                panic!("not laid out as a long line");
+            };
+            let (cols, galley) = &g.pieces[0];
+            assert!(cols.start > 0 && cols.end < len, "a slice: {cols:?}");
+            let colours: std::collections::HashSet<_> =
+                galley.job.sections.iter().map(|s| s.format.color).collect();
+            assert!(colours.len() > 1, "coloured");
+        });
+        out.textures_delta.clear();
+        assert!(h.view.caret_screen.is_some());
+    }
+
+    /// B3 with soft wrap: a long line wraps every `cols` chars, Down steps one row of it, a
+    /// click lands on the row it is on, and only the rows on screen are laid out.
+    #[test]
+    fn a_long_wrapped_line_is_laid_out_by_the_row() {
+        let unit = "0123456789abcdef";
+        let len = 1 << 18;
+        let mut h = Harness::new(&format!("{}\nshort", unit.repeat(len / unit.len())));
+        h.view.options.wrap = true;
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let cols = h.view.wrap.as_ref().unwrap().cols;
+        assert_eq!(h.view.line_rows(0), len.div_ceil(cols));
+        assert!(vertices(&mut h) < 60_000);
+        h.set_caret(5);
+        h.key(Key::ArrowDown, NONE);
+        assert_eq!(h.caret(), cols + 5, "one row down");
+        // Far down the line: the view follows, and a click on the row below the caret's
+        // lands one row on.
+        h.set_caret(len / 2);
+        h.view.reveal_caret();
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let c = h.view.caret_screen.expect("drawn");
+        assert!((0.0..400.0).contains(&c.min.y), "{c:?}");
+        assert!(vertices(&mut h) < 60_000);
+        h.click(pos2(c.min.x + 1.0, c.center().y + line_h()), NONE);
+        assert_eq!(h.caret(), len / 2 + cols);
+        // The line's end, and the line after it.
+        h.key(Key::End, NONE);
+        assert_eq!(h.caret(), len);
+        h.key(Key::ArrowDown, NONE);
+        assert_eq!(h.doc.rope().char_to_line(h.caret()), 1);
     }
 
     /// A char range's place, row by row, in a wrapped galley.

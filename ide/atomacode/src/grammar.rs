@@ -17,8 +17,9 @@ use crate::ext::{Extension, ThemeRef};
 use crate::luau::Tok;
 use crate::theme::Code;
 
-/// Lines longer than this many bytes are drawn plain, as VS Code does.
-const MAX_LINE: usize = 20_000;
+/// Lines longer than this many bytes are drawn plain, as VS Code does; the code view holds
+/// every lexer to it (B3).
+pub(crate) const MAX_LINE: usize = 20_000;
 
 /// The token classes as a theme in VS Code's format. Each colour stands for a `Tok`
 /// (`CLASSES`), so the engine matches scopes the way VS Code does, and the real colours stay
