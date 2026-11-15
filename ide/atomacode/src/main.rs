@@ -28,6 +28,7 @@ mod fileops;
 mod files;
 mod find;
 mod folds;
+mod fonts;
 mod format;
 mod git;
 mod grammar;

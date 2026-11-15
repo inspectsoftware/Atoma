@@ -589,6 +589,13 @@ Record each decision as an ADR in `docs/decisions/`.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **A font of the user's own, 2026-11-15** (ADR 0023 decision 7; the owner's word to build the "not built").
+    - **`[editor] font`** (code and terminal) and **`[window] font`** (the rest, with the family's bold): a family on this system or a font file's path. `fonts.rs` lists the system's families with `fontdb` on a thread and checks a file with `skrifa`, egui's own parser, before egui gets it. One that can't be used is said once; AtomaCode's own font stands in.
+    - **The Settings window:** two text rows, and on the Appearance page the system's fonts with a filter, monospaced first, each with `CODE` and `WINDOW` pills.
+    - **Dependencies:** `fontdb` (feature `fs`) and `skrifa` become direct; both were in the lock file, which gained two lines and no crate.
+    - **Tests:** 335 pass (2 new: a file checked, a cut-off one and a wrong face refused; a setting resolved from a path, a missing file, and a family in a list), 30 ignored (1 new, `lists_this_systems_fonts`, run by hand here: 67 families, 8 monospaced, in 0.35 s, and Consolas with a bold face). Clippy and fmt are clean.
+    - **Checked on screen** [debug build, dark print]: with `Consolas` and `Segoe UI` set, the window's text is Segoe UI and Output's rows Consolas.
+    - **Not checked:** the font list and its pills by hand; a font file by path on screen.
   - **Light and dark switch while AtomaCode runs, 2026-11-15** (ADR 0015 decision 3, amended; roadmap M16j; the owner's word to build the "not built").
     - **`App::apply_print`,** each frame: a colour theme in use decides, then `[editor] theme`, where `system` follows the OS live. A change calls `theme::choose` again (style and fonts) and, with a colour theme in use, reads the extensions again, since its colours with alpha were laid on the old background.
     - **`theme::generation(ctx)`,** kept in the egui context: Markdown, Output and Search, which keep layouts with colours in them, lay out again when it changes. The code view and the terminal read their colours each frame already.

@@ -32,9 +32,11 @@ pub const SETTINGS_TEMPLATE: &str = "\
 # auto_close = true          # an opening bracket or quote adds its closer
 # trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
 # final_newline = false      # Save ends the file with a line break
+# font = \"\"                  # the code's font: a font installed on this system, or a file
 
 # [window]
 # zoom = 1.0                 # the size of everything, 0.5 to 3.0
+# font = \"\"                  # the window's font: a font installed on this system, or a file
 
 # [format]
 # on_save = false            # StyLua before each Ctrl+S on .lua and .luau files
@@ -169,6 +171,10 @@ pub struct Settings {
     /// What Save (not auto-save) tidies first.
     pub trim_trailing_whitespace: bool,
     pub final_newline: bool,
+    /// The code's font and the window's (`fonts.rs`): a family or a file; empty is
+    /// AtomaCode's own.
+    pub code_font: String,
+    pub ui_font: String,
     /// Sections that run programs, reserved for the LSP client (M6), agents (M5) and the
     /// terminal (M8). From a workspace file only once the folder is trusted.
     pub lsp: Option<toml::Table>,
@@ -193,6 +199,8 @@ impl Default for Settings {
             auto_close: true,
             trim_trailing_whitespace: false,
             final_newline: false,
+            code_font: String::new(),
+            ui_font: String::new(),
             lsp: None,
             format: None,
             agents: None,
@@ -239,12 +247,14 @@ struct EditorLayer {
     auto_close: Option<bool>,
     trim_trailing_whitespace: Option<bool>,
     final_newline: Option<bool>,
+    font: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct WindowLayer {
     zoom: Option<f32>,
+    font: Option<String>,
 }
 
 /// The 1-based line holding byte `offset` of `text`.
@@ -334,6 +344,12 @@ pub fn load(
             .trim_trailing_whitespace
             .unwrap_or(s.trim_trailing_whitespace);
         s.final_newline = e.final_newline.unwrap_or(s.final_newline);
+        if let Some(v) = e.font {
+            s.code_font = v;
+        }
+        if let Some(v) = layer.window.font {
+            s.ui_font = v;
+        }
         for (name, table) in [
             ("lsp", layer.lsp),
             ("format", layer.format),

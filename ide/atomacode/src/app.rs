@@ -303,6 +303,10 @@ pub struct App {
     /// The `[window] zoom` last given to egui. Only a change of the setting is applied, so
     /// Ctrl+Plus and Ctrl+Minus keep working in between.
     zoom: f32,
+    /// The system's fonts (`fonts.rs`), and the font settings last put to use: the code's
+    /// and the window's.
+    system_fonts: crate::fonts::SystemFonts,
+    fonts_used: Option<(String, String)>,
 }
 
 /// The Settings window's size when it opens, and its least size.
@@ -432,6 +436,8 @@ impl App {
             agent_rows: Vec::new(),
             trusted_folders: Vec::new(),
             zoom: 1.0,
+            system_fonts: Default::default(),
+            fonts_used: None,
         };
         if let Some(config) = &app.config {
             // The folder must exist to be watched; edits to its files apply live.
@@ -3022,6 +3028,7 @@ impl App {
                 if self.show_settings {
                     self.settings_front = true;
                     self.find_programs();
+                    self.system_fonts.start(ctx);
                 }
             }
             Command::OpenSettingsFile => {
@@ -4374,6 +4381,7 @@ impl App {
                     .as_ref()
                     .map(|f| (f.name.as_str(), self.trusted)),
                 folders: [self.config.as_ref(), self.state.as_ref()],
+                fonts: self.system_fonts.families(),
             };
             let actions = self.settings_view.ui(ui, &data);
             let esc = !recording
@@ -4455,6 +4463,47 @@ impl App {
             self.load_extensions();
         }
         ctx.request_repaint();
+    }
+
+    /// The fonts of `[editor] font` and `[window] font` (ADR 0023), when they change or when
+    /// the system's list arrives. A family is put to use once the list is ready; one that
+    /// can't be used is said once, and AtomaCode's own font stands in for it.
+    fn apply_fonts(&mut self, ctx: &egui::Context) {
+        let arrived = self.system_fonts.poll();
+        let want = (
+            self.settings.code_font.clone(),
+            self.settings.ui_font.clone(),
+        );
+        if !arrived && self.fonts_used.as_ref() == Some(&want) {
+            return;
+        }
+        use crate::fonts::Chosen;
+        let code = self.system_fonts.resolve(&want.0, ctx);
+        let ui = self.system_fonts.resolve(&want.1, ctx);
+        if [&code, &ui].contains(&&Chosen::Waiting) {
+            return;
+        }
+        let mut chosen = theme::UserFonts::default();
+        let mut failed = Vec::new();
+        for (what, c) in [("code", code), ("window", ui)] {
+            match c {
+                Chosen::Font(regular, _) if what == "code" => chosen.code = Some(regular),
+                Chosen::Font(regular, bold) => chosen.ui = Some((regular, bold)),
+                Chosen::Failed(why) => {
+                    failed.push(format!("The {what} font: {why}. AtomaCode's own is used."))
+                }
+                Chosen::Own | Chosen::Waiting => {}
+            }
+        }
+        let changed = self.fonts_used.as_ref() != Some(&want);
+        self.fonts_used = Some(want);
+        theme::set_user_fonts(ctx, chosen);
+        if changed {
+            for text in failed {
+                self.log_text(Level::Warn, text.clone());
+                self.set_status(text, true);
+            }
+        }
     }
 
     /// Writes one key of the user's `settings.toml` (ADR 0023) and applies it at once.
@@ -4824,6 +4873,7 @@ impl eframe::App for App {
             self.agent_window(&ctx);
         }
         self.apply_print(&ctx);
+        self.apply_fonts(&ctx);
         if self.zoom != self.settings.zoom {
             self.zoom = self.settings.zoom;
             ctx.set_zoom_factor(self.zoom);

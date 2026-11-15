@@ -76,6 +76,13 @@
 
 6. **Trust can be taken back.** `Stop trusting` removes a folder from the trust list (`trusted-folders.toml`). The folder stays among those already asked about, so opening it again doesn't ask.
 
+7. **A font of the user's own** (2026-11-15, the owner's word to build the "not built"). `[editor] font` is the code's and the terminal's; `[window] font` is everything else's, with the family's bold face for semibold text when it has one. The uppercase micro labels keep Martian Mono and the wordmark Grenze Gotisch.
+   - **A setting is a family installed on this system, or the path of a font file** (`.ttf`, `.otf`, `.ttc`; a path is anything with a slash or one of those endings). Empty is AtomaCode's own (Geist Mono, Geist). AtomaCode's own fonts stay behind the chosen one for the letters it lacks.
+   - **The system's families are listed by `fontdb`** (in the build through `resvg`; its `fs` feature is no new crate), on a thread, when the Settings window opens or a family is named. Measured on the development machine: 67 families, 8 monospaced, in 0.35 s [V]. For each family the upright face nearest weight 400 is its regular face, and the upright face nearest 600, at 600 or over, its bold.
+   - **A file is checked before egui gets it,** with `skrifa`, the parser egui itself uses: egui stops the program on a font it can't read. It must parse and map `a`, `Z` and `0`. At most 64 MB. One that fails is said once, in the status bar and Output, and AtomaCode's own font is used.
+   - **The Appearance page** lists the system's fonts with a filter, monospaced ones first, each with `CODE` and `WINDOW` pills that put it to use or, when in use, take it out.
+   - Fonts change at once (`theme::set_user_fonts`), and what keeps laid-out text lays out again (`theme::generation`).
+
 ## Consequences
 
 - AtomaCode now writes `settings.toml` and `keymap.toml` itself. A file the user keeps by hand is changed in place; its comments and order survive [V: tests], but the formatting of a line the window rewrites is `toml_edit`'s.
@@ -85,7 +92,7 @@
 
 ## Not in this step
 
-- A font of the user's own. egui stops the program on a font file it can't read, so a font setting needs the file checked first.
+- (Built on 2026-11-15, decision 7.)
 - Soft wrap, a minimap, ligatures, whitespace marks, rulers: the code view has none of them (roadmap, "Out of v1").
 - Settings per language or per file type.
 - Writing the folder's settings file from the window, and a list of every key a folder overrides.

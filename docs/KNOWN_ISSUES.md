@@ -332,7 +332,8 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **A line the window rewrites takes `toml_edit`'s formatting;** the comment on it stays.
   - **A text field is written when it loses the focus,** not while it is typed in. Closing the window with the field still focused drops what was typed.
   - **The code's size changes the terminal's too** (one smaller); the terminal has no size of its own. Output, the trees and the panels follow the zoom only.
-  - **There is no setting for a font, soft wrap, a minimap, whitespace marks or rulers,** and none per language.
+  - **There is no setting for whitespace marks or rulers,** and none per language.
+  - **A chosen font** is one face: italics are slanted by egui, and a family's bold is used only for the window's semibold text. A family is found by its first name only, upright faces only. A font with no Latin letters can't be chosen. On Linux the system's fonts are found in the usual folders, not through fontconfig.
   - **`Trim line ends on save` trims every line,** also inside a multi-line string, and Markdown's two-space line break.
   - **The window is not kept across restarts,** nor its size or page.
 - **Each session write copies the full text of every unsaved buffer on the UI thread.**

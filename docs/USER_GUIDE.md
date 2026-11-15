@@ -23,7 +23,7 @@ Agents keep their own logins. If the agent chip shows the warning colour, use **
 
 | Page | What you set there |
 |---|---|
-| Appearance | light or dark, the zoom of the whole window, the size of the code, the colour theme of the code |
+| Appearance | light or dark, the zoom of the whole window, the code's font and size, the window's font, the colour theme of the code |
 | Editor | line numbers, the band on the caret's line, closing brackets and quotes, the indentation of a new file |
 | Saving | auto-save, keeping unsaved edits on quit, trimming line ends, a final line break, format on save |
 | Languages | each language server on or off (and whether its program is installed), StyLua's program |
@@ -54,9 +54,11 @@ highlight_line = true   # the band on the caret's line
 auto_close = true       # an opening bracket or quote adds its closer
 trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
 final_newline = false   # Save ends the file with a line break
+font = "Consolas"       # the code's font: a font on this system, or a font file's path
 
 [window]
 zoom = 1.0              # the size of everything, 0.5 to 3.0
+font = "Segoe UI"       # the window's font
 
 [lsp.json]              # another language server
 command = "vscode-json-language-server"

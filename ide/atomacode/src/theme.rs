@@ -277,6 +277,33 @@ const MONO_FALLBACK: &[&str] = &[
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
 ];
 
+/// The fonts the user chose (`fonts.rs`, ADR 0023): for the code and the terminal, and for
+/// the rest of the window with its bold face. `None` is AtomaCode's own.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UserFonts {
+    pub code: Option<crate::fonts::Face>,
+    pub ui: Option<(crate::fonts::Face, Option<crate::fonts::Face>)>,
+}
+
+static USER_FONTS: std::sync::Mutex<UserFonts> = std::sync::Mutex::new(UserFonts {
+    code: None,
+    ui: None,
+});
+
+/// Uses these fonts from now on: they are installed in `ctx` at once, and what keeps laid
+/// out text lays out again. The same fonts again change nothing.
+pub fn set_user_fonts(ctx: &egui::Context, chosen: UserFonts) {
+    {
+        let mut now = USER_FONTS.lock().unwrap_or_else(|e| e.into_inner());
+        if *now == chosen {
+            return;
+        }
+        *now = chosen;
+    }
+    ctx.set_fonts(fonts());
+    new_generation(ctx);
+}
+
 fn first_readable(paths: &[&str]) -> Option<Vec<u8>> {
     paths.iter().find_map(|p| std::fs::read(p).ok())
 }
@@ -320,14 +347,39 @@ fn fonts() -> FontDefinitions {
             .chain(tail.iter().cloned())
             .collect()
     };
+    // The user's fonts first, AtomaCode's after them for what they lack (ADR 0023).
+    let user = USER_FONTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut insert = |name: &str, face: &crate::fonts::Face| {
+        let mut data = FontData::from_owned(face.bytes.clone());
+        data.index = face.index;
+        defs.font_data.insert(name.into(), Arc::new(data));
+    };
+    if let Some(face) = &user.code {
+        insert("user-code", face);
+    }
+    if let Some((regular, bold)) = &user.ui {
+        insert("user-ui", regular);
+        insert("user-ui-bold", bold.as_ref().unwrap_or(regular));
+    }
+    let (ui, bold): (&[&str], &[&str]) = if user.ui.is_some() {
+        (
+            &["user-ui", "geist"],
+            &["user-ui-bold", "geist-semibold", "geist"],
+        )
+    } else {
+        (&["geist"], &["geist-semibold", "geist"])
+    };
+    let mono: &[&str] = if user.code.is_some() {
+        &["user-code", "geist-mono"]
+    } else {
+        &["geist-mono"]
+    };
     defs.families
-        .insert(FontFamily::Proportional, chain(&["geist"], &ui_tail));
-    defs.families.insert(
-        FontFamily::Name(SEMIBOLD.into()),
-        chain(&["geist-semibold", "geist"], &ui_tail),
-    );
+        .insert(FontFamily::Proportional, chain(ui, &ui_tail));
     defs.families
-        .insert(FontFamily::Monospace, chain(&["geist-mono"], &mono_tail));
+        .insert(FontFamily::Name(SEMIBOLD.into()), chain(bold, &ui_tail));
+    defs.families
+        .insert(FontFamily::Monospace, chain(mono, &mono_tail));
     defs.families.insert(
         FontFamily::Name(LABEL.into()),
         chain(&["martian", "geist-mono"], &mono_tail),

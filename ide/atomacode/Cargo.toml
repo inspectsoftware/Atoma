@@ -53,6 +53,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # already in the tree. "text" shapes an SVG's text with AtomaCode's bundled fonts only: no
 # system-fonts feature, so the system's fonts are never read.
 resvg = { version = "0.45", default-features = false, features = ["text"] }
+# The fonts the user may choose (ADR 0023, amended): fontdb lists the system's fonts, on a
+# thread, and skrifa checks a chosen file with the parser egui itself uses, since egui
+# stops the program on a file it can't read. Both in the tree already (through resvg and
+# epaint); "fs" is a feature, not a crate.
+fontdb = { version = "0.23", default-features = false, features = ["std", "fs"] }
+skrifa = "0.44"
 
 [target."cfg(windows)".dependencies]
 # Win32_System_SystemInformation: GetLocalTime for Output's local times (output.rs).

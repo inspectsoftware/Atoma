@@ -72,6 +72,8 @@ pub struct Data<'a> {
     pub trusted: &'a [String],
     /// The open folder's name and whether it is trusted.
     pub open: Option<(&'a str, bool)>,
+    /// The fonts installed on this system, once listed.
+    pub fonts: Option<&'a [crate::fonts::Family]>,
     /// The config folder and the state folder.
     pub folders: [Option<&'a PathBuf>; 2],
 }
@@ -163,6 +165,22 @@ const ROWS: &[Row] = &[
             step: 0.1,
             unit: "×",
         },
+    ),
+    row(
+        APPEARANCE,
+        "editor.font",
+        "Code font",
+        "The font of the code and the terminal: a font installed on this system, or the path \
+         of a font file. Empty is AtomaCode's own, Geist Mono.",
+        Kind::Text("Geist Mono"),
+    ),
+    row(
+        APPEARANCE,
+        "window.font",
+        "Window font",
+        "The font of everything else, with its bold face when it has one. Empty is \
+         AtomaCode's own, Geist.",
+        Kind::Text("Geist"),
     ),
     row(
         APPEARANCE,
@@ -393,6 +411,8 @@ pub struct View {
     record_note: Option<&'static str>,
     /// Text fields being typed in, by their key.
     drafts: HashMap<&'static str, String>,
+    /// The filter over the system's fonts on the Appearance page.
+    font_query: String,
     /// The last thing a change said: the text, and whether it is an error.
     pub message: Option<(String, bool)>,
 }
@@ -549,7 +569,10 @@ impl View {
             self.row_ui(ui, r, data, actions, false);
         }
         match self.page {
-            APPEARANCE => Self::themes_ui(ui, data, actions),
+            APPEARANCE => {
+                self.fonts_ui(ui, data, actions);
+                Self::themes_ui(ui, data, actions);
+            }
             LANGUAGES => Self::servers_ui(ui, data, actions),
             4 => Self::note(
                 ui,
@@ -691,6 +714,78 @@ impl View {
                     ));
                 }
             });
+        });
+    }
+
+    /// Appearance: the fonts installed on this system, filtered, each with a pill that puts
+    /// it to use for the code or the window.
+    fn fonts_ui(&mut self, ui: &mut Ui, data: &Data<'_>, actions: &mut Vec<Action>) {
+        /// The most fonts listed at once; the filter finds the rest.
+        const SHOWN: usize = 12;
+        hairline(ui);
+        Frame::NONE.inner_margin(PAD).show(ui, |ui| {
+            ui.label(strong("Fonts on this system"));
+            let Some(fonts) = data.fonts else {
+                ui.label(small("Listing this system's fonts…", theme::TEXT_MUTED()));
+                return;
+            };
+            ui.label(small(
+                "Monospaced fonts, whose letters all have one width, suit code.",
+                theme::TEXT_SECONDARY(),
+            ));
+            ui.add_space(4.0);
+            let hint = "Filter fonts";
+            let edit = ui.add(
+                TextEdit::singleline(&mut self.font_query)
+                    .hint_text(hint)
+                    .font(theme::ui_font(theme::BODY))
+                    .desired_width(360.0),
+            );
+            paint::name_input(&edit, hint);
+            let query = self.font_query.trim().to_lowercase();
+            // Monospaced ones first while nothing is typed.
+            let mut shown: Vec<&crate::fonts::Family> = fonts
+                .iter()
+                .filter(|f| f.name.to_lowercase().contains(&query))
+                .collect();
+            if query.is_empty() {
+                shown.sort_by_key(|f| !f.monospaced);
+            }
+            let more = shown.len().saturating_sub(SHOWN);
+            for family in shown.into_iter().take(SHOWN) {
+                ui.add_space(4.0);
+                ui.push_id(&family.name, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let name = Value::Text(family.name.clone());
+                        for (pill, key) in [("Code", "editor.font"), ("Window", "window.font")] {
+                            let used = at(data.user, key)
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|v| v.eq_ignore_ascii_case(&family.name));
+                            let kind = if used {
+                                PillKind::Primary
+                            } else {
+                                PillKind::Outlined
+                            };
+                            if paint::pill(ui, pill, kind, PillSize::Inline).clicked() {
+                                let value = (!used).then(|| name.clone());
+                                actions.push(Action::Set(key.to_owned(), value));
+                            }
+                        }
+                        ui.label(RichText::new(&family.name).color(theme::TEXT_PRIMARY()));
+                        if family.monospaced {
+                            ui.label(small("monospaced", theme::TEXT_MUTED()));
+                        }
+                    });
+                });
+            }
+            if more > 0 {
+                ui.add_space(4.0);
+                ui.label(small(
+                    format!("{more} more: filter to find them."),
+                    theme::TEXT_MUTED(),
+                ));
+            }
         });
     }
 
@@ -1149,6 +1244,7 @@ mod tests {
             trusted: &trusted,
             open: Some(("project", false)),
             folders: [Some(&config), None],
+            fonts: Some(&[]),
         };
         let bare = Data {
             user: &empty,
@@ -1159,6 +1255,7 @@ mod tests {
             trusted: &[],
             open: None,
             folders: [None, None],
+            fonts: None,
             ..full
         };
         let broken = Data {
