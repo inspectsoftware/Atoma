@@ -407,6 +407,14 @@ pub fn load(
     (s, problems)
 }
 
+/// Whether [`load`] ignores a folder's own file at `key` (dotted, as `editor.font`) until
+/// the folder is trusted: the fonts, and the sections that run programs.
+pub fn needs_trust(key: &str) -> bool {
+    let table = key.split('.').next().unwrap_or(key);
+    matches!(key, "editor.font" | "window.font")
+        || ["lsp", "format", "agents", "terminal"].contains(&table)
+}
+
 /// A settings file as it is written, for the Settings window to show (ADR 0023): its
 /// table, empty when the file is missing, and what is wrong with it when it can't be read.
 pub fn read_table(path: &Path) -> (toml::Table, Option<Problem>) {
@@ -732,6 +740,18 @@ mod tests {
         // The user's own file is always applied.
         let (s, p) = load(Some(&ws), None, false);
         assert!(p.is_empty() && s.ui_font == "Arial");
+        // The Settings window asks the same question of each key.
+        for key in [
+            "editor.font",
+            "window.font",
+            "lsp.max_lines",
+            "terminal.shell",
+        ] {
+            assert!(needs_trust(key), "{key}");
+        }
+        for key in ["editor.font_size", "window.zoom", "editor.fonts"] {
+            assert!(!needs_trust(key), "{key}");
+        }
     }
 
     #[test]

@@ -572,6 +572,18 @@ impl App {
             .as_deref()
             .map(crate::ext::allowed)
             .unwrap_or_default();
+        // A settings server in the place of one that runs the folder's code waits like it.
+        let runners: Vec<(String, Vec<String>)> = self
+            .extensions
+            .iter()
+            .flat_map(|e| &e.programs)
+            .filter(|p| p.kind == crate::ext::ProgramKind::Server && p.runs_project_code)
+            .map(|p| {
+                let files = crate::ext::files_of(p, &self.extensions);
+                (p.name.clone(), files.into_iter().map(|f| f.0).collect())
+            })
+            .collect();
+        lsp.wait_like(&runners, self.trusted);
         // The Settings window's list: the settings' own servers, those turned off, then the
         // extensions'.
         let dotted = |endings: &mut dyn Iterator<Item = &String>| {

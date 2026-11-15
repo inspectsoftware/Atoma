@@ -105,6 +105,20 @@ pub struct LspSettings {
     pub off: Vec<String>,
 }
 
+impl LspSettings {
+    /// A server of the settings that takes the place of one that runs the folder's code, by
+    /// its name or for one of its file types, waits like it while the folder isn't `trusted`
+    /// (ADR 0007, amended 2026-11-15). `runners`: each such server's name and file types.
+    pub fn wait_like(&mut self, runners: &[(String, Vec<String>)], trusted: bool) {
+        for s in &mut self.servers {
+            let replaces = |(name, files): &(String, Vec<String>)| {
+                *name == s.name || s.extensions.iter().any(|x| files.contains(x))
+            };
+            s.waits = !trusted && runners.iter().any(replaces);
+        }
+    }
+}
+
 /// The lines a person counts: a final line break doesn't start another line.
 fn line_count(rope: &ropey::Rope) -> usize {
     let n = rope.len_lines();
@@ -2287,6 +2301,69 @@ pub(crate) mod tests {
         // No longer trusted: it stops, and waits again.
         lsp.set_settings(settings(false));
         assert!(lsp.servers.iter().all(|s| s.spec.name != "rust-analyzer"));
+        assert_eq!(lsp.waiting(&rs), Some("rust-analyzer"));
+        lsp.shutdown();
+    }
+
+    /// A user's `[lsp.<name>]` that takes the place of a known server that runs the folder's
+    /// code, by its name or for its file types, waits for trust like it; one for other
+    /// files doesn't (ADR 0007, amended 2026-11-15).
+    #[test]
+    fn a_settings_server_in_a_code_runners_place_waits_too() {
+        let table: toml::Table = toml::from_str(
+            "[rust-analyzer]\ncommand = 'cargo'\nextensions = ['rs']\nargs = ['x']\n\
+             [mine]\ncommand = 'cargo'\nextensions = ['go']\n\
+             [notes]\ncommand = 'cargo'\nextensions = ['notes']\n",
+        )
+        .unwrap();
+        let builtin = crate::ext::builtin();
+        let runners: Vec<(String, Vec<String>)> = builtin
+            .iter()
+            .flat_map(|e| &e.programs)
+            .filter(|p| p.runs_project_code)
+            .map(|p| {
+                let files = crate::ext::files_of(p, &builtin);
+                (p.name.clone(), files.into_iter().map(|f| f.0).collect())
+            })
+            .collect();
+        let settings = |trusted: bool| {
+            let (mut s, problems) = from_settings(Some(&table), None);
+            assert!(problems.is_empty(), "{problems:?}");
+            s.wait_like(&runners, trusted);
+            s
+        };
+        let waiting = |s: LspSettings| {
+            let mut w: Vec<String> = s
+                .servers
+                .into_iter()
+                .filter(|s| s.waits)
+                .map(|s| s.name)
+                .collect();
+            w.sort();
+            w
+        };
+        assert_eq!(waiting(settings(false)), ["mine", "rust-analyzer"]);
+        assert!(waiting(settings(true)).is_empty());
+        // Not started while it waits, and the status bar names it.
+        let root = temp_folder("trust-settings");
+        let (e, rs) = open(&root, "main.rs", "fn main() {}\n");
+        let starts: Arc<Mutex<usize>> = Arc::default();
+        let n = starts.clone();
+        let mut lsp = Lsp::new(None);
+        lsp.connect = Box::new(move |_, _| {
+            *n.lock().unwrap() += 1;
+            let (_, client_w) = std::io::pipe().unwrap();
+            let (client_r, _) = std::io::pipe().unwrap();
+            Ok(Connection::over(client_r, client_w, None))
+        });
+        lsp.set_settings(settings(false));
+        lsp.set_folder(Some(root));
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            lsp.poll(&mut out);
+            lsp.sync(&e, &mut out);
+        }
+        assert_eq!(*starts.lock().unwrap(), 0, "{out:?}");
         assert_eq!(lsp.waiting(&rs), Some("rust-analyzer"));
         lsp.shutdown();
     }

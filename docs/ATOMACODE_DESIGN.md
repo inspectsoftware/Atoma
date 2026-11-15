@@ -1290,7 +1290,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
   - no one-line install: the server's own sentence, with where to get it, in place of the whole body. Buttons `CANCEL`, `OK`.
 - **Run in terminal** shows the Terminal tab, types the command into a new terminal, and sets the status `Installing {name} in the terminal. It starts by itself when that is done.` When the program is found: `{name} is installed: starting it.`, and the chip becomes the server's own.
 
-**A language server that waits for trust (ADR 0007, amended 2026-11-15).** For the file on screen, when its known server is marked `runsProjectCode` (rust-analyzer, gopls, clangd, typescript, pyright, zls, bash) and the folder isn't trusted, the server is not started, and not looked for on `PATH`:
+**A language server that waits for trust (ADR 0007, amended 2026-11-15).** For the file on screen, when its known server is marked `runsProjectCode` (rust-analyzer, gopls, clangd, typescript, pyright, zls, bash), or a `[lsp.<name>]` of the user's own takes such a server's name or one of its file types, and the folder isn't trusted, the server is not started, and not looked for on `PATH`:
 - **Chip:** in the `not installed` chip's place and style, `{name} waits for trust`. Tooltip: `This language server can run the folder's own code (build scripts, its toolchain), so it starts once you trust the folder. Click to decide.` A click opens the trust question.
 - **Trusted:** the chip goes and the server starts at the next frame, or shows `not installed`. Stop trusting stops it again.
 
@@ -1758,7 +1758,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
   - **A row of pills** for one of a few values: the value in use is the primary pill, the others outlined.
   - **A stepper** for a number: `−`, the value with its unit in 13px mono, `+`. A pill that would leave the range is disabled.
   - **A text field,** 360px, in 13px mono, with the default as its hint. It is written when the field loses the focus.
-  - **`This folder's own settings file sets this, and wins here.`** in 12px warn, under the control, when the open folder's file has the key.
+  - **`This folder's own settings file sets this, and wins here.`** in 12px warn, under the control, when the open folder's file has the key. When the folder isn't trusted and the key is one its file can't set until then (`editor.font`, `window.font`, and the `[lsp]`, `[format]`, `[agents]` and `[terminal]` keys; `settings::needs_trust`), it reads `This folder's own settings file sets this; it applies once you trust the folder.` in 12px secondary instead, since the user's value is the one in use (ADR 0007, amended 2026-11-15).
 - **With a search,** the page shows every setting whose name, sentence, key or page matches, each under its page's micro label, and a count: `{n} settings`, `1 setting`, `No setting matches`.
 - **A settings file that can't be read:** the micro label `SETTINGS.TOML HAS A MISTAKE` in error, `Line {n}: {message}`, `Until it is fixed in the file, nothing here can be changed.`, and the outlined pill `OPEN SETTINGS.TOML`. Keyboard, Trust and About stay.
 

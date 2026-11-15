@@ -30,6 +30,7 @@
    - The write is the crash-safe one (ADR 0007 decision 5). The settings are read again right after it, so the change shows without waiting for the file watcher.
    - **A file that is not valid TOML is never written over.** The window says which line is wrong and offers `Open settings.toml`; until the file is fixed, no setting can be changed.
    - **The folder's file is not written** [choice]. The window edits the user's settings. Where the open folder's own file sets a key, the row says so, since that value wins in this folder. `Open` on the About page opens the folder's file.
+     - **Amended 2026-11-15 (review of user study item B2):** in a folder that isn't trusted, the folder's fonts and program sections are ignored (ADR 0007 decision 2), so for those keys the row says `it applies once you trust the folder` instead of `wins here`. Before, the Code font, Window font and Shell rows told the user their own value would not take effect when it did.
    - **Why `toml_edit`:** a hand-written key setter would have to know inline tables, dotted keys, multi-line strings and arrays of tables to be safe. `toml_edit` is by the authors of `toml` and shares its parser (`toml_parser`, `toml_datetime`, `toml_writer`, `winnow`). It was already in the lock file, through the proc macros of `zbus` and `num_enum`; making it a direct dependency adds no crate to it [V: `Cargo.lock` gained two lines, the dependency itself].
 
 3. **New keys.** Each applies as soon as the file changes.

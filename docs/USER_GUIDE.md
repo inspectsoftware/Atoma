@@ -116,7 +116,7 @@ The theme applies to the code at once. The panels around the code keep AtomaCode
 
 AtomaCode knows 13 common language servers and starts one when you open a file of its language, if the program is installed and on your `PATH`.
 
-**In a folder you haven't trusted,** the servers that can run the folder's own code (Rust, Go, C and C++, Python, TypeScript and JavaScript, Zig and shell scripts: build scripts, the project's toolchain, programs found in the folder) don't start. The status bar shows `{name} waits for trust`, for example `rust-analyzer waits for trust`; click it to answer the trust question. Once you trust the folder the server starts.
+**In a folder you haven't trusted,** the servers that can run the folder's own code (Rust, Go, C and C++, Python, TypeScript and JavaScript, Zig and shell scripts: build scripts, the project's toolchain, programs found in the folder) don't start. The status bar shows `{name} waits for trust`, for example `rust-analyzer waits for trust`; click it to answer the trust question. Once you trust the folder the server starts. A server of your own in `[lsp.<name>]` that takes the place of one of these, by its name or for its files (`[lsp.rust-analyzer]` with other arguments, or another server for `.rs`), waits the same way. A server of your own for other files starts in any folder.
 
 **When the server is missing,** the status bar shows `{name} not installed`, for example `pyright not installed` on a Python file. Click it: AtomaCode shows the install command and, when you choose **Run in terminal**, types it into a terminal tab. When the install is done the server starts by itself. AtomaCode itself downloads nothing.
 

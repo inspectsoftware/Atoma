@@ -722,10 +722,21 @@ impl View {
                 }
                 if at(data.folder, r.key).is_some() {
                     ui.add_space(4.0);
-                    ui.label(small(
-                        "This folder's own settings file sets this, and wins here.",
-                        theme::WARN(),
-                    ));
+                    // An untrusted folder's fonts and program settings are ignored (ADR 0007).
+                    let untrusted = data.open.is_some_and(|(_, trusted)| !trusted);
+                    let note = if untrusted && crate::settings::needs_trust(r.key) {
+                        small(
+                            "This folder's own settings file sets this; it applies once you \
+                             trust the folder.",
+                            theme::TEXT_SECONDARY(),
+                        )
+                    } else {
+                        small(
+                            "This folder's own settings file sets this, and wins here.",
+                            theme::WARN(),
+                        )
+                    };
+                    ui.label(note);
                 }
             });
         });
@@ -1321,5 +1332,64 @@ mod tests {
             []
         );
         assert!(!view.recording());
+    }
+
+    /// Under a row the folder's own file sets, the note says whether that value applies: an
+    /// untrusted folder's fonts don't, its other settings do (ADR 0007, amended 2026-11-15).
+    #[test]
+    fn a_folder_font_is_said_to_wait_for_trust() {
+        let empty = toml::Table::new();
+        let folder: toml::Table =
+            toml::from_str("[editor]\nfont = 'x.ttf'\nfont_size = 12\n[window]\nfont = 'y'\n")
+                .unwrap();
+        let keymap = Keymap::default();
+        let notes = |trusted: bool| {
+            let data = Data {
+                user: &empty,
+                folder: &folder,
+                problem: None,
+                keymap: &keymap,
+                extensions: &[],
+                colour_theme: None,
+                servers: &[],
+                agents: &[],
+                trusted: &[],
+                open: Some(("project", trusted)),
+                fonts: None,
+                folders: [None, None],
+            };
+            let ctx = egui::Context::default();
+            theme::choose(&ctx, false);
+            ctx.enable_accesskit();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(860.0, 2400.0),
+                )),
+                ..Default::default()
+            };
+            let mut view = View::default();
+            let mut out = ctx.run_ui(input, |ui| {
+                view.ui(ui, &data);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("AccessKit is on");
+            let count = |text: &str| {
+                let has = |n: &&egui::accesskit::Node| {
+                    n.role() == egui::accesskit::Role::Label
+                        && n.value().is_some_and(|v| v.starts_with(text))
+                };
+                update.nodes.iter().map(|(_, n)| n).filter(has).count()
+            };
+            (
+                count("This folder's own settings file sets this, and wins here."),
+                count("This folder's own settings file sets this; it applies once you trust"),
+            )
+        };
+        assert_eq!(notes(false), (1, 2), "the code size wins; both fonts wait");
+        assert_eq!(notes(true), (3, 0));
     }
 }
