@@ -53,6 +53,12 @@ thread_local! {
     static DENIED_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Turns git off (or on again) for the calling test's thread only.
+#[cfg(test)]
+pub(crate) fn deny_here(denied: bool) {
+    DENIED_HERE.with(|d| d.set(denied));
+}
+
 fn allowed() -> bool {
     #[cfg(test)]
     if DENIED_HERE.with(std::cell::Cell::get) {

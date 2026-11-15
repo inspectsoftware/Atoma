@@ -195,6 +195,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Reject hunk** is offered for text files that existed before and after the turn. Created, deleted and binary files are rejected whole.
 - **Checkpoints skip symlinks and submodules,** and record every file as `100644` on Windows. Restore writes content only.
 - **None in a folder that isn't trusted** (ADR 0007, amended 2026-11-15): both run git. A thread whose agent started before the folder was trusted keeps going without checkpoints; a new thread, or the same one after its agent restarts, has them.
+- **A thread with a worktree or checkpoints can't be deleted in a folder that isn't trusted** (ADR 0007, amended 2026-11-15): removing them runs git, so `Delete thread…` asks the trust question and the thread stays. Trust the folder, then delete it again; the delete is not redone by itself. In a reftable repository every thread counts as having checkpoints, since the ref can't be read without git (`checkpoint::ref_on_disk`).
 
 ## AtomaCode git (ADR 0014)
 

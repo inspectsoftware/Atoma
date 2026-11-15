@@ -69,6 +69,40 @@ pub fn forget(folder: &Path, thread_id: &str) {
     let _ = git(folder, &["update-ref", "-d", &reference(thread_id)]);
 }
 
+/// Whether a thread's checkpoint ref may exist, found by reading the repository's files: no
+/// git runs, so it works in a folder that isn't trusted (ADR 0007, amended 2026-11-15). It
+/// answers `true` when it can't tell (a reftable repository, a `packed-refs` it can't read).
+pub fn ref_on_disk(folder: &Path, thread_id: &str) -> bool {
+    let Some(dir) = folder.ancestors().find_map(git_dir) else {
+        return false;
+    };
+    // A linked worktree's git dir names the shared one, where the refs are.
+    let common = match std::fs::read_to_string(dir.join("commondir")) {
+        Ok(c) => dir.join(c.trim()),
+        Err(_) => dir,
+    };
+    let name = reference(thread_id);
+    if common.join("reftable").exists() || common.join(&name).is_file() {
+        return true;
+    }
+    match std::fs::read_to_string(common.join("packed-refs")) {
+        Ok(packed) => packed
+            .lines()
+            .any(|l| l.split_once(' ').is_some_and(|(_, r)| r.trim_end() == name)),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// `dir`'s git dir: its `.git` folder, or where its `.git` file points.
+fn git_dir(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    Some(dir.join(text.strip_prefix("gitdir:")?.trim()))
+}
+
 fn text(v: Vec<u8>) -> String {
     String::from_utf8_lossy(&v).trim().to_owned()
 }
@@ -456,6 +490,46 @@ mod tests {
         let b = other.snapshot("before turn").unwrap();
         assert!(!other.finish_turn(b).unwrap().first);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A thread's checkpoint ref is found without git: loose, packed, from a subfolder and
+    /// from a linked worktree; gone once it is dropped.
+    #[test]
+    fn a_checkpoint_ref_is_found_on_disk() {
+        let d = repo("ondisk");
+        std::fs::write(d.join("a.luau"), "a\n").unwrap();
+        git(&d, &["add", "a.luau"]).unwrap();
+        git(&d, &["commit", "-q", "-m", "one"]).unwrap();
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let wt = d.with_extension("wt");
+        let _ = std::fs::remove_dir_all(&wt);
+        git(
+            &d,
+            &["worktree", "add", "-q", "--detach", &wt.to_string_lossy()],
+        )
+        .unwrap();
+        let found = |id| [&d, &sub, &wt].map(|f| ref_on_disk(f, id));
+        assert_eq!(found("t1"), [false; 3]);
+        git(&d, &["update-ref", &reference("t1"), "HEAD"]).unwrap();
+        assert_eq!(found("t1"), [true; 3], "loose");
+        assert_eq!(found("t2"), [false; 3], "another thread's");
+        git(&d, &["pack-refs", "--all"]).unwrap();
+        assert!(!d.join(".git").join(reference("t1")).exists());
+        assert_eq!(found("t1"), [true; 3], "packed");
+        forget(&d, "t1");
+        assert_eq!(found("t1"), [false; 3]);
+        // Outside any repository there is none.
+        let plain = d.with_extension("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(!ref_on_disk(&plain, "t1"));
+        let _ = git(
+            &d,
+            &["worktree", "remove", "--force", &wt.to_string_lossy()],
+        );
+        for f in [&d, &wt, &plain] {
+            let _ = std::fs::remove_dir_all(f);
+        }
     }
 
     /// Roadmap M10: restore is byte-exact for CRLF, binary, deleted and new files.

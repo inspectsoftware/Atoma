@@ -262,7 +262,7 @@ The agents have a window of their own. **AGENT** in the header, or Ctrl+Alt+B, o
 - **Changes:** after a turn, the Changes card lists every file the turn changed, including changes made from a shell. You can:
   - reject one hunk, a file, or **Restore all**: files go back, but the conversation stays;
   - start a thread with **New thread in a worktree** to keep the agent's work in a separate copy of the folder until you **Apply to folder**.
-- **Checkpoints:** AtomaCode keeps them as hidden git refs (`refs/atomacode/checkpoints/…`). They never touch your branches, index or history. The first turn in a repository explains how to delete them. In a folder you haven't trusted there are no checkpoints and no worktree threads, since both run git: the Changes card then lists only what the agent reported, and a **Restricted** strip in the agent window says so.
+- **Checkpoints:** AtomaCode keeps them as hidden git refs (`refs/atomacode/checkpoints/…`). They never touch your branches, index or history. The first turn in a repository explains how to delete them. In a folder you haven't trusted there are no checkpoints and no worktree threads, since both run git: the Changes card then lists only what the agent reported, and a **Restricted** strip in the agent window says so. A thread that already has a worktree or checkpoints (from before, or from when the folder was trusted) can't be deleted there: **Delete thread…** asks you to trust the folder first, since removing them runs git, and the thread stays until you delete it again.
 - **MCP:** agents can call AtomaCode's own tools, `get_diagnostics`, `get_open_editors`, `get_selection` and `reveal`. AtomaCode passes them to each agent session itself; nothing to set up.
 
 ## Keyboard

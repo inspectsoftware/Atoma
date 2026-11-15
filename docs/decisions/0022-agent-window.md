@@ -36,6 +36,7 @@
    - A tool card's location and a Changes card's `Open` show the file here.
    - For two views of one document, `CodeView` now reads the document's edit journal to know what changed. The document's single "changed from" mark, made for one view, is removed.
 5. **Deleting a thread.** A thread that isn't running a turn can be deleted from the Tasks column, after a confirmation: its file, its worktree if it has one, and its checkpoint ref.
+   - **Amended 2026-11-15:** in a folder that isn't trusted, git is off (ADR 0007 decision 2), so a thread with a worktree or checkpoints is not deleted: the trust question is asked and the thread stays until it is deleted again once the folder is trusted.
 6. **The window answers in the window.** The confirmations for Reject, Restore and Delete, and the panel's status messages, show there, not in the main window.
 
 ## Not in this step

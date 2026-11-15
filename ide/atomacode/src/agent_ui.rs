@@ -84,6 +84,9 @@ pub enum PanelEvent {
     /// `Log in`: open a new terminal tab and type this command line into it (§4.26, ADR 0013
     /// decision 6).
     RunInTerminal(String),
+    /// Something needs git, which is off until the folder is trusted: ask the trust question
+    /// in the main window (ADR 0007, amended 2026-11-15).
+    AskTrust,
 }
 
 /// Per-thread drawing state, dropped when another thread is shown.
@@ -515,9 +518,42 @@ impl AgentPanel {
         }
     }
 
+    /// In a folder that isn't trusted, a thread with a worktree or a checkpoint ref can't be
+    /// deleted yet: removing them runs git, and once the file is gone nothing knows they are
+    /// there (ADR 0007, amended 2026-11-15). The events that say so and ask the trust
+    /// question, or `None` when it can go.
+    fn delete_needs_trust(&self, path: &Path) -> Option<Vec<PanelEvent>> {
+        if self.trusted {
+            return None;
+        }
+        let (t, _) = Thread::load(path).ok()?;
+        let checkpoints = t.items.iter().any(|i| {
+            matches!(
+                i,
+                Item::Changes {
+                    checkpoint: Some(_),
+                    ..
+                }
+            )
+        });
+        let needs = t.meta.worktree.is_some()
+            || checkpoints
+            || crate::checkpoint::ref_on_disk(&t.meta.folder, &t.meta.id);
+        needs.then(|| {
+            let text = "Trust this folder to delete the thread: removing its worktree and \
+                        checkpoints runs git.";
+            vec![PanelEvent::Status(text.into(), false), PanelEvent::AskTrust]
+        })
+    }
+
     /// Deletes a thread for good (ADR 0022 decision 5): its file, its worktree and its
-    /// checkpoint ref. Its agent is stopped first if it is live.
+    /// checkpoint ref. Its agent is stopped first if it is live. In a folder that isn't
+    /// trusted, a thread with a worktree or checkpoints stays, and the trust question is asked.
     pub fn delete_thread(&mut self, path: &Path) -> Vec<PanelEvent> {
+        if let Some(out) = self.delete_needs_trust(path) {
+            self.note(&out);
+            return out;
+        }
         let mut out = Vec::new();
         let meta = Thread::load(path).ok().map(|(t, _)| t.meta);
         let is = |s: &Session| s.thread.file() == Some(path);
@@ -1688,9 +1724,13 @@ impl AgentPanel {
                 self.view.show_all.insert(i);
             }
             Click::Jump(path, line) => self.show_file(editors, &path, line, out),
-            Click::DeleteThread(path, title) => {
-                out.push(PanelEvent::ConfirmDelete { path, title });
-            }
+            Click::DeleteThread(path, title) => match self.delete_needs_trust(&path) {
+                Some(events) => {
+                    self.note(&events);
+                    out.extend(events);
+                }
+                None => out.push(PanelEvent::ConfirmDelete { path, title }),
+            },
             Click::OpenInEditor => {
                 if let Some((path, _)) = &self.pane {
                     let line = editors
@@ -4032,6 +4072,78 @@ mod tests {
         // The footer has the message.
         assert!(matches!(&p.notice, Some((t, false, _)) if t == "Deleted the thread"));
         window(&ctx, &mut p, &mut e);
+    }
+
+    /// ADR 0007, amended 2026-11-15: in a folder that isn't trusted, a thread with a worktree
+    /// or a checkpoint ref stays, and the trust question is asked, since removing them runs
+    /// git; once trusted it goes with them. A thread with neither goes either way.
+    #[test]
+    fn an_untrusted_folder_keeps_a_thread_whose_git_parts_need_git() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("delete-untrusted");
+        let git = |args: &[&str]| crate::git::run(&folder, args, None).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(folder.join("a.luau"), "a\n").unwrap();
+        git(&["add", "a.luau"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let state = std::env::temp_dir().join(format!(
+            "atomacode-delete-untrusted-state-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&state);
+        let dir = threads_dir(&state, &folder);
+        let saved = |worktree: Option<PathBuf>| {
+            let mut t = Thread::new("claude", &folder, Some(&dir));
+            t.begin_turn("task", None);
+            t.end_turn(Ok(StopReason::EndTurn), None);
+            t.set_worktree(worktree.map(|w| (w, "base".to_owned())));
+            t.flush().unwrap();
+            (t.file().unwrap().to_path_buf(), t.meta.id.clone())
+        };
+        let (in_worktree, _) = saved(Some(state.join("worktrees").join("gone")));
+        let (checkpointed, id) = saved(None);
+        let reference = crate::checkpoint::reference(&id);
+        git(&["update-ref", &reference, "HEAD"]);
+        let (plain, _) = saved(None);
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state.clone()));
+        let mut e = Editors::new();
+        p.refresh_threads();
+        crate::git::deny_here(true);
+        let asks = |out: &[PanelEvent]| out.contains(&PanelEvent::AskTrust);
+        // The menu asks for trust instead of asking to delete.
+        let mut out = Vec::new();
+        p.apply(
+            Click::DeleteThread(checkpointed.clone(), "task".into()),
+            &ctx,
+            &mut e,
+            &mut out,
+        );
+        assert!(asks(&out), "{out:?}");
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, PanelEvent::ConfirmDelete { .. }))
+        );
+        // And `delete_thread` itself keeps both.
+        for path in [&in_worktree, &checkpointed] {
+            let out = p.delete_thread(path);
+            assert!(asks(&out) && path.exists(), "{out:?}");
+        }
+        assert_eq!(p.history.len(), 3);
+        let out = p.delete_thread(&plain);
+        assert!(!plain.exists() && !asks(&out), "{out:?}");
+        // Trusted, the checkpointed thread goes with its ref.
+        crate::git::deny_here(false);
+        p.set_trusted(true);
+        let out = p.delete_thread(&checkpointed);
+        assert!(!checkpointed.exists(), "{out:?}");
+        assert!(!crate::checkpoint::ref_on_disk(&folder, &id));
+        window(&ctx, &mut p, &mut e);
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
     /// M11: the thread shown at quit opens again from its file.

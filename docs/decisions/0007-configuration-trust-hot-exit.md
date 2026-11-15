@@ -30,6 +30,7 @@
      - A `Restricted` chip in the status bar shows while the open folder isn't trusted. A click opens the trust question.
      - Trusted folders run git as before. Hardening flags such as `-c core.fsmonitor=false` are not added there, because users rely on fsmonitor and hooks in their own repositories.
      - The terminal is not gated: `git` typed by the user runs as the user's own command, as in VS Code.
+     - **Amended 2026-11-15 (review of B1):** a thread with a worktree or checkpoints is not deleted in an untrusted folder. Removing them runs git, and deleting only the file would leave the worktree and the ref with nothing that knows of them. `Delete thread…` asks the trust question instead and the thread stays. Whether a checkpoint ref exists is read from the repository's files, without git (`checkpoint::ref_on_disk`); when that can't tell, the thread is kept.
 3. **Keymap.**
    - `keymap.toml` in the config folder holds `[[bind]]` entries: `key`, `command` and an optional `when`.
      - `key` is a shortcut such as `ctrl+shift+p`, or a two-step chord such as `ctrl+k ctrl+c`.

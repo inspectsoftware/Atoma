@@ -1353,6 +1353,10 @@ impl App {
                     self.panel_events(ev);
                 }
                 PanelEvent::Status(text, error) => self.set_status(text, error),
+                PanelEvent::AskTrust => {
+                    self.ask_trust = true;
+                    self.main_front = true;
+                }
                 PanelEvent::RunInTerminal(line) => {
                     self.show_output = true;
                     self.tabs.selected = output::TAB_TERMINAL;
