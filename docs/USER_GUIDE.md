@@ -19,7 +19,7 @@ Agents keep their own logins. If the agent chip shows the warning colour, use **
 
 ## Settings
 
-**Open settings** (Ctrl+,, or the File menu) opens the Settings window. Pick a page on the left, or type in **Search settings**. A change is saved at once and applies at once; nothing needs a restart.
+**Settings** at the top right of the window (or Ctrl+,, or **File › Open settings**) opens the Settings window. Pick a page on the left, or type in **Search settings**. A change is saved at once and applies at once; nothing needs a restart.
 
 | Page | What you set there |
 |---|---|

@@ -1458,7 +1458,7 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 
 **Agent button.** An `AGENT` pill at the header's right end. It opens and closes the agent window, §4.35 (outlined when closed, primary when open). Tooltip: `Talk to an agent: Claude, Codex, Gemini (Ctrl+Alt+B)`.
 
-**Build and Run buttons (ADR 0021).** Two outlined pills left of `AGENT`, in the order `BUILD`, `RUN`, `AGENT`. Tooltips: `Run the build task (Ctrl+Shift+B)` and `Run the project, or the open file (F5)`. The menu bar and the command field end 16px left of `BUILD`.
+**Build and Run buttons (ADR 0021).** Two outlined pills left of `AGENT`, in the order `BUILD`, `RUN`, `AGENT`, `SETTINGS`. Tooltips: `Run the build task (Ctrl+Shift+B)` and `Run the project, or the open file (F5)`. The menu bar and the command field end 16px left of `BUILD`. `SETTINGS` (owner request, 2026-11-15) is at the far right: outlined, primary while the Settings window is open (§4.36); tooltip `Every setting, in a window of its own (Ctrl+,)`; a click opens or closes the window.
 
 **Panel toggles.** At the status bar's right end, three 22px icon buttons: side panel, bottom panel and agent panel. Each is filled while its panel shows. Tooltips give the command title and key.
 
@@ -1713,7 +1713,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 
 **The window.** A second OS window titled `AtomaCode Settings`, with AtomaCode's icon.
 - It opens 880 × 640 and is never smaller than 640 × 400. It is not kept in the session.
-- `Open settings` (Ctrl+,, File menu) opens it in front and closes it. Inside, the same shortcut closes it, and so does Esc while no field has the focus.
+- `Open settings` (Ctrl+,, File menu, the `SETTINGS` button at the header's right end) opens it in front and closes it. Inside, the same shortcut closes it, and so does Esc while no field has the focus.
 - Where a second window can't be opened, egui shows it as a floating window inside the main one.
 
 ```

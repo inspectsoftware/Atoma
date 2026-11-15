@@ -4030,6 +4030,23 @@ impl App {
                 .max_rect(band)
                 .layout(Layout::right_to_left(Align::Center)),
         );
+        // Settings (ADR 0023), at the far right: opens and closes the Settings window, lit
+        // while it is open.
+        let kind = if self.show_settings {
+            PillKind::Primary
+        } else {
+            PillKind::Outlined
+        };
+        let key = self
+            .keymap
+            .keys_for(Command::OpenSettings)
+            .map(|k| format!(" ({})", crate::commands::format_keys(ui.ctx(), k)))
+            .unwrap_or_default();
+        let settings = paint::pill(&mut right, "Settings", kind, PillSize::Inline)
+            .on_hover_text(format!("Every setting, in a window of its own{key}"));
+        if settings.clicked() {
+            self.run(Command::OpenSettings, &ui.ctx().clone());
+        }
         let kind = if self.show_agent {
             PillKind::Primary
         } else {
