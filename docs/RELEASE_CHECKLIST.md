@@ -86,7 +86,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - a `.txt` file: F5 says there is no way to run it;
   - an untrusted folder: F5 and `BUILD` open the trust question, and nothing runs.
 - [ ] The Settings window (ADR 0023, §4.36). Its pages were checked in pictures; nothing was clicked:
-  - Ctrl+, opens a second window; Ctrl+, in it, Esc, or its close button closes it;
+  - Ctrl+, or `SETTINGS` opens the panel over a darkened window; Esc, the ×, a click on the dark, and Ctrl+, again each close it; Esc while recording a shortcut only stops the recording;
   - Appearance: `+` on **Code size** makes the code larger at once, in the editor and in the agent window's Code column; **Zoom** scales the whole window; choose **Dark**, restart: the window is dark;
   - Editor: turn **Line numbers** off and on; turn **Close brackets and quotes** off and type `(`;
   - Saving: turn **Trim line ends on save** on, add spaces at a line's end, Ctrl+S: they go, and Ctrl+Z brings them back;
@@ -96,7 +96,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - Trust: **Stop trusting** on the open folder, then `BUILD` in the main window asks again;
   - open `settings.toml` afterwards: your comments are still there, and only the changed keys moved;
   - break the file (`[editor` with no bracket): the window says which line, and nothing can be changed until it is fixed;
-  - quit AtomaCode with the Settings window open: both windows close.
+  - with the panel open, Ctrl+S and the other shortcuts do nothing in the editor behind it.
 - [ ] The trust question (§4.22). Its buttons were not clicked during development:
   - open a folder you never opened: the question is there at once; Enter does nothing; **Not now** closes it;
   - open that folder again: no question; press `BUILD`: the question is back; **Trust this folder** trusts it, and `BUILD` then runs;

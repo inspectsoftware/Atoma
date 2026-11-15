@@ -18,8 +18,8 @@
 
 ## Decision
 
-1. **Settings get a window of their own.** `Open settings` (Ctrl+,) opens and closes a second OS window, `AtomaCode Settings`, as the agent window is one (ADR 0022 decision 2: an immediate viewport drawn from the main window's frame; a floating window inside the main one where there can't be a second).
-   - It opens 880 × 640 and is never smaller than 640 × 400. It is not kept in the session: a start opens no Settings window [choice].
+1. **Settings get a panel of their own** (amended 2026-11-15, the owner: "make it not a window, but an UI panel with all the settings, background is a bit darkened when it opens up"). `Open settings` (Ctrl+,, the `SETTINGS` button) opens and closes a panel over the main window, an egui `Modal`, with the window behind it darkened (black at 55%). Until the amendment it was a second OS window, as the agent window is.
+   - It is 920 × 680, smaller in a smaller window (24px from each edge). It is not kept in the session: a start opens no Settings panel [choice]. Esc, its ×, a click on the darkened window, or its shortcut close it; while a shortcut is being recorded, Esc is the recording's and closes nothing. While it is open the main window takes no shortcut but the panel's own.
    - Its shortcut closes it from inside, and so does Esc while no field has the focus.
    - **`Open settings file`** is a new command for what Ctrl+, did before: `settings.toml` in the editor. `Open folder settings` and `Open keyboard shortcuts` are unchanged.
 

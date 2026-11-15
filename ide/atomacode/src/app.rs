@@ -286,10 +286,8 @@ pub struct App {
     /// when an install has been running in a terminal, with the last look for its program.
     install_offer: Option<String>,
     install_watch: Option<(Instant, Instant)>,
-    /// The Settings window (ADR 0023, §4.36): whether it is open, whether to bring it to the
-    /// front, and its own state.
+    /// The Settings panel (ADR 0023, §4.36): whether it is open, and its own state.
     show_settings: bool,
-    settings_front: bool,
     settings_view: crate::settings_ui::View,
     /// What it shows, gathered when the settings load: the user's and the folder's files as
     /// written, what is wrong with the user's, the language servers, the agents (name,
@@ -309,9 +307,8 @@ pub struct App {
     fonts_used: Option<(String, String)>,
 }
 
-/// The Settings window's size when it opens, and its least size.
-const SETTINGS_WINDOW: [f32; 2] = [880.0, 640.0];
-const SETTINGS_WINDOW_MIN: [f32; 2] = [640.0, 400.0];
+/// The Settings panel's size, made smaller to fit the window (§4.36).
+const SETTINGS_PANEL: [f32; 2] = [920.0, 680.0];
 
 /// Where deleted files go, by its name on this OS.
 #[cfg(windows)]
@@ -427,7 +424,6 @@ impl App {
             install_offer: None,
             install_watch: None,
             show_settings: false,
-            settings_front: false,
             settings_view: Default::default(),
             user_table: Default::default(),
             folder_table: Default::default(),
@@ -2546,6 +2542,19 @@ impl App {
     // ------------------------------------------------------------------ input
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        // The Settings panel (§4.36) is over everything: only its own shortcut closes it, and
+        // not while it records a shortcut, which takes that press itself.
+        if self.show_settings {
+            let key = self.keymap.keys_for(Command::OpenSettings);
+            let closed = !self.settings_view.recording()
+                && key
+                    .and_then(|k| k.first())
+                    .is_some_and(|k| ctx.input_mut(|i| i.consume_shortcut(k)));
+            if closed {
+                self.show_settings = false;
+            }
+            return;
+        }
         if self.sheet.is_some()
             || self.palette.open
             || self.confirm_replace.is_some()
@@ -3028,7 +3037,6 @@ impl App {
             Command::OpenSettings => {
                 self.show_settings = !self.show_settings;
                 if self.show_settings {
-                    self.settings_front = true;
                     self.find_programs();
                     self.system_fonts.start(ctx);
                 }
@@ -4362,54 +4370,79 @@ impl App {
         }
     }
 
-    /// The Settings window (§4.36, ADR 0023): a second OS window drawn from this frame, as
-    /// the agent window is.
+    /// The Settings panel (§4.36, ADR 0023, amended 2026-11-15): over the main window, the
+    /// window behind it darkened. Esc, its ×, a click on the dark, or its shortcut close it;
+    /// not while it records a shortcut.
     fn settings_window(&mut self, ctx: &egui::Context) {
         use crate::settings_ui::{Action, Data, File};
-        let id = egui::ViewportId::from_hash_of("settings");
-        let builder = egui::ViewportBuilder::default()
-            .with_title("AtomaCode Settings")
-            .with_inner_size(SETTINGS_WINDOW)
-            .with_min_inner_size(SETTINGS_WINDOW_MIN)
-            .with_icon(self.icon.clone());
-        if std::mem::take(&mut self.settings_front) {
-            ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
-        }
-        let (close, actions) = ctx.show_viewport_immediate(id, builder, |ui, _class| {
-            let ctx = ui.ctx().clone();
-            // The window's own keys: its shortcut closes it, and so does Esc when no field
-            // has the focus. Not while a shortcut is being recorded: that press is the answer.
-            let recording = self.settings_view.recording();
-            let key = self.keymap.keys_for(Command::OpenSettings);
-            let toggled = !recording
-                && key
-                    .and_then(|k| k.first())
-                    .is_some_and(|k| ctx.input_mut(|i| i.consume_shortcut(k)));
-            let data = Data {
-                user: &self.user_table,
-                folder: &self.folder_table,
-                problem: self.user_problem.as_deref(),
-                keymap: &self.keymap,
-                extensions: &self.extensions,
-                colour_theme: self.colour_theme.as_ref(),
-                servers: &self.server_rows,
-                agents: &self.agent_rows,
-                trusted: &self.trusted_folders,
-                open: self
-                    .folder
-                    .as_ref()
-                    .map(|f| (f.name.as_str(), self.trusted)),
-                folders: [self.config.as_ref(), self.state.as_ref()],
-                fonts: self.system_fonts.families(),
-            };
-            let actions = self.settings_view.ui(ui, &data);
-            let esc = !recording
-                && ctx.memory(|m| m.focused().is_none())
-                && ctx.input(|i| i.key_pressed(egui::Key::Escape));
-            let close = toggled || esc || ctx.input(|i| i.viewport().close_requested());
-            (close, actions)
-        });
-        if close {
+        let screen = ctx.content_rect().size();
+        let size = vec2(
+            SETTINGS_PANEL[0].min(screen.x - 48.0),
+            SETTINGS_PANEL[1].min(screen.y - 48.0),
+        );
+        let frame = Frame::NONE
+            .fill(theme::BG_SURFACE())
+            .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
+            .shadow(ctx.global_style().visuals.window_shadow);
+        let id = Id::unique("settings-panel");
+        let area = egui::Modal::default_area(id).default_size(size);
+        let recording = self.settings_view.recording();
+        let modal = egui::Modal::new(id)
+            .area(area)
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(140))
+            .show(ctx, |ui| {
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                // Its title row: the name, and × at the right.
+                let mut close = false;
+                ui.horizontal(|ui| {
+                    ui.set_height(36.0);
+                    ui.add_space(16.0);
+                    paint::micro_label(ui, "Settings", theme::TEXT_MUTED());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(28.0, 28.0), egui::Sense::click());
+                        paint::named(&resp, egui::Role::Button, "Close settings", true);
+                        let colour = if resp.hovered() {
+                            theme::TEXT_PRIMARY()
+                        } else {
+                            theme::TEXT_MUTED()
+                        };
+                        paint::close_x(ui.painter(), rect.center(), colour);
+                        close = resp.on_hover_text("Close (Esc)").clicked();
+                    });
+                });
+                let line = ui.available_rect_before_wrap();
+                ui.painter().hline(
+                    line.x_range(),
+                    line.top(),
+                    Stroke::new(1.0, theme::LINE_HAIRLINE()),
+                );
+                let data = Data {
+                    user: &self.user_table,
+                    folder: &self.folder_table,
+                    problem: self.user_problem.as_deref(),
+                    keymap: &self.keymap,
+                    extensions: &self.extensions,
+                    colour_theme: self.colour_theme.as_ref(),
+                    servers: &self.server_rows,
+                    agents: &self.agent_rows,
+                    trusted: &self.trusted_folders,
+                    open: self
+                        .folder
+                        .as_ref()
+                        .map(|f| (f.name.as_str(), self.trusted)),
+                    folders: [self.config.as_ref(), self.state.as_ref()],
+                    fonts: self.system_fonts.families(),
+                };
+                (close, self.settings_view.ui(ui, &data))
+            });
+        // Esc while a shortcut is recorded is the recording's own answer.
+        let dismissed = !recording && modal.should_close();
+        let (closed, actions) = modal.inner;
+        if closed || dismissed {
             self.show_settings = false;
         }
         for action in actions {

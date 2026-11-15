@@ -1711,10 +1711,11 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 
 **Status:** built on 2026-11-15, from the owner's direction ("a window opens with every setting you'd need for customization or the IDE itself"). The pages and the layout are the builder's first cut and wait for the owner's review.
 
-**The window.** A second OS window titled `AtomaCode Settings`, with AtomaCode's icon.
-- It opens 880 × 640 and is never smaller than 640 × 400. It is not kept in the session.
-- `Open settings` (Ctrl+,, File menu, the `SETTINGS` button at the header's right end) opens it in front and closes it. Inside, the same shortcut closes it, and so does Esc while no field has the focus.
-- Where a second window can't be opened, egui shows it as a floating window inside the main one.
+**The panel** (amended 2026-11-15, the owner's word: a panel, not a window, with the background darkened). Over the main window, in the middle; everything behind it under black at 55%. bg.surface, a 1px line.strong border, the window shadow.
+- It is 920 × 680, and stays 24px from the window's edges in a smaller window. It is not kept in the session.
+- **Title row,** 36px: the micro label `SETTINGS` in text.muted at x 16; at the right a 28px × in text.muted (text.primary on hover), tooltip `Close (Esc)`; a 1px line.hairline under it.
+- Esc, the ×, or a click on the darkened window closes it. While a shortcut is being recorded Esc only stops the recording. While it is open the main window takes no shortcut but `Open settings`.
+- `Open settings` (Ctrl+,, File menu, the `SETTINGS` button at the header's right end) opens and closes it.
 
 ```
 +----------------+--------------------------------------------------------------+

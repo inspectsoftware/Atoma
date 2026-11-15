@@ -325,7 +325,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **`after_delay` auto-save leaves a restored unsaved buffer alone until it is edited again** (`editor.rs`, `auto_save`).
 - **Settings problem rows stay in Output after the file is fixed,** since Output is a log.
 - **The Settings window (ADR 0023):**
-  - **It has not been used by hand.** Its pages were drawn in the main window for pictures; the real second window, its clicks, its text fields and a recorded shortcut were not tried in the running app.
+  - **It has not been used by hand.** The panel was seen open in a picture of the running app; its clicks, its text fields and a recorded shortcut were not tried.
   - **It writes the user's settings only.** A value the open folder's own file sets is marked, and is changed in that file.
   - **A custom language server or agent, the shell's arguments, and every `[lsp.<name>]` key but `enabled` are edited in the file.**
   - **`Change` records one press.** A two-step chord, and a shortcut for one part of the window (`when`), are written in `keymap.toml`; `Change` and `Reset` take a command's `when` entries out with the rest.
