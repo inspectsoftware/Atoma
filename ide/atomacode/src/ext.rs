@@ -387,6 +387,11 @@ pub struct Program {
     /// list of known servers (ADR 0020 decision 4): an installed extension's are not used.
     pub install: Option<String>,
     pub install_help: Option<String>,
+    /// `runsProjectCode`: the server runs code of the folder it is started in (build
+    /// scripts, its toolchain, programs found there), so it waits until that folder is
+    /// trusted (ADR 0007, amended 2026-11-15). AtomaCode's own list says it for each of its
+    /// servers; an installed extension's servers need Allow instead.
+    pub runs_project_code: bool,
 }
 
 impl Program {
@@ -780,6 +785,7 @@ struct RawProgram {
     settings_section: Option<String>,
     install: Option<String>,
     install_help: Option<String>,
+    runs_project_code: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1141,6 +1147,7 @@ fn program(kind: ProgramKind, raw: RawProgram) -> Result<Program, String> {
         section: raw.settings_section,
         install: raw.install.filter(|c| !c.trim().is_empty()),
         install_help: raw.install_help.filter(|c| !c.trim().is_empty()),
+        runs_project_code: raw.runs_project_code.unwrap_or(false),
     })
 }
 
@@ -1851,6 +1858,41 @@ pub mod tests {
         // An installed extension's own entries keep theirs out of the offer: only this
         // list's are used, and the app checks `builtin`.
         assert!(list.builtin);
+    }
+
+    /// Each known server says whether it runs the folder's code, and those that do wait for
+    /// trust (ADR 0007, amended 2026-11-15, gives the reason for each).
+    #[test]
+    fn each_known_server_says_whether_it_runs_the_folders_code() {
+        let raw: serde_json::Value =
+            serde_json::from_str(include_str!("../builtin/servers/package.json")).unwrap();
+        let entries = raw["atomacode"]["languageServers"].as_array().unwrap();
+        for entry in entries {
+            assert!(entry["runsProjectCode"].is_boolean(), "{}", entry["name"]);
+        }
+        let all = builtin();
+        let list = all
+            .iter()
+            .find(|e| e.id == "atomacode.language-servers")
+            .unwrap();
+        let runs: Vec<&str> = list
+            .programs
+            .iter()
+            .filter(|p| p.runs_project_code)
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                "rust-analyzer",
+                "gopls",
+                "clangd",
+                "pyright",
+                "typescript",
+                "zls",
+                "bash"
+            ]
+        );
     }
 
     #[test]

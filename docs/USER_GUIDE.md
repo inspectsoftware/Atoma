@@ -37,9 +37,9 @@ The window writes plain files, and you can edit them yourself too: **Open settin
 
 - **User:** `%APPDATA%\AtomaCode\settings.toml` on Windows, `~/Library/Application Support/AtomaCode/settings.toml` on macOS, `~/.config/atomacode/settings.toml` on Linux.
 - **Folder:** `.atomacode/settings.toml` in the project. It overrides the user file.
-  - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder.
+  - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder. So do its `[editor] font` and `[window] font`, since a font can be a path to another computer.
 - **Trust:** AtomaCode asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger, a git command). **Not now** keeps the folder open for reading and editing, in Restricted mode:
-  - Until you trust the folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git at all (no Source control, gutter marks, blame or branch), because a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; and none of the language servers, formatter, agents or shell named in the folder's own settings file.
+  - Until you trust the folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git at all (no Source control, gutter marks, blame or branch), because a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; no language server that can run the folder's code (rust-analyzer, gopls, clangd, typescript, pyright, zls and the bash server: the status bar says `rust-analyzer waits for trust`, and a click asks the trust question); and none of the language servers, formatter, agents, shell or fonts named in the folder's own settings file. The JSON, HTML, CSS, YAML, TOML and Markdown servers, and Luau's, start in any folder.
   - A **Restricted** chip in the status bar shows the mode for as long as it lasts. Click it, or **Trust this folder** in Source control or the command palette, to trust the folder. Git starts at once; you don't need to reopen the folder.
   - The terminal still opens, with your own shell. What you type there runs as you typed it.
 
@@ -59,7 +59,7 @@ wrap = false            # long lines go on in the rows below
 minimap = false         # the whole file, small, at the right of the code
 trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
 final_newline = false   # Save ends the file with a line break
-font = "Consolas"       # the code's font: a font on this system, or a font file's path
+font = "Consolas"       # the code's font: a font on this system, or the full path of a font file on this computer
 
 [window]
 zoom = 1.0              # the size of everything, 0.5 to 3.0
@@ -115,6 +115,8 @@ The theme applies to the code at once. The panels around the code keep AtomaCode
 **Tooltips.** Rest the mouse on a name and AtomaCode shows what it is: a function's signature and its documentation, a variable's type. This comes from the language's *language server*, a program you install once per language. On a keyword (`async`, `def`, `await`, `local`...) AtomaCode shows its own short note, with or without a server.
 
 AtomaCode knows 13 common language servers and starts one when you open a file of its language, if the program is installed and on your `PATH`.
+
+**In a folder you haven't trusted,** the servers that can run the folder's own code (Rust, Go, C and C++, Python, TypeScript and JavaScript, Zig and shell scripts: build scripts, the project's toolchain, programs found in the folder) don't start. The status bar shows `{name} waits for trust`, for example `rust-analyzer waits for trust`; click it to answer the trust question. Once you trust the folder the server starts.
 
 **When the server is missing,** the status bar shows `{name} not installed`, for example `pyright not installed` on a Python file. Click it: AtomaCode shows the install command and, when you choose **Run in terminal**, types it into a terminal tab. When the install is done the server starts by itself. AtomaCode itself downloads nothing.
 

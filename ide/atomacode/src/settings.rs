@@ -354,11 +354,27 @@ pub fn load(
             .trim_trailing_whitespace
             .unwrap_or(s.trim_trailing_whitespace);
         s.final_newline = e.final_newline.unwrap_or(s.final_newline);
-        if let Some(v) = e.font {
-            s.code_font = v;
-        }
-        if let Some(v) = layer.window.font {
-            s.ui_font = v;
+        // A font may be a file's path, and opening a path can reach another computer: a
+        // folder's own fonts wait for trust (owner, 2026-11-15).
+        for (table, font, slot) in [
+            ("editor", e.font, &mut s.code_font),
+            ("window", layer.window.font, &mut s.ui_font),
+        ] {
+            let Some(v) = font else { continue };
+            if is_workspace && !trusted {
+                let at = text.find(&format!("[{table}]")).unwrap_or(0);
+                problems.push(Problem {
+                    file: path.to_path_buf(),
+                    line: line_of(&text, at),
+                    message: format!(
+                        "[{table}] font is ignored until you trust this folder (command \
+                         palette: Trust this folder)"
+                    ),
+                    error: false,
+                });
+                continue;
+            }
+            *slot = v;
         }
         for (name, table) in [
             ("lsp", layer.lsp),
@@ -676,6 +692,46 @@ mod tests {
         // User settings are always trusted.
         let (s, _) = load(Some(&ws), None, false);
         assert!(s.lsp.is_some());
+    }
+
+    /// A folder's own fonts wait for trust, since a font may be a path to another computer;
+    /// the user's always apply (owner, 2026-11-15).
+    #[test]
+    fn workspace_fonts_need_trust() {
+        let d = temp("fonts");
+        let user = d.0.join("user.toml");
+        fs::write(
+            &user,
+            "[editor]\nfont = 'Consolas'\n[window]\nfont = 'Segoe UI'\n",
+        )
+        .unwrap();
+        let ws = d.0.join("ws.toml");
+        fs::write(
+            &ws,
+            "[editor]\nfont_size = 16\nfont = '\\\\host\\s\\x.ttf'\n\n[window]\nfont = 'Arial'\n",
+        )
+        .unwrap();
+        let (s, p) = load(Some(&user), Some(&ws), false);
+        assert_eq!(
+            (s.code_font.as_str(), s.ui_font.as_str()),
+            ("Consolas", "Segoe UI")
+        );
+        assert_eq!(s.font_size, 16.0, "the folder's other settings apply");
+        let lines: Vec<(usize, bool)> = p.iter().map(|p| (p.line, p.error)).collect();
+        assert_eq!(lines, [(1, false), (5, false)], "{p:?}");
+        assert!(
+            p[0].message.starts_with("[editor] font is ignored"),
+            "{p:?}"
+        );
+        let (s, p) = load(Some(&user), Some(&ws), true);
+        assert!(p.is_empty(), "{p:?}");
+        assert_eq!(
+            (s.code_font.as_str(), s.ui_font.as_str()),
+            (r"\\host\s\x.ttf", "Arial")
+        );
+        // The user's own file is always applied.
+        let (s, p) = load(Some(&ws), None, false);
+        assert!(p.is_empty() && s.ui_font == "Arial");
     }
 
     #[test]

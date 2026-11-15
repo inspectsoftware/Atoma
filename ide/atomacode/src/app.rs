@@ -620,18 +620,9 @@ impl App {
                 on: true,
                 found: true,
             });
-            lsp.servers.push(crate::lsp::ServerSpec {
-                name: p.name.clone(),
-                label: p.name.clone(),
-                command: p.command.clone(),
-                args: p.args.clone(),
-                extensions: files.iter().map(|f| f.0.clone()).collect(),
-                comment: None,
-                settings: p.settings.clone(),
-                section: p.section.clone(),
-                ids: files,
-                optional: e.builtin,
-            });
+            // One that runs the folder's code waits for trust (ADR 0007, amended 2026-11-15).
+            let spec = crate::lsp::ServerSpec::of_extension(e, p, files, self.trusted);
+            lsp.servers.push(spec);
         }
         // The language registry's comment tokens (M12), by extension.
         let comments = lsp
@@ -3200,8 +3191,9 @@ impl App {
                 let glyph = ChipGlyph::Dot(theme::WARN());
                 let tip = "This folder isn't trusted. Until you trust it, AtomaCode runs none of \
                            its programs: no tasks, Run, Build, tests or debugger, no git, no \
-                           agent checkpoints or worktrees, and none of the programs its own \
-                           settings file names.\nClick to decide.";
+                           agent checkpoints or worktrees, no language server that can run its \
+                           code, and none of the programs or fonts its own settings file \
+                           names.\nClick to decide.";
                 if paint::chip(ui, 18.0, style, glyph, "Restricted", Sense::click(), None)
                     .on_hover_text(tip)
                     .clicked()
@@ -3360,6 +3352,32 @@ impl App {
                     .clicked()
                 {
                     self.install_offer = Some(name);
+                }
+            }
+            // A known server that would run this folder's code, which isn't trusted (ADR 0007,
+            // amended 2026-11-15): said here, with the trust question one click away.
+            let waiting = self
+                .editors
+                .active_path()
+                .and_then(|p| self.lsp.waiting(p))
+                .map(str::to_owned);
+            if let Some(name) = waiting {
+                let style = ChipStyle {
+                    fill: theme::BG_RAISED(),
+                    border: theme::LINE_STRONG(),
+                    text: theme::TEXT_SECONDARY(),
+                    hover_fill: Some(theme::BG_PILL()),
+                };
+                let glyph = ChipGlyph::Dot(theme::WARN());
+                let text = format!("{name} waits for trust");
+                let tip = "This language server can run the folder's own code (build scripts, \
+                           its toolchain), so it starts once you trust the folder. Click to \
+                           decide.";
+                if paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.ask_trust = true;
                 }
             }
 
@@ -3657,8 +3675,8 @@ impl App {
                 self.reload_settings();
                 self.set_status(
                     format!(
-                        "Trusted {name}: git is on, and its [lsp], [agents] and [terminal] \
-                         settings apply."
+                        "Trusted {name}: git and its language servers are on, and its [lsp], \
+                         [agents], [terminal] and font settings apply."
                     ),
                     false,
                 );
@@ -3687,10 +3705,11 @@ impl App {
         let title = format!("Do you trust {name}?");
         let body = "Until you trust a folder, AtomaCode runs none of its programs: no tasks, \
                     Run, Build, tests or debugger; no git, since a repository's own settings \
-                    can name programs git runs; no agent checkpoints or worktree threads; and \
-                    none of the language servers, formatter, agents or shell its own settings \
-                    file names. Trust it only if you know where it came from. You can read and \
-                    edit its files either way.";
+                    can name programs git runs; no agent checkpoints or worktree threads; no \
+                    language server that can run the folder's code, such as rust-analyzer, \
+                    gopls or clangd; none of the language servers, formatter, agents, shell or \
+                    fonts its own settings file names. Trust it only if you know where it came \
+                    from. You can read and edit its files either way.";
         let answer = sheet(
             ctx,
             "trust-sheet",
@@ -4586,8 +4605,9 @@ impl App {
     }
 
     /// The fonts of `[editor] font` and `[window] font` (ADR 0023), when they change or when
-    /// the system's list arrives. A family is put to use once the list is ready; one that
-    /// can't be used is said once, and AtomaCode's own font stands in for it.
+    /// the system's list arrives. A font is put to use once the list is ready and its files
+    /// are read (on a thread, `fonts.rs`); one that can't be used is said once, and
+    /// AtomaCode's own font stands in for it.
     fn apply_fonts(&mut self, ctx: &egui::Context) {
         let arrived = self.system_fonts.poll();
         let want = (
@@ -4618,6 +4638,7 @@ impl App {
         let changed = self.fonts_used.as_ref() != Some(&want);
         self.fonts_used = Some(want);
         theme::set_user_fonts(ctx, chosen);
+        self.system_fonts.forget();
         if changed {
             for text in failed {
                 self.log_text(Level::Warn, text.clone());

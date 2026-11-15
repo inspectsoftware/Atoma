@@ -82,6 +82,7 @@
    - **A file is checked before egui gets it,** with `skrifa`, the parser egui itself uses: egui stops the program on a font it can't read. It must parse and map `a`, `Z` and `0`. At most 64 MB. One that fails is said once, in the status bar and Output, and AtomaCode's own font is used.
    - **The Appearance page** lists the system's fonts with a filter, monospaced ones first, each with `CODE` and `WINDOW` pills that put it to use or, when in use, take it out.
    - Fonts change at once (`theme::set_user_fonts`), and what keeps laid-out text lays out again (`theme::generation`).
+   - **Amended 2026-11-15 (user study, item B2): a font file must be on this computer, and is read on a thread.** A font path from a folder's own settings file made Windows contact another computer, and the window froze about 21 s while the file was read in a frame [measured by a tester]. Now a path is a full path on a local drive: a network path (`\\server\share\…`), a device path (`\\?\`, `\\.\`), a path on a mapped network drive or a relative path is refused with `{path} can't be used: …` before any file is touched. Every file, a path's or a family's, is read and checked on a thread (`fonts.rs`, `SystemFonts::resolve` answers `Waiting` until then), as the system's list already was. A folder's own font settings wait for trust (ADR 0007 decision 2, amended).
 
 ## Consequences
 

@@ -999,9 +999,9 @@ Added 2026-11-12 (roadmap M3, ADR 0007). Settings are TOML files. Since 2026-11-
 - A chord's first step shows the status `{keys} pressed. Waiting for the next key.` If the second key matches no chord, it is swallowed and the status reads `{keys} then that key is not a shortcut` in error colour.
 - The palette shows each command's effective shortcut: the user's binding if there is one.
 
-**Trust.** `Trust this folder` adds the folder to the trust list. Status: `Trusted {folder}: git is on, and its [lsp], [agents] and [terminal] settings apply.` Git starts at once, without reopening the folder.
+**Trust.** `Trust this folder` adds the folder to the trust list. Status: `Trusted {folder}: git and its language servers are on, and its [lsp], [agents], [terminal] and font settings apply.` Git and the waiting language servers start at once, without reopening the folder.
 
-**Restricted (ADR 0007, amended 2026-11-15).** While the open folder isn't trusted, AtomaCode runs no git in it (a repository's own config names programs git runs), and agent checkpoints and worktree threads are off:
+**Restricted (ADR 0007, amended 2026-11-15).** While the open folder isn't trusted, AtomaCode runs no git in it (a repository's own config names programs git runs), agent checkpoints and worktree threads are off, the known language servers that can run the folder's code wait (§4.28), and the folder's own `[editor] font` and `[window] font` are ignored:
 - **Status bar:** a `Restricted` chip right after the folder chip, warn wash, warn line and warn text with a warn dot. Tooltip: what is off until trust, then `Click to decide.` A click opens the trust question. It is there for as long as the folder isn't trusted.
 - **Source control (§4.31):** the empty state with the micro label `RESTRICTED`, `Git is off until you trust this folder.`, `A repository's own settings can name programs git runs, so AtomaCode runs no git in a folder you haven't trusted.`, and the outlined pill `TRUST THIS FOLDER`, which opens the trust question.
 - **Git commands** (stage or discard hunk, blame, diff against HEAD, switch branch, fetch, pull, push) open the trust question instead.
@@ -1009,7 +1009,7 @@ Added 2026-11-12 (roadmap M3, ADR 0007). Settings are TOML files. Since 2026-11-
 
 **The trust question (owner request, 2026-11-15).** A sheet in the unsaved-changes sheet's frame (§4.19):
 - **When:** as a folder opens that the user was never asked about; whenever something that runs the folder's programs is tried while it is untrusted (a task, Run, Build, a test, the debugger, a git command); and from the `Restricted` chip and Source control's `TRUST THIS FOLDER`. It replaces the status messages that only said how to trust.
-- **Label** `TRUST` in warn. **Title** `Do you trust {folder}?` **Body** `Until you trust a folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git, since a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; and none of the language servers, formatter, agents or shell its own settings file names. Trust it only if you know where it came from. You can read and edit its files either way.`
+- **Label** `TRUST` in warn. **Title** `Do you trust {folder}?` **Body** `Until you trust a folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git, since a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; no language server that can run the folder's code, such as rust-analyzer, gopls or clangd; none of the language servers, formatter, agents, shell or fonts its own settings file names. Trust it only if you know where it came from. You can read and edit its files either way.`
 - **Buttons:** `NOT NOW` (ghost), then `TRUST THIS FOLDER` (primary).
 - **Keys:** Esc and a click outside are `Not now`. **Enter does not answer:** trust is not given by a stray key. Tab reaches the buttons.
 - **Trust:** as the command, with its status. What was tried is not started again; the user tries again.
@@ -1289,6 +1289,10 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
   - the tool is missing: `It is installed with:`, the command, then `{tool} is not on your PATH. Install it first, then start AtomaCode again.` Buttons `CANCEL`, `OK`;
   - no one-line install: the server's own sentence, with where to get it, in place of the whole body. Buttons `CANCEL`, `OK`.
 - **Run in terminal** shows the Terminal tab, types the command into a new terminal, and sets the status `Installing {name} in the terminal. It starts by itself when that is done.` When the program is found: `{name} is installed: starting it.`, and the chip becomes the server's own.
+
+**A language server that waits for trust (ADR 0007, amended 2026-11-15).** For the file on screen, when its known server is marked `runsProjectCode` (rust-analyzer, gopls, clangd, typescript, pyright, zls, bash) and the folder isn't trusted, the server is not started, and not looked for on `PATH`:
+- **Chip:** in the `not installed` chip's place and style, `{name} waits for trust`. Tooltip: `This language server can run the folder's own code (build scripts, its toolchain), so it starts once you trust the folder. Click to decide.` A click opens the trust question.
+- **Trusted:** the chip goes and the server starts at the next frame, or shows `not installed`. Stop trusting stops it again.
 
 **States** (exact text).
 

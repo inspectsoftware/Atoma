@@ -56,9 +56,36 @@ pub struct ServerSpec {
     /// From AtomaCode's list of known servers (ADR 0020 decision 4): when its program isn't
     /// installed, nothing is started and nothing is said.
     pub optional: bool,
+    /// It would run the open folder's code and the folder isn't trusted (ADR 0007, amended
+    /// 2026-11-15): it isn't started, and the status bar says it waits for trust.
+    pub waits: bool,
 }
 
 impl ServerSpec {
+    /// The spec of a server an extension names (ADR 0020 decisions 3 and 4), for `files`
+    /// (each ending with its language id). One that runs the folder's code waits while the
+    /// folder isn't `trusted`.
+    pub fn of_extension(
+        e: &crate::ext::Extension,
+        p: &crate::ext::Program,
+        files: Vec<(String, String)>,
+        trusted: bool,
+    ) -> ServerSpec {
+        ServerSpec {
+            name: p.name.clone(),
+            label: p.name.clone(),
+            command: p.command.clone(),
+            args: p.args.clone(),
+            extensions: files.iter().map(|f| f.0.clone()).collect(),
+            comment: None,
+            settings: p.settings.clone(),
+            section: p.section.clone(),
+            ids: files,
+            optional: e.builtin,
+            waits: p.runs_project_code && !trusted,
+        }
+    }
+
     /// The `languageId` a file is opened with.
     fn language_id(&self, path: &Path) -> &str {
         let ext = path
@@ -238,6 +265,7 @@ pub fn from_settings(
             section: e.settings_section,
             ids: Vec::new(),
             optional: false,
+            waits: false,
         });
     }
     let settings = LspSettings {
@@ -281,6 +309,7 @@ fn luau(e: Entry, state: Option<&Path>) -> ServerSpec {
         section: Some(e.settings_section.unwrap_or_else(|| "luau-lsp".into())),
         ids: Vec::new(),
         optional: false,
+        waits: false,
     }
 }
 
@@ -1170,6 +1199,7 @@ impl Lsp {
         let spec = &self.settings.servers[i];
         let at = match self.servers.iter().position(|s| s.spec.name == spec.name) {
             Some(at) => at,
+            None if spec.waits => return None,
             // A known server that isn't installed: looked for once, then left alone.
             None if spec.optional && self.absent.contains(&spec.name) => return None,
             None if spec.optional && crate::proc::find(&spec.command).is_none() => {
@@ -1336,6 +1366,13 @@ impl Lsp {
     pub fn missing(&self, path: &Path) -> Option<&str> {
         let spec = &self.settings.servers[self.spec_for(path)?];
         (spec.optional && self.absent.contains(&spec.name)).then_some(spec.name.as_str())
+    }
+
+    /// The server for `path` that waits for the folder to be trusted, by name (ADR 0007,
+    /// amended 2026-11-15): the status bar says so and asks the trust question.
+    pub fn waiting(&self, path: &Path) -> Option<&str> {
+        let spec = &self.settings.servers[self.spec_for(path)?];
+        spec.waits.then_some(spec.name.as_str())
     }
 
     /// Looks again for the known servers that were missing, after an install. Returns the
@@ -1856,6 +1893,7 @@ pub(crate) mod tests {
                 section: Some("fake".into()),
                 ids: vec![("luau".into(), "luau-id".into())],
                 optional: false,
+                waits: false,
             }],
             max_lines: 1_000,
             off: Vec::new(),
@@ -2137,6 +2175,7 @@ pub(crate) mod tests {
                 section: None,
                 ids: vec![],
                 optional: true,
+                waits: false,
             }],
             max_lines: 1_000,
             off: Vec::new(),
@@ -2183,6 +2222,73 @@ pub(crate) mod tests {
         assert_eq!(lsp.look_again(), ["known"]);
         assert_eq!(lsp.missing(&file), None);
         assert!(lsp.look_again().is_empty());
+    }
+
+    /// In a folder that isn't trusted, a known server that runs the folder's code is not
+    /// started and is said to wait; one that doesn't, and luau-lsp, start. Trusting the
+    /// folder starts it (ADR 0007, amended 2026-11-15).
+    #[test]
+    fn a_server_that_runs_the_folders_code_waits_for_trust() {
+        let root = temp_folder("trust-wait");
+        let (mut e, luau) = open(&root, "C.luau", "x\n");
+        let rs = root.join("main.rs");
+        std::fs::write(&rs, "fn main() {}\n").unwrap();
+        e.open(&rs).unwrap();
+        let json = root.join("a.json");
+        std::fs::write(&json, "{}\n").unwrap();
+        e.open(&json).unwrap();
+        let started: Arc<Mutex<Vec<String>>> = Arc::default();
+        let s2 = started.clone();
+        let mut lsp = Lsp::new(None);
+        lsp.connect = Box::new(move |spec, _| {
+            s2.lock().unwrap().push(spec.name.clone());
+            let (server_r, client_w) = std::io::pipe().unwrap();
+            let (client_r, server_w) = std::io::pipe().unwrap();
+            fake_server(server_r, server_w, Arc::default(), false, 2);
+            Ok(Connection::over(client_r, client_w, None))
+        });
+        let builtin = crate::ext::builtin();
+        let settings = |trusted: bool| {
+            let (mut s, _) = from_settings(None, None);
+            let known = builtin
+                .iter()
+                .flat_map(|e| e.programs.iter().map(move |p| (e, p)));
+            for (ext, p) in known.filter(|(_, p)| ["rust-analyzer", "json"].contains(&&*p.name)) {
+                let files = crate::ext::files_of(p, &builtin);
+                let spec = ServerSpec::of_extension(ext, p, files, trusted);
+                // `cargo` is on PATH here: it stands in for an installed server.
+                s.servers.push(ServerSpec {
+                    command: "cargo".into(),
+                    ..spec
+                });
+            }
+            s
+        };
+        let names = |s: &Arc<Mutex<Vec<String>>>| {
+            let mut n = s.lock().unwrap().clone();
+            n.sort();
+            n
+        };
+        lsp.set_settings(settings(false));
+        lsp.set_folder(Some(root.clone()));
+        pump(&mut lsp, &e, |_| started.lock().unwrap().len() >= 2);
+        for _ in 0..5 {
+            pump(&mut lsp, &e, |_| true);
+        }
+        assert_eq!(names(&started), ["json", "luau"]);
+        assert_eq!(lsp.waiting(&rs), Some("rust-analyzer"));
+        assert_eq!((lsp.waiting(&luau), lsp.waiting(&json)), (None, None));
+        assert_eq!(lsp.missing(&rs), None, "waiting is not missing");
+        // Trusted: it starts at the next sync, and the others keep running.
+        lsp.set_settings(settings(true));
+        pump(&mut lsp, &e, |_| started.lock().unwrap().len() >= 3);
+        assert_eq!(names(&started), ["json", "luau", "rust-analyzer"]);
+        assert_eq!(lsp.waiting(&rs), None);
+        // No longer trusted: it stops, and waits again.
+        lsp.set_settings(settings(false));
+        assert!(lsp.servers.iter().all(|s| s.spec.name != "rust-analyzer"));
+        assert_eq!(lsp.waiting(&rs), Some("rust-analyzer"));
+        lsp.shutdown();
     }
 
     #[test]
@@ -2319,21 +2425,19 @@ pub(crate) mod tests {
         e.open(&main).unwrap();
         // The spec as the app makes it from the built-in list, with the program's own path.
         let builtin = crate::ext::builtin();
-        let mut programs = builtin.iter().flat_map(|e| &e.programs);
-        let p = programs.find(|p| p.name == "pyright").expect("in the list");
+        let mut programs = builtin
+            .iter()
+            .flat_map(|e| e.programs.iter().map(move |p| (e, p)));
+        let (ext, p) = programs
+            .find(|(_, p)| p.name == "pyright")
+            .expect("in the list");
         let files = crate::ext::files_of(p, &builtin);
         let (mut s, _) = from_settings(None, None);
+        // In a trusted folder.
+        let spec = ServerSpec::of_extension(ext, p, files, true);
         s.servers.push(ServerSpec {
-            name: p.name.clone(),
-            label: p.name.clone(),
             command: exe,
-            args: p.args.clone(),
-            extensions: files.iter().map(|f| f.0.clone()).collect(),
-            comment: None,
-            settings: p.settings.clone(),
-            section: p.section.clone(),
-            ids: files,
-            optional: true,
+            ..spec
         });
         let mut lsp = Lsp::new(None);
         lsp.set_settings(s);
