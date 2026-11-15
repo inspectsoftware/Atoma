@@ -2,16 +2,18 @@
 
 These steps finish "v1 done" (`docs/ROADMAP.md`) and need the owner: accounts, certificates, real agents, a screen reader, or two weeks. Everything else in M13 is built (`docs/STATUS.md`, M13a–d). Tick each item and note what you saw.
 
+**Windows only for now (owner, 2026-11-15).** The release is on GitHub, for Windows. The macOS and Linux steps below wait until the owner asks for those releases; they are marked.
+
 ## 1. Unblock CI
 
 - [ ] Fix GitHub billing, so Actions runs again.
 - [ ] Re-run `Installers` on the latest `main`. All three jobs are green: tests, fmt, clippy, real luau-lsp tests, and installing, smoke-testing (including `--mcp-stdio`) and uninstalling each installer.
-- [ ] Download the macOS `.dmg` and the Linux `.deb`. None has been built since `e20bdc4`.
+- [ ] (Waits: Windows only for now.) Download the macOS `.dmg` and the Linux `.deb`. None has been built since `e20bdc4`.
 
 ## 2. Signing (ADR 0019)
 
 - [ ] Buy an Authenticode certificate. Add `WINDOWS_CERT_PFX_BASE64` (the `.pfx`, base64) and `WINDOWS_CERT_PASSWORD` as repository secrets.
-- [ ] Join the Apple Developer Program. Add:
+- [ ] (Waits: Windows only for now.) Join the Apple Developer Program. Add:
   - `MACOS_CERT_P12_BASE64` and `MACOS_CERT_PASSWORD`;
   - `MACOS_SIGN_IDENTITY` (`Developer ID Application: …`);
   - `APPLE_ID`, `APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password).

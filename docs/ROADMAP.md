@@ -322,7 +322,8 @@ Sizes are estimates: S is small, M medium, L large.
 ### Owner decisions on 2026-11-15: the order to v1
 - **The gaps get fixed before v1.** They are the "not built" entries of `docs/KNOWN_ISSUES.md`: M16 below.
 - **The release is on GitHub only,** and AtomaCode will be open source. ADR 0019 decision 5 already makes a release the GitHub release of a `v*` tag.
-  - **Open, for the owner:** the licence, and whether v1 waits for the signing certificates or ships unsigned.
+  - **Open, for the owner:** the licence, and whether v1 waits for the signing certificate or ships unsigned.
+- **The release is for Windows only, for now.** A change ships with its Windows installer. The macOS and Linux installers stay wired into CI and the build scripts, and are not a gate until the owner says so. This narrows points 5 and 10 of "v1 done" below to Windows, and leaves the Apple account of ADR 0019 for later.
 - **The run with real agents comes last,** after everything else is built. It is not a priority.
 - **The agent panel becomes a window of its own,** in the way T3 Code works: M17 below.
 
