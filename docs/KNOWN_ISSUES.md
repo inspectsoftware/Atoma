@@ -6,7 +6,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 - **Screen readers see only the code view's rows on screen** (M13). Its AccessKit node holds them as text runs with the primary selection. Reading past them needs scrolling, and extra carets aren't reported.
   - Not yet checked with Narrator or NVDA: that is the owner's accessibility checklist.
-- **Some painted widgets have no accessible name yet.** Pills, chips, tabs, tree rows, the segmented switch and every text field have one (M13). Output rows, terminal tabs and the agent panel's own painted rows and cards don't.
+- **Some painted widgets have no accessible name yet.** Pills, chips, tabs, tree rows, the segmented switch and every text field have one (M13). Output rows, terminal tabs and the agent window's cards don't; its Tasks rows and changed-file rows do (ADR 0022).
 - **Editing limits (M7a, M7b, §4.29):**
   - Bracket matching tells code from strings and comments by the code view's colours (M16a). With a colour theme from an extension the tokens carry no class, so there every bracket counts as code, as before. A line not coloured yet counts as code too.
   - A dedented `end` stays out if you keep typing it into another word, such as `ending`.
@@ -117,7 +117,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Replace all refuses when the results hit the 10,000 cap,** and asks you to narrow the search.
 - **Files that aren't open have no undo after Replace all** (ADR 0008, by design); the confirmation says so.
 - **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
-- **The bottom panel has its four tabs:** Output, Problems (M6), Terminal (M8) and Debug (ADR 0021 decision 7). The agent panel on the right dock is built (M5b).
+- **The bottom panel has its four tabs:** Output, Problems (M6), Terminal (M8) and Debug (ADR 0021 decision 7). The agents left the right dock for a window of their own (ADR 0022).
 
 ## AtomaCode debugger (ADR 0021 decision 7)
 
@@ -163,7 +163,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 ## AtomaCode checkpoints and worktrees (ADR 0016)
 
-- **Worktrees of old threads aren't removed automatically.** Remove them from the thread's worktree strip, or with `git worktree remove`. Threads can't be deleted yet.
+- **Worktrees of old threads aren't removed automatically.** Remove one from its thread's worktree strip, or delete the thread in the agent window's Tasks column (ADR 0022 decision 5), which removes its worktree and its checkpoint ref with it.
 - **Apply to folder is all or nothing.** If the folder changed in the same lines since the worktree was made, nothing applies and the message says so; there is no 3-way merge.
 - **Reject hunk** is offered for text files that existed before and after the turn. Created, deleted and binary files are rejected whole.
 - **Checkpoints skip symlinks and submodules,** and record every file as `100644` on Windows. Restore writes content only.
@@ -239,7 +239,19 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **A file the agent wrote that exists but isn't UTF-8 text is not listed** in the Changes card, because it couldn't be put back.
 - **Transcript heights are estimates until an item is first drawn.** The scroll bar's size and position shift a little the first time you scroll through a long thread, as in Markdown.
 - **Thread files are appended on the UI thread** (`thread.rs`, `shortcut:` on `flush`). Writes happen only for settled items, but a large diff in a tool call is written in one go.
-- **The history menu reads every thread file of the folder when it opens**, on the UI thread. Many long threads could stall that frame.
+- **The Tasks column reads every thread file of the folder** on the UI thread: when the agent window opens, and when a thread is written out or deleted. Many long threads could stall that frame.
+- **The agent window (ADR 0022, §4.35):**
+  - **Its layout is a first cut,** built from the owner's one-line description and not reviewed yet.
+  - **Both windows repaint together.** A frame of one is a frame of the other while the agent window is open.
+  - **The Code column is an editor without the language server's help:** no completion, hover, signature help, squiggles, rename or find bar there. `Open in editor` shows the file in the main window, which has them.
+  - **Picking a file there makes it the main window's tab too.** One buffer has two views; the caret and the selection are the buffer's, so they move in both.
+  - **Its gutter marks lag a pause of 300 ms** behind typing, and a file over 20,000 lines gets none.
+  - **The window has two of AtomaCode's shortcuts:** Save and Ctrl+Alt+B. The palette, Go to file and the rest are the main window's.
+  - **A file's language set-up is taken when it is picked.** Extensions installed or removed after that reach the column's view when the file is picked again.
+  - **A thread list across folders is not there:** the Tasks column is the open folder's. An agent still stops when AtomaCode closes or another folder opens.
+  - **Deleting a thread** does not put back what it changed in the folder, and it can't be undone. A worktree that can't be removed is reported in Output and left.
+  - **A screenshot of it can't be taken with `--screenshot`:** egui 0.37 answers a screenshot request for the main window only [read in eframe's source]. The visual check in STATUS drew the window's contents in the main window, with a temporary hook.
+  - **Not done by hand, and not with a real agent.**
 - **The agent menu can't show `Not logged in`** before an agent is used. Login is known only from the agent's own error.
 - **Background threads end with the window.** Live threads run in parallel (M11b), but closing AtomaCode or opening another folder stops every agent; a thread is resumed later through `session/load`.
 - **Queued messages are dropped** when the turn is stopped or fails, and when AtomaCode closes. Only text and the selection are queued.

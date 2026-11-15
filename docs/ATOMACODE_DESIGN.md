@@ -138,12 +138,14 @@ x=0                 x=248                                                       
 
 ### Layout v2 (ADR 0008, accepted 2026-11-12; built in M2b)
 
-**Regions.** Panels are added in this order: status bar, side panel, agent panel, bottom panel, central panel.
+**Regions.** Panels are added in this order: status bar, side panel, bottom panel, central panel.
+
+**The right dock is gone (ADR 0022, 2026-11-15).** The agents have a window of their own, §4.35. The Agent panel row below, the wireframe's `AGENT` column and the capacity table show the layout as it was from M5 to M16; the editor now has that width too.
 
 | Region | Placement | Size | Contents |
 |---|---|---|---|
 | Side panel | Left, full height above the status bar | As today: 248px, 180–420px, Ctrl+B | The label row with the view's micro label, then the view. Its icon switch is in the header band above it (§4.5, since 2026-11-14); until then the panel had a 36px header for it. |
-| Agent panel | Right, full height above the status bar | 400px default, 320–720px, Ctrl+Alt+B. Hidden until M5. | §4.26 (M5). M2b reserves only the slot. |
+| Agent panel (M5 to M16; replaced by the agent window, §4.35) | Right, full height above the status bar | 400px default, 320–720px, Ctrl+Alt+B. Hidden until M5. | §4.26 (M5). M2b reserves only the slot. |
 | Bottom panel | Bottom, editor column only (between the docks) | As Output today: 180px, 96px to 60% of the client height. Ctrl+J. | Header 28px with tabs (§4.13), then the selected tab's body. |
 | Central panel | The rest | — | Tab strip, banner slot, find bar, code view, as today |
 
@@ -1015,12 +1017,11 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.26 Agent panel (M5)
 
-**Status:** with ADR 0010 (architecture) and ADR 0011 (agent policy), both accepted 2026-11-13. Built in M5b, and the Changes card in M5c. The panel fills the right dock reserved by ADR 0008. In M5 it shows one thread at a time.
+**Status:** with ADR 0010 (architecture) and ADR 0011 (agent policy), both accepted 2026-11-13. Built in M5b, and the Changes card in M5c. It filled the right dock reserved by ADR 0008 until 2026-11-15. Since then (ADR 0022) it is the middle column of the agent window, §4.35: this section still describes that column, piece by piece.
 
 **Container.**
-- Right panel `agent`: 400px default, 320–720px, Ctrl+Alt+B. Fill bg.panel, with a 1px line.hairline on its left edge.
-- The session remembers whether it is shown and its width (ADR 0008 decision 5).
-- From top to bottom: the header, the transcript, then the composer.
+- The conversation column of the agent window (§4.35), fill bg.panel.
+- From top to bottom: the header, the worktree strip when the thread has a worktree, the transcript, then the composer.
 
 **Header** (36px; 12px side padding, 8px gaps).
 - **The agent chip:** 24px tall, radius 12, bg.raised, 1px line.strong.
@@ -1030,10 +1031,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
     - "Not logged in" is known only once the agent was used, so the menu doesn't show it; the chip's dot does.
   - The chip's tooltip shows the program path and the agent's own `agentInfo` name and version once known (ADR 0011 decision 1).
 - **The thread title:** 13px text.secondary, cut with `…`. A new thread reads `New thread`.
-- **On the right**, two 22px ghost icon buttons:
-  - History (a clock glyph): a menu of this folder's threads, newest first. Each row shows the title, then the agent and a relative time in text.muted.
-  - New thread (`+`): starts a new thread with the current agent.
-  - While a turn runs, both buttons are disabled, with the tooltip `Stop the turn first`.
+- The History and New thread icon buttons that stood on the right are gone: the Tasks column (§4.35) lists the threads and has `New task`.
 
 **Transcript.**
 - A vertical scroll area with 12px side padding and 12px between items. It sticks to the bottom while it is at the bottom, as Output does (§4.13). Only visible items are laid out, as in `markdown.rs`.
@@ -1406,7 +1404,7 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 
 **Edit menu: Undo, Redo, Cut, Copy, Paste, Select all (M16a).** They are registry commands (`undo`, `redo`, `cut`, `copy`, `paste`, `select_all`), in the palette too. Each one acts on the code view, which takes the focus, as if its key had been pressed there. The keys themselves (Ctrl+Z, Ctrl+Y, Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+A) stay the code view's own and are only shown beside the items: bound in the keymap, they would be taken from every text field.
 
-**Agent button.** An `AGENT` pill at the header's right end. It toggles the agent panel (outlined when hidden, primary when shown). Tooltip: `Talk to an agent: Claude, Codex, Gemini (Ctrl+Alt+B)`.
+**Agent button.** An `AGENT` pill at the header's right end. It opens and closes the agent window, §4.35 (outlined when closed, primary when open). Tooltip: `Talk to an agent: Claude, Codex, Gemini (Ctrl+Alt+B)`.
 
 **Build and Run buttons (ADR 0021).** Two outlined pills left of `AGENT`, in the order `BUILD`, `RUN`, `AGENT`. Tooltips: `Run the build task (Ctrl+Shift+B)` and `Run the project, or the open file (F5)`. The menu bar and the command field end 16px left of `BUILD`.
 
@@ -1555,6 +1553,70 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 
 **Commands,** all in the Run menu: `Run` (F5), `Run build task` (Ctrl+Shift+B), `Run task`; `Test: Run the test at the caret` (F6), `Test: Run the tests in this file` (Shift+F6), `Test: Run all tests` (Ctrl+Shift+F6); `Debug: Start debugging` (Ctrl+F5), `Debug: Stop` (Shift+F5), `Debug: Step over` (F10), `Debug: Step in` (F11), `Debug: Step out` (Shift+F11), `Debug: Toggle breakpoint` (F9).
 
+### 4.35 The agent window (ADR 0022, owner request, 2026-11-15)
+
+**Status:** built on 2026-11-15, from the owner's direction ("a new window where you can assign tasks to agents, edit the code that they output"; it replaces the agent panel). The layout is the builder's first cut and waits for the owner's review.
+
+**The window.** A second OS window titled `AtomaCode Agents`, with AtomaCode's icon.
+- It opens 1280 × 780 and is never smaller than 820 × 480. The session keeps its size and whether it was open.
+- The `AGENT` pill, the status bar's third toggle and Ctrl+Alt+B open it in front with the composer focused, and close it. Ctrl+Alt+B closes it from inside too. Closing it stops no agent.
+- Where a second window can't be opened, egui shows it as a floating window inside the main one.
+- Three columns between 1px line.hairline rules, over a 24px footer.
+
+```
++--------------+-------------------------------+--------------------------------------+
+| TASKS  [NEW] | (o Claude v)  thread title    | [] Inventory.luau     OPEN IN EDITOR  SAVE |  36
+| o title      |                               | CHANGED IN THIS THREAD . 2 FILES      |
+|   Claude.Idle|  transcript (§4.26)           | [] Inventory.luau  src                |  26 a row
+| EARLIER      |                               | [] Shop.server.luau  src              |
+| o title      |                               |--------------------------------------|
+|   Codex.2 h  |                               |    7  -- Whether `count` ...          |
+|              |  [ composer               ]   |    8  function Inventory.has(...)     |
++--------------+-------------------------------+--------------------------------------+
+| the last status message                                                              |  24
++--------------------------------------------------------------------------------------+
+```
+
+**Tasks column** (left; 230px, 180–360px; bg.panel).
+- **Top row,** 36px: the micro label `TASKS`, and at the right the primary pill `NEW TASK`. It starts a new thread with the agent last used; the thread on screen keeps running if its agent is live. Tooltip: `A new thread: pick an agent, then say what it should do`.
+- **Rows,** 44px each: a 6px state dot at x 16, the title in 13px (text.primary when selected, else text.secondary), and under it `{agent} · {state}` in 11.5px text.muted. The selected row has a bg.pill fill; a hovered one bg.raised.
+- **Live threads first:** the one on screen, then the ones in the background. Their states:
+
+  | State | Dot | When |
+  |---|---|---|
+  | `Needs you` | warn | a permission question is open |
+  | `Working` | accent | a turn is running |
+  | `Done` | text.primary | a background thread's turn ended since it was last shown |
+  | `Stopped with an error` | error | the turn failed, or the agent went away |
+  | `Idle` | text.muted | otherwise |
+
+- **`EARLIER`,** a micro label, then the folder's saved threads that are not live, newest first: a 1px ring for the dot, and `{agent} · {relative time}`.
+- **A click** shows the thread. **A right click** has `Delete thread…`; it is disabled, with `Stop the turn first`, while that thread's turn runs.
+- **Empty:** `No threads in this folder yet.`, or with no folder `Open a folder to give an agent a task.`
+- **Giving a task** is: `NEW TASK`, an agent on the chip (or `New thread in a worktree` in its menu), and a message.
+
+**Conversation column** (middle; what is left, bg.panel): §4.26.
+
+**Code column** (right; 44% of the window at first, at least 280px; bg.code).
+- **Header,** 36px, bg.panel: the file glyph and the file's name, with ` •` while it has unsaved edits. At the right `SAVE` (primary while there are unsaved edits, else disabled) and the ghost pill `OPEN IN EDITOR` (tooltip `Show this file in the main window`). With no file: the micro label `CODE`.
+- **The list,** when the thread changed files: the micro label `CHANGED IN THIS THREAD · {n} FILES`, then a 26px row per file, newest turn first, at most five rows before it scrolls. A row has the file glyph, the name, and the folder in 11.5px text.muted; a file the thread deleted reads `deleted` and can't be picked. A rejected file is not listed. The picked row has a bg.pill fill.
+- **The code view:** the picked file, in a second view of the editor's own buffer (ADR 0022 decision 4).
+  - Picking a file opens it as a tab of the main window too, and both views go to its first changed line, which has the jump band.
+  - It edits like the main code view (§4.12, §4.29): typing, selections, undo, folding, the same colours. An edit in either window is in both.
+  - The gutter marks the lines the thread changed (the git gutter's bars, §4.31), against the text from before its first change. They follow the text once it has rested 300 ms. A file over 20,000 lines gets none.
+  - Ctrl+S in the window, or `SAVE`, saves it as the Save command does.
+  - A tool card's location link, a Changes card's `Open`, and Follow show their file here.
+- **Empty:** `The files this thread changes show here.`, or with a list `Pick a file to read and edit it here.`
+- When the file's tab is closed in the main window, the column empties.
+
+**Footer,** 24px: the window's last status message for 10 seconds, in 12px text.secondary, or the error colour for an error.
+
+**Confirmations.** `Reject file`, `Restore all` (§4.26) and `Delete thread…` ask in this window, in the sheet of §4.19.
+- Delete: label `DELETE`, title `Delete the thread “{title}”?`, body `Its conversation, its checkpoints and its worktree go. The files it changed in this folder stay as they are.`, buttons `Cancel` and `Delete`.
+- Closing the window drops an open question.
+
+**Status messages:** `Deleted the thread`; `Couldn't delete the thread: {error}`.
+
 ---
 
 ## 5. States
@@ -1659,7 +1721,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Ctrl+P | **M2b.** Go to file (§4.24) |
 | Ctrl+G | **M2b.** Go to line (§4.25) |
 | Ctrl+Shift+F | **M2b.** Show the Search view and focus its query (§4.23) |
-| Ctrl+Alt+B | **M5.** Show the agent panel and focus its composer; pressed again, hide it (ADR 0008, §4.26) |
+| Ctrl+Alt+B | **M5.** Open the agent window in front, with its composer focused; pressed again, in either window, close it (ADR 0022, §4.35) |
 | Agent composer, focused | **M5.** Enter sends, Shift+Enter adds a line, and Esc stops a running turn or returns to the editor (§4.26) |
 | Ctrl+Shift+M | **M6.** Show Problems (§4.27) |
 | Ctrl+\` / Ctrl+Shift+\` | **M8.** Show the terminal / start a new one (§4.30) |

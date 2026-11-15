@@ -2,7 +2,7 @@
 //! [`Document`].
 //!
 //! Only visible lines are lexed, laid out and painted. Lexing is cached per line and
-//! invalidated from the first changed line ([`Document::take_changed_from`]); galleys are
+//! invalidated from the first changed line ([`Document::changed_from`]); galleys are
 //! cached by egui's galley cache, keyed by the line's layout job. Every key and mouse action
 //! becomes a [`Document`] edit or selection change.
 
@@ -66,6 +66,9 @@ pub struct CodeView {
     id: Id,
     lexer: Lexer,
     lines: Vec<LexedLine>,
+    /// The document revision `valid` was last brought up to. Each view keeps its own, so
+    /// two views of one document both see every change (ADR 0022).
+    seen: u64,
     /// `lines[..valid]` match the document; entries past it are stale and reused in place.
     /// shortcut: an edit far above the viewport (an agent edit, replace-all) re-lexes every
     /// line between it and the viewport in one frame, about 15 ms per 100k lines. Add
@@ -200,6 +203,7 @@ impl CodeView {
             id,
             lexer: Lexer::Luau,
             lines: Vec::new(),
+            seen: 0,
             valid: 0,
             max_width: 0.0,
             jump: None,
@@ -437,11 +441,16 @@ impl CodeView {
     }
 
     /// Forgets lexing from the first changed line on, and the jump band after an edit.
-    fn sync(&mut self, doc: &mut Document) {
-        if let Some(c) = doc.take_changed_from() {
+    fn sync(&mut self, doc: &Document) {
+        if doc.revision() != self.seen {
             let rope = doc.rope();
-            self.valid = self.valid.min(rope.char_to_line(c.min(rope.len_chars())));
+            self.valid = match doc.changed_from(self.seen) {
+                Some(Some(c)) => self.valid.min(rope.char_to_line(c.min(rope.len_chars()))),
+                Some(None) => self.valid,
+                None => 0,
+            };
             self.shrink = true;
+            self.seen = doc.revision();
         }
         self.folds.sync(doc);
         if self.jump.is_some_and(|(_, rev)| rev != doc.revision()) {
@@ -1962,6 +1971,42 @@ mod tests {
         assert_eq!(h.doc.text(), "-- end\nif x then");
         h.key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT);
         assert_eq!(h.doc.text(), "if x then");
+    }
+
+    /// Two views of one document (ADR 0022): each learns of every change, whichever looks
+    /// first, and one that fell behind the journal starts again.
+    #[test]
+    fn two_views_of_one_document_both_follow_edits() {
+        let mut doc = Document::new("a\nb\nc\nd\n");
+        let mut one = CodeView::new(Id::unique("one"));
+        let mut two = CodeView::new(Id::unique("two"));
+        (one.valid, two.valid) = (4, 4);
+        doc.set_selections(Selections::single(Selection::caret(4)));
+        doc.insert("x", 0.0);
+        one.sync(&doc);
+        two.sync(&doc);
+        assert_eq!((one.valid, two.valid), (2, 2), "both from line 3 on");
+        (one.valid, two.valid) = (4, 4);
+        doc.insert("y", 0.0);
+        one.sync(&doc);
+        doc.set_selections(Selections::single(Selection::caret(0)));
+        doc.insert("z", 0.0);
+        two.sync(&doc);
+        one.sync(&doc);
+        assert_eq!(
+            (one.valid, two.valid),
+            (0, 0),
+            "the lowest of what each missed"
+        );
+        // More changes than the journal keeps: everything again.
+        (one.valid, two.valid) = (4, 4);
+        one.sync(&doc);
+        for _ in 0..1_100 {
+            doc.set_selections(Selections::single(Selection::caret(8)));
+            doc.insert("!", 0.0);
+        }
+        one.sync(&doc);
+        assert_eq!(one.valid, 0);
     }
 
     /// The Edit menu's commands (§4.32) reach the view as queued events, and bring the

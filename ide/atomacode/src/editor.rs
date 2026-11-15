@@ -1092,6 +1092,29 @@ impl Editors {
         }
         Some(code_view::caret(&b.text))
     }
+
+    /// A second code view for the open file `path`, set up for its file type: the agent
+    /// window's (ADR 0022). It keeps its own scroll and colours and shares the buffer.
+    pub fn second_view(&self, path: &Path) -> CodeView {
+        let id = Id::unique(("agent-code", path));
+        view_with(id, path, &self.comments, self.grammars.as_deref())
+    }
+
+    /// Shows the open file `path` in `view`, a view from [`Editors::second_view`]. An edit
+    /// there is an edit of the buffer, as in [`Editors::code_ui`]. `false` when the file is
+    /// no longer open.
+    pub fn show_in(&mut self, ui: &mut Ui, path: &Path, view: &mut CodeView) -> bool {
+        let Some(b) = self.find(path).and_then(|i| self.bufs.get_mut(i)) else {
+            return false;
+        };
+        let before = b.text.revision();
+        view.show(ui, &mut b.text);
+        if b.text.revision() != before {
+            b.dirty = true;
+            b.edited_at = Some(Instant::now());
+        }
+        true
+    }
 }
 
 enum BannerAction {
@@ -1345,7 +1368,16 @@ fn view_for(
     comments: &std::collections::HashMap<String, String>,
     grammars: Option<&crate::grammar::Grammars>,
 ) -> CodeView {
-    let mut view = CodeView::new(Id::unique(("code", path)));
+    view_with(Id::unique(("code", path)), path, comments, grammars)
+}
+
+fn view_with(
+    id: Id,
+    path: &Path,
+    comments: &std::collections::HashMap<String, String>,
+    grammars: Option<&crate::grammar::Grammars>,
+) -> CodeView {
+    let mut view = CodeView::new(id);
     view.label = file_name(path);
     apply_language(&mut view, path, comments, grammars);
     view

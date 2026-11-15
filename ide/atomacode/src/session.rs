@@ -26,11 +26,14 @@ pub struct Session {
     pub side_width: Option<f32>,
     #[serde(default)]
     pub bottom_height: Option<f32>,
-    /// The agent panel (§4.26): shown, and its width.
+    /// The agent window (§4.35, ADR 0022): open, and its size. Before ADR 0022 the width
+    /// was the agent panel's.
     #[serde(default)]
     pub show_agent: bool,
     #[serde(default)]
     pub agent_width: Option<f32>,
+    #[serde(default)]
+    pub agent_height: Option<f32>,
     /// The thread the agent panel showed, reopened after a restart (M11).
     #[serde(default)]
     pub agent_thread: Option<PathBuf>,
@@ -170,7 +173,8 @@ mod tests {
             side_width: Some(300.0),
             bottom_height: None,
             show_agent: true,
-            agent_width: Some(480.0),
+            agent_width: Some(1180.0),
+            agent_height: Some(760.0),
             agent_thread: Some(a.join("thread.jsonl")),
         };
         assert_eq!(load(&state, &a), None);

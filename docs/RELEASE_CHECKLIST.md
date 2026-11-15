@@ -35,6 +35,15 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
 - [ ] Restart AtomaCode and resume the thread.
 - [ ] Ask the agent to call `get_diagnostics`. It answers with the Problems tab's contents.
 - [ ] Note whether each agent's diffs hold whole files or snippets (KNOWN_ISSUES, agent harness).
+- [ ] The agent window itself (ADR 0022, §4.35). None of this was done by hand:
+  - **AGENT** opens a second window in front; Ctrl+Alt+B closes it from either window; its size comes back after a restart;
+  - **New task** twice: two threads run, each with its state in the Tasks column, and a click switches between them;
+  - pick a changed file in the Code column: it opens there and as a tab of the main window; type in one window and see it in the other; Ctrl+S in the agent window saves it;
+  - the gutter bars sit on the lines the agent changed, and move with your edits after a pause;
+  - **Open in editor** brings the main window forward at that file;
+  - **Reject file** and **Delete thread…** ask in the agent window, not the main one; the deleted thread's file is gone from the `threads` folder;
+  - close the agent window while an agent works, then open it again: the thread is still running;
+  - quit AtomaCode with the agent window open: both windows close, and no agent process is left.
 
 ## 4. IDE checklist (a rustudio sample project)
 
@@ -134,7 +143,7 @@ Keyboard paths, read from the code but not yet run:
 - every panel opens and takes focus from a key:
   - palette Ctrl+Shift+P, files Ctrl+P, side tree Ctrl+Shift+E, Output Ctrl+Shift+U, Problems Ctrl+Shift+M;
   - terminal Ctrl+`, source control Ctrl+Shift+G, search Ctrl+Shift+F;
-  - agent panel Ctrl+Alt+B, which focuses the composer;
+  - the agent window Ctrl+Alt+B, which opens in front with the composer focused;
 - Tab moves between buttons, and pills and chips draw a focus ring.
 
 - [ ] **Keyboard:** do a whole session without the mouse: open a folder, open a file, edit, save, search, run a task, and send an agent a message. Note every place the keyboard can't reach.

@@ -346,7 +346,8 @@ Sizes are estimates: S is small, M medium, L large.
 - **M16j, the app:** light and dark switched without a restart; an icon in `atomacode.exe`; accessible names for Output rows, terminal tabs and agent cards; the shown Output channel remembered.
 - **Not in M16:** the "Out of v1" list below (soft wrap, bidi, tree-sitter and the rest) stays out unless the owner adds an item.
 
-### M17: the agent window (added by the owner on 2026-11-15; not designed yet)
+### M17: the agent window (added by the owner on 2026-11-15)
+- **Status:** built on 2026-11-15 (STATUS; ADR 0022; design spec §4.35), at the owner's word to build it and report. The layout is a first cut and waits for the owner's review. Deleting a thread, with its worktree, is in. Pasting an image and `@symbol` are not.
 - **The owner's words:** the Agents tab should work as T3 Code does: it opens a new window where you assign tasks to agents and edit the code they write.
 - **The window replaces the agent panel** in the right dock (owner, 2026-11-15); it is not a second place for the same thing.
 - **Before code:** a design-spec section and an ADR (it changes ADR 0008's right dock and ADR 0010's panel), for the owner's review.

@@ -190,10 +190,21 @@ pub struct App {
     registry: crate::openvsx::Registry,
     /// The Output channel shown: 0 AtomaCode (the default), 1 rustudio, then the agents' channels.
     channel: usize,
-    /// The agent panel (§4.26) on the right dock, its visibility and width (ADR 0008).
+    /// The agents (§4.26, §4.35) and their window (ADR 0022): whether it is open, the size
+    /// it opens with, and its size now, for the session.
     agent: AgentPanel,
     show_agent: bool,
-    agent_w: f32,
+    agent_open: [f32; 2],
+    agent_size: [f32; 2],
+    /// Bring the agent window, or the main one, to the front on the next frame.
+    agent_front: bool,
+    main_front: bool,
+    /// A file the agent window asked to save (its `Save`, or Ctrl+S there).
+    agent_save: Option<PathBuf>,
+    /// `Delete thread…`'s confirmation while open: the thread's file and title.
+    confirm_thread: Option<(PathBuf, String)>,
+    /// The window icon, for the agent window too.
+    icon: std::sync::Arc<egui::IconData>,
     /// The `[agents]` settings problems last shown, so a reload adds no repeated rows.
     agent_problems: Vec<String>,
     /// AtomaCode's MCP server for the agents (ADR 0017); `None` if it couldn't listen.
@@ -325,7 +336,15 @@ impl App {
             channel: 0,
             agent: AgentPanel::new(),
             show_agent: false,
-            agent_w: 400.0,
+            agent_open: AGENT_WINDOW,
+            agent_size: AGENT_WINDOW,
+            agent_front: false,
+            main_front: false,
+            agent_save: None,
+            confirm_thread: None,
+            icon: std::sync::Arc::new(
+                eframe::icon_data::from_png_bytes(crate::ICON).unwrap_or_default(),
+            ),
             agent_problems: Vec::new(),
             mcp: crate::mcp::Server::start(Some(ctx.clone())).ok(),
             mention_query: None,
@@ -1167,7 +1186,10 @@ impl App {
                     self.program_log(&agent, level, text)
                 }
                 PanelEvent::Log(level, text) => self.log_text(level, text),
-                PanelEvent::Jump(path, line) => self.jump(&path, line, 1),
+                PanelEvent::Jump(path, line) => {
+                    self.jump(&path, line, 1);
+                    self.main_front = true;
+                }
                 PanelEvent::FocusEditor => self.editors.focus_code(),
                 PanelEvent::ConfirmReject {
                     item,
@@ -1175,6 +1197,10 @@ impl App {
                     name,
                     created,
                 } => self.confirm_reject = Some((item, file, name, created)),
+                PanelEvent::ConfirmDelete { path, title } => {
+                    self.confirm_thread = Some((path, title));
+                }
+                PanelEvent::Save(path) => self.agent_save = Some(path),
                 PanelEvent::RejectHunk { item, file, hunk } => {
                     let ev = self.agent.reject_hunk(item, file, hunk, &mut self.editors);
                     self.panel_events(ev);
@@ -1266,7 +1292,8 @@ impl App {
             side_width: Some(self.side_w),
             bottom_height: Some(self.bottom_h),
             show_agent: self.show_agent,
-            agent_width: Some(self.agent_w),
+            agent_width: Some(self.agent_size[0]),
+            agent_height: Some(self.agent_size[1]),
             agent_thread: self.agent.thread_file(),
         })
     }
@@ -1283,7 +1310,7 @@ impl App {
             self.side_w as i32,
             self.bottom_h as i32,
             self.show_agent,
-            self.agent_w as i32,
+            self.agent_size.map(|v| v as i32),
             self.agent.thread_file(),
         )
             .hash(&mut h);
@@ -1351,7 +1378,13 @@ impl App {
         self.side_w = s.side_width.unwrap_or(self.side_w);
         self.bottom_h = s.bottom_height.unwrap_or(self.bottom_h);
         self.show_agent = s.show_agent;
-        self.agent_w = s.agent_width.unwrap_or(self.agent_w);
+        // A width from before ADR 0022 is the old panel's: too narrow for the window.
+        let saved = [s.agent_width, s.agent_height].map(Option::unwrap_or_default);
+        if saved[0] >= AGENT_WINDOW_MIN[0] && saved[1] >= AGENT_WINDOW_MIN[1] {
+            self.agent_open = saved;
+            self.agent_size = saved;
+        }
+        self.agent.refresh_threads();
         // M11: the thread shown at the last quit comes back; sending re-attaches it.
         if let Some(t) = &s.agent_thread {
             let ev = self.agent.resume(t);
@@ -2350,6 +2383,7 @@ impl App {
             || self.palette.open
             || self.confirm_replace.is_some()
             || self.confirm_reject.is_some()
+            || self.confirm_thread.is_some()
             || self.confirm_delete.is_some()
         {
             return;
@@ -2611,9 +2645,10 @@ impl App {
             Command::FindPrev => self.editors.find_step(false),
             Command::ToggleSide => self.show_side = !self.show_side,
             Command::ToggleAgentPanel => {
-                self.show_agent = !self.show_agent;
                 if self.show_agent {
-                    self.agent.focus_composer();
+                    self.close_agent_window();
+                } else {
+                    self.open_agent_window();
                 }
             }
             Command::ToggleOutput => self.show_output = !self.show_output,
@@ -4043,7 +4078,79 @@ impl App {
         }
     }
 
-    /// `Reject file`'s confirmation (§4.26 Changes card), in the same frame.
+    /// Opens the agent window (ADR 0022) with the folder's threads read again, in front,
+    /// its composer focused.
+    fn open_agent_window(&mut self) {
+        self.show_agent = true;
+        self.agent_open = self.agent_size;
+        self.agent_front = true;
+        self.agent.refresh_threads();
+        self.agent.focus_composer();
+    }
+
+    /// Closes the agent window. Its agents keep running; a question it was asking goes.
+    fn close_agent_window(&mut self) {
+        self.show_agent = false;
+        self.confirm_reject = None;
+        self.confirm_thread = None;
+    }
+
+    /// The agent window (§4.35, ADR 0022): a second OS window drawn from this frame, or a
+    /// floating one inside the main window where there can't be a second.
+    fn agent_window(&mut self, ctx: &egui::Context) {
+        let id = egui::ViewportId::from_hash_of("agents");
+        let builder = egui::ViewportBuilder::default()
+            .with_title("AtomaCode Agents")
+            .with_inner_size(self.agent_open)
+            .with_min_inner_size(AGENT_WINDOW_MIN)
+            .with_icon(self.icon.clone());
+        if std::mem::take(&mut self.agent_front) {
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+        }
+        let close = ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            let ctx = ui.ctx().clone();
+            // The window's own keys: save the Code column's file, and close the window.
+            let key = |c| self.keymap.keys_for(c).and_then(|k| k.first().copied());
+            let (save, toggle) = (key(Command::Save), key(Command::ToggleAgentPanel));
+            let pressed = |k: Option<egui::KeyboardShortcut>| {
+                k.is_some_and(|k| ctx.input_mut(|i| i.consume_shortcut(&k)))
+            };
+            if pressed(save) {
+                self.agent_save = self.agent.pane_path().map(Path::to_path_buf);
+            }
+            let toggled = pressed(toggle);
+            let events = self.agent.window(ui, &mut self.editors);
+            self.panel_events(events);
+            self.confirm_reject_ui(&ctx);
+            self.confirm_thread_ui(&ctx);
+            if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+                self.agent_size = [r.width(), r.height()];
+            }
+            toggled || ctx.input(|i| i.viewport().close_requested())
+        });
+        if close {
+            self.close_agent_window();
+        }
+    }
+
+    /// `Delete thread…`'s confirmation (§4.35), in the agent window.
+    fn confirm_thread_ui(&mut self, ctx: &egui::Context) {
+        let Some((path, title)) = self.confirm_thread.clone() else {
+            return;
+        };
+        let title = format!("Delete the thread “{title}”?");
+        let body = "Its conversation, its checkpoints and its worktree go. \
+                    The files it changed in this folder stay as they are.";
+        if let Some(delete) = confirm_sheet(ctx, "thread-sheet", "Delete", &title, body, "Delete") {
+            self.confirm_thread = None;
+            if delete {
+                let ev = self.agent.delete_thread(&path);
+                self.panel_events(ev);
+            }
+        }
+    }
+
+    /// `Reject file`'s confirmation (§4.26 Changes card), in the agent window.
     fn confirm_reject_ui(&mut self, ctx: &egui::Context) {
         let Some((item, file, name, created)) = self.confirm_reject.clone() else {
             return;
@@ -4358,17 +4465,15 @@ impl eframe::App for App {
         }
 
         if self.show_agent {
-            // ADR 0008: the right dock, after the side panel and before the bottom panel.
-            let (agent, editors) = (&mut self.agent, &self.editors);
-            let r = egui::Panel::right("agent")
-                .resizable(true)
-                .default_size(self.agent_w)
-                .size_range(320.0..=720.0)
-                .show_separator_line(false)
-                .frame(Frame::NONE.fill(theme::BG_PANEL()))
-                .show(ui, |ui| agent.ui(ui, editors));
-            self.agent_w = r.response.rect.width();
-            self.panel_events(r.inner);
+            self.agent_window(&ctx);
+        }
+        if let Some(path) = self.agent_save.take()
+            && self.editors.open(&path).is_ok()
+        {
+            self.run(Command::Save, &ctx);
+        }
+        if std::mem::take(&mut self.main_front) {
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Focus);
         }
 
         if self.show_output {
@@ -4461,7 +4566,6 @@ impl eframe::App for App {
 
         self.sheet_ui(&ctx);
         self.confirm_replace_ui(&ctx);
-        self.confirm_reject_ui(&ctx);
         self.confirm_delete_ui(&ctx);
         self.trust_sheet_ui(&ctx);
         self.install_sheet_ui(&ctx);
@@ -4528,7 +4632,10 @@ impl eframe::App for App {
                 }
             }
             Some(Pick::AgentCommand(name)) => {
-                self.show_agent = true;
+                if !self.show_agent {
+                    self.open_agent_window();
+                }
+                self.agent_front = true;
                 self.agent.use_command(&name);
             }
             Some(Pick::Task(name)) => self.run_task(&name),
@@ -4550,6 +4657,10 @@ impl eframe::App for App {
         self.screenshot(&ctx);
     }
 }
+
+/// The agent window's first size and its smallest (§4.35): room for its three columns.
+const AGENT_WINDOW: [f32; 2] = [1280.0, 780.0];
+const AGENT_WINDOW_MIN: [f32; 2] = [820.0, 480.0];
 
 /// The bottom panel (§4.13): `height` tall until the user drags its top edge, between 96px
 /// and `max`.

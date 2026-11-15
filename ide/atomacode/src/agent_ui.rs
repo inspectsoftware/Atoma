@@ -1,7 +1,9 @@
-//! The agent panel (design §4.26; ADR 0010 and 0011) on the right dock: one thread at a
-//! time, with a header (agent chip, thread title, history, new thread), the transcript, the
-//! state cards and the composer. The panel owns the thread's [`Session`] and answers the
-//! agent's file requests from the editor's buffers.
+//! The agent window (design §4.26 and §4.35; ADR 0010, 0011 and 0022): a window of its own
+//! with three columns. Tasks lists the folder's threads. The conversation shows one thread:
+//! a header (agent chip, thread title), the transcript, the state cards and the composer.
+//! Code shows a file the thread changed, in a second view of the editor's own buffer. The
+//! panel owns each thread's [`Session`] and answers the agents' file requests from the
+//! editor's buffers.
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
@@ -25,6 +27,7 @@ type DiffRows = Arc<Vec<(char, String)>>;
 
 use crate::acp::{self, Connection, Note, Session, Start, State};
 use crate::agent::{self, AgentSpec, Agents, NotReady};
+use crate::code_view::CodeView;
 use crate::editor::Editors;
 use crate::link::Level;
 use crate::markdown::Markdown;
@@ -52,8 +55,12 @@ pub enum PanelEvent {
     },
     /// A row for the AtomaCode channel.
     Log(Level, String),
-    /// Open a file at a 1-based line (a tool call's location).
+    /// `Open in editor`: bring the main window forward at a file's 1-based line.
     Jump(PathBuf, usize),
+    /// `Save`, or Ctrl+S in the window: save this open file.
+    Save(PathBuf),
+    /// `Delete thread…` was picked: ask first, then call [`AgentPanel::delete_thread`].
+    ConfirmDelete { path: PathBuf, title: String },
     /// Esc in the composer with no turn running: back to the editor.
     FocusEditor,
     /// `Reject file` was clicked on a file that still matches the agent's text: ask first,
@@ -103,6 +110,30 @@ struct View {
     cards_h: f32,
     /// The output of the agent's commands, by terminal id (ACP `terminal/*`, §4.26).
     terms: HashMap<String, Arc<Mutex<crate::acp::TermOut>>>,
+    /// The files the thread changed, newest turn first, for the Code column (§4.35): each
+    /// with the 1-based line of its first change and whether the thread deleted it. Made
+    /// again when the thread has another number of items than `.0`.
+    changed: (usize, Vec<(PathBuf, usize, bool)>),
+}
+
+/// The files a thread's turns changed, each once, the newest turn's first.
+fn changed_files(items: &[Item]) -> Vec<(PathBuf, usize, bool)> {
+    let mut out: Vec<(PathBuf, usize, bool)> = Vec::new();
+    for item in items.iter().rev() {
+        let Item::Changes { files, .. } = item else {
+            continue;
+        };
+        for f in files {
+            if f.rejected || out.iter().any(|(p, _, _)| *p == f.path) {
+                continue;
+            }
+            let line = crate::diff::hunks(f.before.as_deref().unwrap_or(""), &f.after)
+                .first()
+                .map_or(1, |h| h.after.start + 1);
+            out.push((f.path.clone(), line, f.deleted));
+        }
+    }
+    out
 }
 
 /// The transcript's padding, and the space after each item that draws something.
@@ -168,6 +199,11 @@ enum Click {
     SwitchThread(usize),
     /// Set the agent's session option `.0` (the model, say) to `.1`.
     SetConfig(String, acp_schema::SessionConfigOptionValue),
+    /// `Delete thread…` on the thread kept in this file, with its title.
+    DeleteThread(PathBuf, String),
+    /// The Code column's `Open in editor` and `Save`.
+    OpenInEditor,
+    SavePane,
 }
 
 /// A file's text now: the open buffer's, else the disk's; `None` when there is no file.
@@ -221,7 +257,24 @@ pub struct AgentPanel {
     follow: bool,
     /// The location last followed, so each is followed once.
     followed: Option<(PathBuf, usize)>,
+    /// The file in the Code column and its view there: a second view of the editor's own
+    /// buffer (ADR 0022 decision 4).
+    pane: Option<(PathBuf, CodeView)>,
+    /// What the pane's gutter marks were made from (the buffer's revision and the thread's
+    /// item count), and when they are due again after a change.
+    marks: Option<(u64, usize)>,
+    marks_due: Option<Instant>,
+    /// The last status message, for the window's footer: its text, whether it is an error,
+    /// and when it came.
+    notice: Option<(String, bool, Instant)>,
 }
+
+/// The pane's gutter marks follow the text once it has rested this long.
+const MARKS_REST: Duration = Duration::from_millis(300);
+/// A file with more lines gets no gutter marks in the pane: the diff runs on the UI thread.
+const MARKS_MAX_LINES: usize = 20_000;
+/// How long the window's footer keeps a message.
+const NOTICE_FOR: Duration = Duration::from_secs(10);
 
 /// Special `@` mentions besides files (M11).
 const MENTION_WORDS: [&str; 2] = ["problems", "selection"];
@@ -387,9 +440,109 @@ impl AgentPanel {
             stopping: false,
             history: Vec::new(),
             focus: false,
+            pane: None,
+            marks: None,
+            marks_due: None,
+            notice: None,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
+    }
+
+    /// Reads the folder's saved threads again, for the Tasks column: when the window
+    /// opens, and when a thread is written out or deleted.
+    pub fn refresh_threads(&mut self) {
+        self.history = self
+            .threads_dir()
+            .map(|d| Thread::list(&d))
+            .unwrap_or_default();
+    }
+
+    /// The file in the Code column.
+    pub fn pane_path(&self) -> Option<&Path> {
+        self.pane.as_ref().map(|(p, _)| p.as_path())
+    }
+
+    /// Keeps the last status message of `events` for the window's footer.
+    fn note(&mut self, events: &[PanelEvent]) {
+        let last = events.iter().rev().find_map(|e| match e {
+            PanelEvent::Status(text, error) => Some((text.clone(), *error)),
+            _ => None,
+        });
+        if let Some((text, error)) = last {
+            self.notice = Some((text, error, Instant::now()));
+        }
+    }
+
+    /// Shows `path` at 1-based `line` in the Code column (ADR 0022 decision 4): the file
+    /// opens as a tab of the editor, and both views go to the line.
+    fn show_file(
+        &mut self,
+        editors: &mut Editors,
+        path: &Path,
+        line: usize,
+        out: &mut Vec<PanelEvent>,
+    ) {
+        match editors.jump_to(path, line, 1) {
+            Ok(status) => {
+                if let Some(s) = status {
+                    out.push(PanelEvent::Status(s.text, s.error));
+                }
+                let Some(b) = editors.active.and_then(|i| editors.bufs.get_mut(i)) else {
+                    return;
+                };
+                if self.pane_path() != Some(b.path.as_path()) {
+                    let path = b.path.clone();
+                    self.pane = Some((path.clone(), editors.second_view(&path)));
+                    self.marks = None;
+                }
+                let b = editors.active.and_then(|i| editors.bufs.get_mut(i));
+                if let (Some((_, view)), Some(b)) = (&mut self.pane, b) {
+                    view.jump(&mut b.text, line, 1);
+                }
+            }
+            Err(e) => out.push(PanelEvent::Status(e, true)),
+        }
+    }
+
+    /// Deletes a thread for good (ADR 0022 decision 5): its file, its worktree and its
+    /// checkpoint ref. Its agent is stopped first if it is live.
+    pub fn delete_thread(&mut self, path: &Path) -> Vec<PanelEvent> {
+        let mut out = Vec::new();
+        let meta = Thread::load(path).ok().map(|(t, _)| t.meta);
+        let is = |s: &Session| s.thread.file() == Some(path);
+        // A live one goes first, so nothing writes the file again.
+        if self.session.as_ref().is_some_and(is) {
+            if let Some(mut s) = self.session.take()
+                && s.is_live()
+            {
+                s.stop();
+            }
+            self.view = View::default();
+            self.not_ready = None;
+        }
+        if let Some(i) = self.parked.iter().position(|p| is(&p.session)) {
+            let mut p = self.parked.remove(i);
+            if p.session.is_live() {
+                p.session.stop();
+            }
+        }
+        if let Some(m) = &meta {
+            if let Some(work) = &m.worktree
+                && let Err(e) = crate::worktree::remove(&m.folder, work)
+            {
+                let text = format!("Couldn't remove the thread's worktree: {e}");
+                out.push(PanelEvent::Log(Level::Warn, text));
+            }
+            crate::checkpoint::forget(&m.folder, &m.id);
+        }
+        out.push(match std::fs::remove_file(path) {
+            Ok(()) => PanelEvent::Status("Deleted the thread".into(), false),
+            Err(e) => PanelEvent::Status(format!("Couldn't delete the thread: {e}"), true),
+        });
+        self.refresh_threads();
+        self.note(&out);
+        out
     }
 
     /// The agents from the `[agents]` settings (ADR 0011 decision 8).
@@ -462,8 +615,13 @@ impl AgentPanel {
                 view,
                 attention: None,
             });
-        } else if let Err(e) = s.thread.flush() {
-            out.push(PanelEvent::Log(Level::Error, e));
+        } else {
+            if let Err(e) = s.thread.flush() {
+                out.push(PanelEvent::Log(Level::Error, e));
+            }
+            // It is one of the earlier threads now.
+            drop(s);
+            self.refresh_threads();
         }
     }
 
@@ -837,6 +995,7 @@ impl AgentPanel {
     /// answered from open buffers, or from disk for files that aren't open.
     pub fn poll(&mut self, editors: &mut Editors) -> Vec<PanelEvent> {
         let mut out = Vec::new();
+        let mut follow = None;
         if let Some(s) = self.session.as_mut() {
             poll_session(&self.agents, s, editors, &mut out);
             if !s.thread.is_turn_running() {
@@ -852,9 +1011,13 @@ impl AgentPanel {
                 let at = (loc.path.clone(), loc.line.map_or(1, |l| l as usize));
                 if self.followed.as_ref() != Some(&at) {
                     self.followed = Some(at.clone());
-                    out.push(PanelEvent::Jump(at.0, at.1));
+                    follow = Some(at);
                 }
             }
+        }
+        // It shows in the Code column, and as the editor's tab.
+        if let Some((path, line)) = follow {
+            self.show_file(editors, &path, line, &mut out);
         }
         // Background threads (M11): polled the same way; a new reason to look gets a badge
         // and a status message.
@@ -895,8 +1058,78 @@ impl AgentPanel {
                 ));
             }
         }
+        self.note(&out);
         out
     }
+}
+
+/// A thread's state for its row in the Tasks column: the dot's colour and the word.
+fn task_state(s: &Session, attention: Option<Attention>) -> (Color32, &'static str) {
+    match attention {
+        Some(Attention::Waiting) => (theme::WARN(), "Needs you"),
+        Some(Attention::Failed) => (theme::ERROR(), "Stopped with an error"),
+        Some(Attention::Finished) => (theme::TEXT_PRIMARY(), "Done"),
+        None if waiting(s) => (theme::WARN(), "Needs you"),
+        None if s.thread.is_turn_running() => (theme::ACCENT(), "Working"),
+        None if matches!(s.state, State::Failed(_) | State::Exited(_)) => {
+            (theme::ERROR(), "Stopped with an error")
+        }
+        None => (theme::TEXT_MUTED(), "Idle"),
+    }
+}
+
+/// One row of the Tasks column (§4.35), 44px: a state dot, the title, and a muted line.
+/// `dot` is `None` for an earlier thread, which gets a ring.
+fn task_row(
+    ui: &mut Ui,
+    title: &str,
+    sub: &str,
+    dot: Option<Color32>,
+    selected: bool,
+) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    paint::named(
+        &resp,
+        egui::Role::ListItem,
+        &format!("{title}, {sub}"),
+        true,
+    );
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, 0.0, theme::BG_PILL());
+    } else if resp.hovered() {
+        p.rect_filled(rect, 0.0, theme::BG_RAISED());
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if resp.has_focus() {
+        paint::focus_ring(p, rect.shrink(2.0), 0.0);
+    }
+    let c = pos2(rect.left() + 16.0, rect.top() + 15.0);
+    match dot {
+        Some(colour) => p.circle_filled(c, 3.0, colour),
+        None => p.circle_stroke(c, 3.0, Stroke::new(1.0, theme::TEXT_GUTTER())),
+    };
+    let width = rect.width() - 40.0;
+    let colour = if selected {
+        theme::TEXT_PRIMARY()
+    } else {
+        theme::TEXT_SECONDARY()
+    };
+    let title = one_line(ui, title, theme::ui_font(theme::BODY), colour, width);
+    p.galley(pos2(rect.left() + 28.0, rect.top() + 6.0), title, colour);
+    let sub = one_line(
+        ui,
+        sub,
+        theme::ui_font(theme::CAPTION),
+        theme::TEXT_MUTED(),
+        width,
+    );
+    p.galley(
+        pos2(rect.left() + 28.0, rect.top() + 24.0),
+        sub,
+        theme::TEXT_MUTED(),
+    );
+    resp
 }
 
 /// An agent's display name from its id.
@@ -968,96 +1201,381 @@ fn poll_session(
 }
 
 impl AgentPanel {
-    /// The live threads (M11): the shown one, then the background ones, each a chip whose
-    /// dot says its state; a click shows it.
-    fn thread_strip(&self, ui: &mut Ui, clicks: &mut Vec<Click>) {
-        let chip = |ui: &mut Ui, s: &Session, attention: Option<Attention>, shown: bool| {
-            let dot = match attention {
-                Some(Attention::Waiting) => theme::WARN(),
-                Some(Attention::Failed) => theme::ERROR(),
-                Some(Attention::Finished) => theme::TEXT_PRIMARY(),
-                None if s.thread.is_turn_running() => theme::ACCENT(),
-                None => theme::TEXT_MUTED(),
-            };
-            let mut title = thread_title(&s.thread.meta);
-            if title.chars().count() > 22 {
-                title = title.chars().take(21).collect::<String>() + "…";
-            }
-            let style = ChipStyle {
-                fill: if shown {
-                    theme::BG_PILL()
+    /// The Tasks column (§4.35, ADR 0022 decision 3): `New task`, the live threads with
+    /// their state, then the folder's earlier threads. A click shows a thread; its menu
+    /// deletes it.
+    fn tasks(&self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        let has_folder = self.folder.is_some();
+        ui.add_space(5.0);
+        let row = Layout::left_to_right(Align::Center);
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), row, |ui| {
+            ui.add_space(12.0);
+            paint::micro_label(ui, "Tasks", theme::TEXT_MUTED());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.0);
+                let kind = if has_folder {
+                    PillKind::Primary
                 } else {
-                    Color32::TRANSPARENT
-                },
-                border: theme::LINE_STRONG(),
-                text: if shown {
-                    theme::TEXT_PRIMARY()
-                } else {
-                    theme::TEXT_SECONDARY()
-                },
-                hover_fill: (!shown).then(theme::BG_RAISED),
+                    PillKind::Disabled
+                };
+                if paint::pill(ui, "New task", kind, PillSize::Inline)
+                    .on_hover_text("A new thread: pick an agent, then say what it should do")
+                    .clicked()
+                    && has_folder
+                {
+                    clicks.push(Click::NewThread(self.current.clone()));
+                }
+            });
+        });
+        ui.add_space(5.0);
+        // A thread's menu: a running turn is stopped first, in the conversation.
+        let menu = |resp: &egui::Response, s: &Session, clicks: &mut Vec<Click>| {
+            let Some(file) = s.thread.file().map(Path::to_path_buf) else {
+                return;
             };
-            let sense = if shown {
-                Sense::hover()
-            } else {
-                Sense::click()
-            };
-            paint::chip(ui, 20.0, style, ChipGlyph::Dot(dot), &title, sense, None)
+            let running = s.thread.is_turn_running();
+            let title = thread_title(&s.thread.meta);
+            resp.context_menu(|ui| {
+                let delete = ui
+                    .add_enabled(!running, egui::Button::new("Delete thread…"))
+                    .on_disabled_hover_text("Stop the turn first");
+                if delete.clicked() {
+                    clicks.push(Click::DeleteThread(file.clone(), title.clone()));
+                }
+            });
         };
-        ScrollArea::horizontal()
-            .id_salt("agent-threads")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        ScrollArea::vertical()
+            .id_salt("agent-tasks")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut live: Vec<&str> = Vec::new();
+                // The shown thread, once it has something in it or an agent running.
+                if let Some(s) = self
+                    .session
+                    .as_ref()
+                    .filter(|s| s.is_live() || !s.thread.items.is_empty())
+                {
+                    live.push(&s.thread.meta.id);
+                    let (dot, state) = task_state(s, None);
+                    let sub = format!("{} · {state}", self.name(&s.thread.meta.agent));
+                    let title = thread_title(&s.thread.meta);
+                    let resp = task_row(ui, &title, &sub, Some(dot), true);
+                    menu(&resp, s, clicks);
+                }
+                for (i, p) in self.parked.iter().enumerate() {
+                    let s = &p.session;
+                    live.push(&s.thread.meta.id);
+                    let (dot, state) = task_state(s, p.attention);
+                    let sub = format!("{} · {state}", self.name(&s.thread.meta.agent));
+                    let resp = task_row(ui, &thread_title(&s.thread.meta), &sub, Some(dot), false);
+                    if resp.clicked() {
+                        clicks.push(Click::SwitchThread(i));
+                    }
+                    menu(&resp, s, clicks);
+                }
+                let earlier: Vec<&(PathBuf, Meta)> = self
+                    .history
+                    .iter()
+                    .filter(|(_, m)| !live.contains(&m.id.as_str()))
+                    .collect();
+                if !earlier.is_empty() {
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        paint::micro_label(ui, "Earlier", theme::TEXT_MUTED());
+                    });
+                    ui.add_space(6.0);
+                }
+                for (path, meta) in earlier {
+                    let sub = format!("{} · {}", self.name(&meta.agent), ago(meta.created));
+                    let title = thread_title(meta);
+                    let resp = task_row(ui, &title, &sub, None, false);
+                    if resp.clicked() {
+                        clicks.push(Click::Open(path.clone()));
+                    }
+                    resp.context_menu(|ui| {
+                        if ui.button("Delete thread…").clicked() {
+                            clicks.push(Click::DeleteThread(path.clone(), title.clone()));
+                        }
+                    });
+                }
+                if live.is_empty() && self.history.is_empty() {
+                    ui.add_space(24.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        muted(
+                            ui,
+                            if has_folder {
+                                "No threads in this folder yet."
+                            } else {
+                                "Open a folder to give an agent a task."
+                            },
+                        );
+                    });
+                }
+            });
+    }
+
+    /// The Code column (§4.35, ADR 0022 decision 4): the files the thread changed, and the
+    /// picked one in a second view of the editor's own buffer.
+    fn code(&mut self, ui: &mut Ui, editors: &mut Editors, clicks: &mut Vec<Click>) {
+        let items: &[Item] = self.session.as_ref().map_or(&[], |s| &s.thread.items);
+        if self.view.changed.0 != items.len() || items.is_empty() {
+            self.view.changed = (items.len(), changed_files(items));
+        }
+        // The file left the editor's tabs: nothing to show.
+        if let Some((path, _)) = &self.pane
+            && editors.text_of(path).is_none()
+        {
+            self.pane = None;
+        }
+        let shown = self.pane_path().map(Path::to_path_buf);
+        egui::Panel::top("agent-code-head")
+            .exact_size(36.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(theme::BG_PANEL()))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if let Some(s) = &self.session {
-                        chip(ui, s, None, true);
-                    }
-                    for (i, p) in self.parked.iter().enumerate() {
-                        let tip = match p.attention {
-                            Some(Attention::Waiting) => "Waiting for you",
-                            Some(Attention::Finished) => "Finished",
-                            Some(Attention::Failed) => "Stopped with an error",
-                            None if p.session.thread.is_turn_running() => "Working",
-                            None => "Idle",
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add_space(12.0);
+                    let Some(path) = &shown else {
+                        paint::micro_label(ui, "Code", theme::TEXT_MUTED());
+                        return;
+                    };
+                    let dirty = editors.bufs.iter().any(|b| &b.path == path && b.dirty);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(12.0);
+                        let kind = if dirty {
+                            PillKind::Primary
+                        } else {
+                            PillKind::Disabled
                         };
-                        if chip(ui, &p.session, p.attention, false)
-                            .on_hover_text(tip)
+                        if paint::pill(ui, "Save", kind, PillSize::Inline).clicked() && dirty {
+                            clicks.push(Click::SavePane);
+                        }
+                        if paint::pill(ui, "Open in editor", PillKind::Ghost, PillSize::Inline)
+                            .on_hover_text("Show this file in the main window")
                             .clicked()
                         {
-                            clicks.push(Click::SwitchThread(i));
+                            clicks.push(Click::OpenInEditor);
                         }
-                    }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let (g, _) = ui.allocate_exact_size(vec2(8.0, 24.0), Sense::hover());
+                            paint::file_glyph(
+                                ui.painter(),
+                                g.center(),
+                                paint::FileGlyph::for_path(path),
+                            );
+                            let name = file_name(path) + if dirty { " •" } else { "" };
+                            ui.add(
+                                Label::new(
+                                    RichText::new(name)
+                                        .font(theme::ui_font(theme::BODY))
+                                        .color(theme::TEXT_PRIMARY()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(path.display().to_string());
+                        });
+                    });
                 });
             });
+        if !self.view.changed.1.is_empty() {
+            let rows = self.view.changed.1.len().min(5) as f32;
+            egui::Panel::top("agent-code-files")
+                .exact_size(36.0 + rows * 26.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(theme::BG_PANEL()))
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let n = self.view.changed.1.len();
+                        let label = format!(
+                            "Changed in this thread · {n} {}",
+                            if n == 1 { "file" } else { "files" }
+                        );
+                        paint::micro_label(ui, &label, theme::TEXT_MUTED());
+                    });
+                    ui.add_space(4.0);
+                    ScrollArea::vertical()
+                        .id_salt("agent-code-files")
+                        .auto_shrink([false; 2])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (path, line, deleted) in &self.view.changed.1 {
+                                let picked = shown.as_ref() == Some(path);
+                                if changed_row(ui, &self.view.root, path, *deleted, picked)
+                                    .clicked()
+                                    && !deleted
+                                {
+                                    clicks.push(Click::Jump(path.clone(), *line));
+                                }
+                            }
+                        });
+                });
+        }
+        let drawn = match &mut self.pane {
+            Some((path, view)) => {
+                // The lines the thread changed, against the text before its first change.
+                let b = editors.bufs.iter().find(|b| &b.path == path);
+                let key = b.map(|b| (b.text.revision(), items.len()));
+                if key.is_some() && key != self.marks {
+                    let now = Instant::now();
+                    let due = *self.marks_due.get_or_insert(now + MARKS_REST);
+                    if self.marks.is_none() || now >= due {
+                        let before = items.iter().find_map(|i| match i {
+                            Item::Changes { files, .. } => files.iter().find(|f| &f.path == path),
+                            _ => None,
+                        });
+                        let small = b.is_some_and(|b| b.text.rope().len_lines() <= MARKS_MAX_LINES);
+                        view.decorations.git = match (before, b) {
+                            (Some(f), Some(b)) if small => crate::git::gutter(
+                                f.before.as_deref().unwrap_or(""),
+                                &b.text.text(),
+                            ),
+                            _ => Vec::new(),
+                        };
+                        self.marks = key;
+                        self.marks_due = None;
+                    } else {
+                        ui.ctx().request_repaint_after(due - now);
+                    }
+                }
+                egui::CentralPanel::default()
+                    .frame(Frame::NONE.fill(theme::BG_CODE()))
+                    .show(ui, |ui| editors.show_in(ui, path, view))
+                    .inner
+            }
+            None => false,
+        };
+        if !drawn {
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.fill(theme::BG_CODE()))
+                .show(ui, |ui| {
+                    let text = if self.view.changed.1.is_empty() {
+                        "The files this thread changes show here."
+                    } else {
+                        "Pick a file to read and edit it here."
+                    };
+                    centered(ui, text, None);
+                });
+        }
     }
 
     // ------------------------------------------------------------------ drawing
 
-    pub fn ui(&mut self, ui: &mut Ui, editors: &Editors) -> Vec<PanelEvent> {
+    /// The whole window (§4.35, ADR 0022): Tasks, the conversation, Code, and a footer for
+    /// the last status message.
+    pub fn window(&mut self, ui: &mut Ui, editors: &mut Editors) -> Vec<PanelEvent> {
         let mut out = Vec::new();
         let mut clicks = Vec::new();
+        let hairline = Stroke::new(1.0, theme::LINE_HAIRLINE());
+        egui::Panel::bottom("agent-notice")
+            .exact_size(24.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::NONE
+                    .fill(theme::BG_PANEL())
+                    .inner_margin(Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui.painter()
+                    .hline(ui.max_rect().x_range(), ui.max_rect().top() + 0.5, hairline);
+                let Some((text, error, at)) = &self.notice else {
+                    return;
+                };
+                let left = NOTICE_FOR.saturating_sub(at.elapsed());
+                if left.is_zero() {
+                    self.notice = None;
+                    return;
+                }
+                ui.ctx().request_repaint_after(left);
+                let colour = if *error {
+                    theme::ERROR()
+                } else {
+                    theme::TEXT_SECONDARY()
+                };
+                ui.horizontal_centered(|ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(text)
+                                .font(theme::ui_font(theme::SMALL))
+                                .color(colour),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        egui::Panel::left("agent-tasks")
+            .resizable(true)
+            .default_size(230.0)
+            .size_range(180.0..=360.0)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(theme::BG_PANEL()))
+            .show(ui, |ui| {
+                self.tasks(ui, &mut clicks);
+                let r = ui.max_rect();
+                ui.painter().vline(r.right() - 0.5, r.y_range(), hairline);
+            });
+        let wide = (ui.max_rect().width() * 0.44).max(300.0);
+        egui::Panel::right("agent-code")
+            .resizable(true)
+            .default_size(wide)
+            .size_range(280.0..=(ui.max_rect().width() - 320.0).max(280.0))
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(theme::BG_CODE()))
+            .show(ui, |ui| {
+                self.code(ui, editors, &mut clicks);
+                let r = ui.max_rect();
+                ui.painter().vline(r.left() + 0.5, r.y_range(), hairline);
+            });
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(theme::BG_PANEL()))
+            .show(ui, |ui| {
+                self.conversation(ui, editors, &mut clicks, &mut out)
+            });
+        let ctx = ui.ctx().clone();
+        for click in clicks {
+            self.apply(click, &ctx, editors, &mut out);
+        }
+        self.note(&out);
+        out
+    }
+
+    /// The conversation alone, as the tests and the transcript benchmark draw it.
+    #[cfg(test)]
+    pub fn ui(&mut self, ui: &mut Ui, editors: &mut Editors) -> Vec<PanelEvent> {
+        let mut out = Vec::new();
+        let mut clicks = Vec::new();
+        self.conversation(ui, editors, &mut clicks, &mut out);
+        let ctx = ui.ctx().clone();
+        for click in clicks {
+            self.apply(click, &ctx, editors, &mut out);
+        }
+        out
+    }
+
+    /// The middle column: one thread's header, worktree strip, transcript and composer.
+    fn conversation(
+        &mut self,
+        ui: &mut Ui,
+        editors: &Editors,
+        clicks: &mut Vec<Click>,
+        out: &mut Vec<PanelEvent>,
+    ) {
         let rect = ui.max_rect();
-        self.take_drops(ui, rect, &mut out);
-        ui.painter().vline(
-            rect.left() + 0.5,
-            rect.y_range(),
-            Stroke::new(1.0, theme::LINE_HAIRLINE()),
-        );
+        self.take_drops(ui, rect, out);
         egui::Panel::top("agent-header")
             .exact_size(36.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::NONE)
-            .show(ui, |ui| self.header(ui, &mut clicks));
-        if !self.parked.is_empty() {
-            egui::Panel::top("agent-threads")
-                .exact_size(30.0)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
-                .show(ui, |ui| self.thread_strip(ui, &mut clicks));
-        }
+            .show(ui, |ui| self.header(ui, clicks));
         if let Some(work) = self
             .session
             .as_ref()
@@ -1103,22 +1621,17 @@ impl AgentPanel {
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::NONE.inner_margin(Margin::same(12)))
-            .show(ui, |ui| self.composer(ui, editors, &mut clicks, &mut out));
+            .show(ui, |ui| self.composer(ui, editors, clicks, out));
         egui::CentralPanel::default()
             .frame(Frame::NONE)
-            .show(ui, |ui| self.transcript(ui, &mut clicks));
-        let ctx = ui.ctx().clone();
-        for click in clicks {
-            self.apply(click, &ctx, editors, &mut out);
-        }
-        out
+            .show(ui, |ui| self.transcript(ui, clicks));
     }
 
     fn apply(
         &mut self,
         click: Click,
         ctx: &egui::Context,
-        editors: &Editors,
+        editors: &mut Editors,
         out: &mut Vec<PanelEvent>,
     ) {
         match click {
@@ -1135,7 +1648,25 @@ impl AgentPanel {
             Click::ShowAll(i) => {
                 self.view.show_all.insert(i);
             }
-            Click::Jump(path, line) => out.push(PanelEvent::Jump(path, line)),
+            Click::Jump(path, line) => self.show_file(editors, &path, line, out),
+            Click::DeleteThread(path, title) => {
+                out.push(PanelEvent::ConfirmDelete { path, title });
+            }
+            Click::OpenInEditor => {
+                if let Some((path, _)) = &self.pane {
+                    let line = editors
+                        .bufs
+                        .iter()
+                        .find(|b| &b.path == path)
+                        .map_or(1, |b| crate::code_view::caret(&b.text).0);
+                    out.push(PanelEvent::Jump(path.clone(), line));
+                }
+            }
+            Click::SavePane => {
+                if let Some((path, _)) = &self.pane {
+                    out.push(PanelEvent::Save(path.clone()));
+                }
+            }
             Click::Restart => {
                 self.not_ready = None;
                 self.start(ctx);
@@ -1436,50 +1967,6 @@ impl AgentPanel {
                     )
                     .truncate(),
                 );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(8.0);
-                let enabled = !running && has_folder;
-                let tip = |t: &'static str| if running { "Stop the turn first" } else { t };
-                let plus = icon_button(ui, Icon::Plus, enabled).on_hover_text(tip("New thread"));
-                if plus.clicked() {
-                    clicks.push(Click::NewThread(id.clone()));
-                }
-                let hist = icon_button(ui, Icon::Clock, enabled)
-                    .on_hover_text(tip("Threads in this folder"));
-                if hist.clicked() {
-                    self.history = self
-                        .threads_dir()
-                        .map(|d| Thread::list(&d))
-                        .unwrap_or_default();
-                }
-                let shown = self.session.as_ref().map(|s| s.thread.meta.id.clone());
-                egui::Popup::menu(&hist).show(|ui| {
-                    if self.history.is_empty() {
-                        ui.label(
-                            RichText::new("No threads in this folder yet.")
-                                .color(theme::TEXT_MUTED()),
-                        );
-                    }
-                    for (path, meta) in &self.history {
-                        let title = if meta.title.is_empty() {
-                            "New thread"
-                        } else {
-                            &meta.title
-                        };
-                        let text = format!(
-                            "{title}\n{} · {}",
-                            self.name(&meta.agent),
-                            ago(meta.created)
-                        );
-                        if ui
-                            .selectable_label(shown.as_ref() == Some(&meta.id), text)
-                            .clicked()
-                        {
-                            clicks.push(Click::Open(path.clone()));
-                        }
-                    }
-                });
             });
         });
     }
@@ -2269,45 +2756,56 @@ fn composer_id() -> Id {
     Id::unique("agent-composer")
 }
 
-#[derive(Clone, Copy)]
-enum Icon {
-    Plus,
-    Clock,
-}
-
-/// A 22px ghost icon button (§4.26 header).
-fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> egui::Response {
-    let sense = if enabled {
-        Sense::click()
-    } else {
+/// One changed file in the Code column's list (§4.35), 26px: its glyph and name, then its
+/// folder, or `deleted` for a file the thread removed (which can't be shown).
+fn changed_row(
+    ui: &mut Ui,
+    root: &Path,
+    path: &Path,
+    deleted: bool,
+    picked: bool,
+) -> egui::Response {
+    let sense = if deleted {
         Sense::hover()
+    } else {
+        Sense::click()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), sense);
+    paint::named(&resp, egui::Role::ListItem, &file_name(path), !deleted);
     let p = ui.painter();
-    if enabled && resp.hovered() {
+    if picked {
+        p.rect_filled(rect, 0.0, theme::BG_PILL());
+    } else if resp.hovered() && !deleted {
         p.rect_filled(rect, 0.0, theme::BG_RAISED());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let colour = if enabled {
-        theme::TEXT_SECONDARY()
-    } else {
+    let mid = rect.center().y;
+    paint::file_glyph(
+        p,
+        pos2(rect.left() + 16.0, mid),
+        paint::FileGlyph::for_path(path),
+    );
+    let colour = if deleted {
         theme::TEXT_DISABLED()
+    } else {
+        theme::TEXT_PRIMARY()
     };
-    let s = Stroke::new(1.3, colour);
-    let m = rect.center();
-    match icon {
-        Icon::Plus => {
-            p.line_segment([m - vec2(4.5, 0.0), m + vec2(4.5, 0.0)], s);
-            p.line_segment([m - vec2(0.0, 4.5), m + vec2(0.0, 4.5)], s);
-        }
-        Icon::Clock => {
-            p.circle_stroke(m, 5.5, s);
-            p.line_segment([m, m - vec2(0.0, 3.5)], s);
-            p.line_segment([m, m + vec2(2.5, 0.0)], s);
-        }
-    }
-    if resp.has_focus() {
-        paint::focus_ring(p, rect, 6.0);
+    let font = theme::ui_font(theme::BODY);
+    let name = one_line(ui, &file_name(path), font, colour, rect.width() * 0.6);
+    let x = rect.left() + 28.0;
+    let after = x + name.size().x + 8.0;
+    p.galley(pos2(x, mid - name.size().y / 2.0), name, colour);
+    let rest = if deleted {
+        "deleted".to_owned()
+    } else {
+        let folder = path.parent().and_then(|d| d.strip_prefix(root).ok());
+        folder.map_or_else(String::new, |d| d.display().to_string())
+    };
+    if !rest.is_empty() && rect.right() - after > 30.0 {
+        let font = theme::ui_font(theme::CAPTION);
+        let width = rect.right() - after - 12.0;
+        let g = one_line(ui, &rest, font, theme::TEXT_MUTED(), width);
+        p.galley(pos2(after, mid - g.size().y / 2.0), g, theme::TEXT_MUTED());
     }
     resp
 }
@@ -3299,7 +3797,7 @@ mod tests {
         // Asking first: the file still holds the agent's text.
         let ctx = Context::default();
         let mut out = Vec::new();
-        p.apply(Click::Reject(i, 0), &ctx, &e, &mut out);
+        p.apply(Click::Reject(i, 0), &ctx, &mut e, &mut out);
         assert!(matches!(
             out[..],
             [PanelEvent::ConfirmReject { created: false, .. }]
@@ -3350,32 +3848,145 @@ mod tests {
         assert_eq!(image_mime(Path::new("notes.txt")), None);
     }
 
-    /// M11: with Follow on, a new tool location opens in the editor, once.
+    /// M11: with Follow on, a new tool location shows in the Code column and as the
+    /// editor's tab, once.
     #[test]
-    fn follow_jumps_to_new_tool_locations_once() {
+    fn follow_shows_new_tool_locations_once() {
         use acp_schema::{SessionUpdate, ToolCallLocation};
         let folder = temp_folder("follow");
+        let file = folder.join("a.luau");
+        std::fs::write(&file, "-- line\n".repeat(20)).unwrap();
         let mut e = Editors::new();
         let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
         let mut p = panel_with(&folder, s);
         p.follow = true;
         let call = ToolCall::new("t9", "Edit")
-            .locations(vec![ToolCallLocation::new(folder.join("a.luau")).line(12)]);
+            .locations(vec![ToolCallLocation::new(file.clone()).line(12)]);
         p.session
             .as_mut()
             .unwrap()
             .thread
             .apply(SessionUpdate::ToolCall(call));
-        let jumps = |out: Vec<PanelEvent>| {
-            out.into_iter()
-                .filter(|e| matches!(e, PanelEvent::Jump(..)))
-                .collect::<Vec<_>>()
+        p.poll(&mut e);
+        assert_eq!(p.pane_path(), Some(file.as_path()));
+        assert_eq!(e.active_path(), Some(file.as_path()));
+        assert_eq!(crate::code_view::caret(&e.bufs[0].text), (12, 1));
+        // The caret moved on: the same location is not followed again.
+        use crate::buffer::{Selection, Selections};
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(0)));
+        p.poll(&mut e);
+        assert_eq!(crate::code_view::caret(&e.bufs[0].text), (1, 1));
+    }
+
+    /// Draws the whole agent window headlessly.
+    fn window(ctx: &Context, p: &mut AgentPanel, e: &mut Editors) -> Vec<PanelEvent> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180.0, 760.0))),
+            focused: true,
+            ..Default::default()
         };
-        assert_eq!(
-            jumps(p.poll(&mut e)),
-            vec![PanelEvent::Jump(folder.join("a.luau"), 12)]
+        let mut out = Vec::new();
+        let mut full = ctx.run_ui(input, |ui| out = p.window(ui, e));
+        full.textures_delta.clear(); // no renderer here
+        out
+    }
+
+    /// ADR 0022: a file the thread changed shows in the Code column as a second view of the
+    /// editor's own buffer, with the thread's lines marked.
+    #[test]
+    fn the_window_shows_a_changed_file_in_a_second_view() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("window");
+        let file = folder.join("a.luau");
+        let (before, after) = (
+            "local a = 1\nprint(a)\n",
+            "local a = 1\nlocal b = 2\nprint(a + b)\n",
         );
-        assert!(jumps(p.poll(&mut e)).is_empty(), "each location once");
+        std::fs::write(&file, after).unwrap();
+        let mut t = Thread::new("claude", &folder, None);
+        t.begin_turn("add b", None);
+        t.record_write(&file, Some(before.into()), after);
+        t.end_turn(Ok(StopReason::EndTurn), None);
+        let mut p = panel_with(&folder, Session::new(t));
+        let mut e = Editors::new();
+        // Before a file is picked: the three columns and the list of what changed.
+        window(&ctx, &mut p, &mut e);
+        assert_eq!(p.view.changed.1, [(file.clone(), 2, false)]);
+        assert!(p.pane.is_none() && e.bufs.is_empty());
+        // Picking it opens the editor's tab and the pane, both at the first changed line.
+        let mut out = Vec::new();
+        p.apply(Click::Jump(file.clone(), 2), &ctx, &mut e, &mut out);
+        assert_eq!(e.active_path(), Some(file.as_path()));
+        assert_eq!(p.pane_path(), Some(file.as_path()));
+        window(&ctx, &mut p, &mut e);
+        let marks = &p.pane.as_ref().unwrap().1.decorations.git;
+        assert_eq!(marks.len(), 1, "one changed run, lines 2 to 3: {marks:?}");
+        // One buffer: text typed through the editor is what `Save` and the pane have.
+        e.bufs[0].text.insert("-- ", 0.0);
+        window(&ctx, &mut p, &mut e);
+        assert_eq!(
+            e.text_of(&file).unwrap(),
+            after.replacen("local b", "-- local b", 1)
+        );
+        // The column's buttons ask the app.
+        p.apply(Click::OpenInEditor, &ctx, &mut e, &mut out);
+        p.apply(Click::SavePane, &ctx, &mut e, &mut out);
+        assert_eq!(
+            out,
+            [
+                PanelEvent::Jump(file.clone(), 2),
+                PanelEvent::Save(file.clone())
+            ]
+        );
+        // The tab was closed in the main window: the column is empty again.
+        e.bufs.clear();
+        e.active = None;
+        window(&ctx, &mut p, &mut e);
+        assert!(p.pane.is_none());
+    }
+
+    /// ADR 0022 decision 5: deleting a thread removes its file, and the shown thread goes.
+    #[test]
+    fn deleting_a_thread_removes_its_file() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("delete");
+        let state = folder.join("state");
+        let dir = threads_dir(&state, &folder);
+        let saved = |title: &str| {
+            let mut t = Thread::new("claude", &folder, Some(&dir));
+            t.begin_turn(title, None);
+            t.end_turn(Ok(StopReason::EndTurn), None);
+            t.flush().unwrap();
+            t.file().unwrap().to_path_buf()
+        };
+        let (first, second) = (saved("first task"), saved("second task"));
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state));
+        let mut e = Editors::new();
+        p.refresh_threads();
+        assert_eq!(p.history.len(), 2);
+        let _ = p.resume(&first);
+        window(&ctx, &mut p, &mut e);
+        // The menu asks first; the app's sheet then calls `delete_thread`.
+        let mut out = Vec::new();
+        let click = Click::DeleteThread(first.clone(), "first task".into());
+        p.apply(click, &ctx, &mut e, &mut out);
+        assert!(matches!(&out[..], [PanelEvent::ConfirmDelete { path, .. }] if *path == first));
+        let out = p.delete_thread(&first);
+        assert!(!first.exists() && second.exists());
+        assert!(p.session.is_none(), "the shown thread went with its file");
+        assert_eq!(p.history.len(), 1);
+        assert_eq!(
+            out.last(),
+            Some(&PanelEvent::Status("Deleted the thread".into(), false))
+        );
+        // The footer has the message.
+        assert!(matches!(&p.notice, Some((t, false, _)) if t == "Deleted the thread"));
+        window(&ctx, &mut p, &mut e);
     }
 
     /// M11: the thread shown at quit opens again from its file.
@@ -3528,7 +4139,7 @@ mod tests {
         p.apply(
             Click::RejectHunk(i, 0, 0),
             &Context::default(),
-            &e,
+            &mut e,
             &mut out,
         );
         assert!(matches!(
@@ -3588,7 +4199,7 @@ mod tests {
         std::fs::write(&out_txt, "edited by hand\n").unwrap();
         let ctx = Context::default();
         let mut out = Vec::new();
-        p.apply(Click::Reject(i, 0), &ctx, &e, &mut out);
+        p.apply(Click::Reject(i, 0), &ctx, &mut e, &mut out);
         assert!(out.is_empty());
         assert!(p.view.stale.contains(&(i, 0)));
         let ev = p.reject(i, 0, &mut e);
@@ -3651,7 +4262,7 @@ mod tests {
         let mut p = AgentPanel::new();
         p.folder = Some(folder.clone());
         p.session = Some(Session::new(t));
-        let e = Editors::new();
+        let mut e = Editors::new();
         // One frame at 60 Hz time, so scroll smoothing and animations progress as in the app.
         let mut clock = 0.0;
         let mut run = |p: &mut AgentPanel, events: Vec<Event>| {
@@ -3665,7 +4276,7 @@ mod tests {
             };
             let t = Instant::now();
             let mut full = ctx.run_ui(input, |ui| {
-                p.ui(ui, &e);
+                p.ui(ui, &mut e);
             });
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             full.textures_delta.clear(); // no renderer here
@@ -3727,7 +4338,7 @@ mod tests {
     fn frame(
         ctx: &Context,
         p: &mut AgentPanel,
-        e: &Editors,
+        e: &mut Editors,
         events: Vec<Event>,
     ) -> Vec<PanelEvent> {
         let input = RawInput {
@@ -3746,13 +4357,13 @@ mod tests {
     fn every_item_kind_and_state_draws() {
         let ctx = Context::default();
         theme::choose(&ctx, false);
-        let e = Editors::new();
+        let mut e = Editors::new();
         // No folder, then an empty thread.
         let mut p = AgentPanel::new();
-        frame(&ctx, &mut p, &e, vec![]);
+        frame(&ctx, &mut p, &mut e, vec![]);
         let folder = temp_folder("panel-draw");
         p.folder = Some(folder.clone());
-        frame(&ctx, &mut p, &e, vec![]);
+        frame(&ctx, &mut p, &mut e, vec![]);
         // A streamed turn, a pending permission, a plan, an error and a stop, all opened.
         let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
         p.session = Some(s);
@@ -3795,7 +4406,7 @@ mod tests {
         let n = s.thread.items.len();
         p.view.open.extend(0..n);
         for _ in 0..3 {
-            frame(&ctx, &mut p, &e, vec![]);
+            frame(&ctx, &mut p, &mut e, vec![]);
         }
         // Each state card.
         for state in [
@@ -3807,7 +4418,7 @@ mod tests {
             State::CantContinue,
         ] {
             p.session.as_mut().unwrap().state = state;
-            frame(&ctx, &mut p, &e, vec![]);
+            frame(&ctx, &mut p, &mut e, vec![]);
         }
         for nr in [
             NotReady::NotInstalled,
@@ -3816,7 +4427,7 @@ mod tests {
             NotReady::Other("x".into()),
         ] {
             p.not_ready = Some(nr);
-            frame(&ctx, &mut p, &e, vec![]);
+            frame(&ctx, &mut p, &mut e, vec![]);
         }
     }
 
@@ -3832,7 +4443,7 @@ mod tests {
             p.session.as_ref().unwrap().state == State::Ready
         });
         p.focus_composer();
-        frame(&ctx, &mut p, &e, vec![]);
+        frame(&ctx, &mut p, &mut e, vec![]);
         let key = |key, shift| Event::Key {
             key,
             physical_key: None,
@@ -3847,7 +4458,7 @@ mod tests {
         frame(
             &ctx,
             &mut p,
-            &e,
+            &mut e,
             vec![Event::Text("stream".into()), key(Key::Enter, true)],
         );
         assert_eq!(p.composer, "stream\n", "Shift+Enter adds a line");
@@ -3855,7 +4466,7 @@ mod tests {
         frame(
             &ctx,
             &mut p,
-            &e,
+            &mut e,
             vec![key(Key::Backspace, false), key(Key::Enter, false)],
         );
         assert!(p.composer.is_empty(), "sent: {:?}", p.composer);

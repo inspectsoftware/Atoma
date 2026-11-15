@@ -119,6 +119,15 @@ impl ChangeSet {
         self.ops.iter().all(|op| matches!(op, Op::Retain(_)))
     }
 
+    /// The first char it changes, in the document before it; `None` when it changes nothing.
+    fn start(&self) -> Option<usize> {
+        match self.ops.first()? {
+            // Canonical form: what follows a retain is a delete or an insert.
+            Op::Retain(n) => (self.ops.len() > 1).then_some(*n),
+            _ => Some(0),
+        }
+    }
+
     /// Applies the change. The rope must be `len_before` chars long.
     fn apply(&self, rope: &mut Rope) {
         let mut pos = 0;
@@ -374,8 +383,6 @@ pub struct Document {
     /// Set by undo and redo: the next edit starts a new group.
     sealed: bool,
     revision: u64,
-    /// The lowest char index changed since the last [`Document::take_changed_from`].
-    changed_from: Option<usize>,
     newline: &'static str,
     /// Every change applied, oldest first, with the revision it produced: the edit seam LSP
     /// sync, the agent action log and the git gutter read (ADR 0009 decision 7).
@@ -397,7 +404,6 @@ impl Document {
             redo: Vec::new(),
             sealed: false,
             revision: 0,
-            changed_from: None,
             newline: detect_newline(text),
             journal: VecDeque::new(),
             journal_floor: 0,
@@ -432,17 +438,17 @@ impl Document {
         }
     }
 
-    /// The lowest char index any change touched since the last call, then forgets it.
-    /// Everything before it is unchanged, so caches of earlier lines stay valid. For the
-    /// one view that shows this document.
-    pub fn take_changed_from(&mut self) -> Option<usize> {
-        self.changed_from.take()
-    }
-
-    fn note_changes(&mut self, edits: &[Edit]) {
-        if let Some(lo) = edits.iter().map(|e| e.start).min() {
-            self.changed_from = Some(self.changed_from.map_or(lo, |c| c.min(lo)));
-        }
+    /// The lowest char index any change after `revision` touched: everything before it is
+    /// unchanged, so caches of earlier lines stay valid. `Some(None)` when nothing changed,
+    /// and `None` when the journal no longer reaches back to `revision`, so a cache starts
+    /// again. A view asks with the revision it last saw, so two views of one document (the
+    /// editor's and the agent window's, ADR 0022) each get their own answer.
+    pub fn changed_from(&self, revision: u64) -> Option<Option<usize>> {
+        Some(
+            self.changes_since(revision)?
+                .filter_map(ChangeSet::start)
+                .min(),
+        )
     }
 
     pub fn rope(&self) -> &Rope {
@@ -531,7 +537,6 @@ impl Document {
         }
         let inverse = change.invert(&self.rope);
         let edits = change.edits();
-        self.note_changes(&edits);
         change.apply(&mut self.rope);
         let before = std::mem::replace(&mut self.selections, after);
         self.revision += 1;
@@ -605,7 +610,6 @@ impl Document {
             s.inverse.apply(&mut self.rope);
         }
         self.selections = g.before.clone();
-        self.note_changes(&edits);
         self.finish_history_move();
         for s in g.steps.iter().rev() {
             self.record(s.inverse.clone());
@@ -623,7 +627,6 @@ impl Document {
             s.change.apply(&mut self.rope);
         }
         self.selections = g.after.clone();
-        self.note_changes(&edits);
         self.finish_history_move();
         for s in &g.steps {
             self.record(s.change.clone());
@@ -1006,19 +1009,29 @@ mod tests {
     }
 
     #[test]
-    fn changed_from_reports_the_lowest_change_once() {
+    fn changed_from_gives_each_reader_the_lowest_change() {
         let mut d = Document::new("abcdef");
-        assert_eq!(d.take_changed_from(), None);
+        assert_eq!(d.changed_from(0), Some(None));
         d.set_selections(Selections::single(Selection::caret(4)));
         d.insert("x", 0.0);
         let cs = ChangeSet::replace(7, [(1..2, "")]).unwrap();
         d.edit(cs, EditKind::Other, 0.0).unwrap();
-        assert_eq!(d.take_changed_from(), Some(1));
-        assert_eq!(d.take_changed_from(), None);
+        assert_eq!(d.changed_from(0), Some(Some(1)));
+        assert_eq!(
+            d.changed_from(1),
+            Some(Some(1)),
+            "a reader one change behind"
+        );
+        assert_eq!(
+            d.changed_from(2),
+            Some(None),
+            "a reader that has seen it all"
+        );
         d.undo();
-        assert_eq!(d.take_changed_from(), Some(1));
+        assert_eq!(d.changed_from(2), Some(Some(1)));
         d.redo();
-        assert_eq!(d.take_changed_from(), Some(1));
+        assert_eq!(d.changed_from(3), Some(Some(1)));
+        assert_eq!(d.changed_from(99), None, "a revision it never had");
     }
 
     #[test]

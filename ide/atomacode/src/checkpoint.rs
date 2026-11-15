@@ -63,6 +63,12 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     run_env(root, args, None, &[])
 }
 
+/// Drops a deleted thread's checkpoint ref (ADR 0022 decision 5); git's own clean-up then
+/// frees what only that ref kept. Outside a repository there is nothing to drop.
+pub fn forget(folder: &Path, thread_id: &str) {
+    let _ = git(folder, &["update-ref", "-d", &reference(thread_id)]);
+}
+
 fn text(v: Vec<u8>) -> String {
     String::from_utf8_lossy(&v).trim().to_owned()
 }

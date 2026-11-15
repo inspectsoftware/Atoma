@@ -8,14 +8,14 @@ AtomaCode is an editor for the Luau files of a rustudio project, with AI agents 
 |---|---|---|
 | Windows 10 (19044 or later), macOS 11 or later, or Ubuntu 22.04 or later | AtomaCode itself | The installer from the release page |
 | Git 2.25 or later on `PATH` | Source control, checkpoints, worktrees | git-scm.com. The Windows installer tells you if it's missing. |
-| An agent you are logged in to | The agent panel | Claude Code (`claude`), Codex, Gemini CLI, or any ACP command |
+| An agent you are logged in to | The agent window | Claude Code (`claude`), Codex, Gemini CLI, or any ACP command |
 | Node.js | Agents that run on Node (Codex's and Claude's ACP adapters) | nodejs.org; the agent menu says "Needs Node.js" when it is missing |
 
 luau-lsp comes bundled. The Roblox type definitions are downloaded the first time a folder opens.
 
 ### Logging in to an agent
 
-Agents keep their own logins. If the agent chip shows the warning colour, use **Log in** in the panel: it opens a terminal running the agent's own login command. Then send your message again.
+Agents keep their own logins. If the agent chip shows the warning colour, use **Log in** in the agent window: it opens a terminal in the main window running the agent's own login command. Then send your message again.
 
 ## Settings
 
@@ -186,11 +186,15 @@ args = ["run", "${file}"]                      # the open file
 
 ## Agents
 
-- **Threads:** **New thread** (+) starts one; several can run at once, and the chips under the header switch between them. A chip's dot turns amber when a thread waits for you and red when it fails.
-- **Mentions:** in a message, `@path/to/file.luau` (or `@file.luau:12`) sends a file, `@problems` sends the diagnostics, and `@selection` the editor's selection. Drop an image on the panel to send it to agents that take images.
+The agents have a window of their own. **AGENT** in the header, or Ctrl+Alt+B, opens and closes it. Closing it stops nothing: your agents keep working.
+
+- **Tasks** (left): **New task** starts a thread. Pick an agent on the chip above the conversation, then say what it should do. Several can run at once. The list shows each one's state (`Working`, `Needs you`, `Done`, `Stopped with an error`, `Idle`), then the folder's earlier threads. Click one to show it. Right-click one for **Delete thread…**, which also removes its worktree and its checkpoints.
+- **The conversation** (middle) is the thread you picked.
+- **Code** (right) lists the files the thread changed. Pick one to read it and edit it there: it is the same file as in the main window, so an edit in one is in the other. The bars in its gutter mark the lines the thread changed. **Save**, or Ctrl+S, saves it. **Open in editor** shows it in the main window, where completion and the other language help are.
+- **Mentions:** in a message, `@path/to/file.luau` (or `@file.luau:12`) sends a file, `@problems` sends the diagnostics, and `@selection` the editor's selection. Drop an image on the conversation to send it to agents that take images.
 - **Commands and options:** `/` lists the agent's own commands. The chips next to the mode chip are its options, such as the model.
 - **Queue:** a message sent while the agent works waits for the turn to end.
-- **Follow** makes the editor open what the agent's tools point at.
+- **Follow** shows what the agent's tools point at in the Code column.
 - **Changes:** after a turn, the Changes card lists every file the turn changed, including changes made from a shell. You can:
   - reject one hunk, a file, or **Restore all**: files go back, but the conversation stays;
   - start a thread with **New thread in a worktree** to keep the agent's work in a separate copy of the folder until you **Apply to folder**.

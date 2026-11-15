@@ -589,6 +589,37 @@ Record each decision as an ADR in `docs/decisions/`.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **M17, the agent window, 2026-11-15** (ADR 0022; design spec §4.35; the owner's direction: a window of its own, as T3 Code has, where tasks are given to agents and their code is edited; it replaces the agent panel).
+    - **The window:** `App::agent_window` shows the agents in a second OS window (`AtomaCode Agents`), an egui immediate viewport drawn from the main window's frame. The right dock is gone. `AGENT`, the status bar's toggle and Ctrl+Alt+B open and close it; closing it stops no agent. Its size and whether it was open are in the session (`agent_width`, new `agent_height`).
+    - **Three columns** (`AgentPanel::window`):
+      - **Tasks:** `New task`, the live threads with their state (`Needs you`, `Working`, `Done`, `Stopped with an error`, `Idle`), then the folder's earlier threads. It replaces the strip of chips and the history menu.
+      - **Conversation:** the panel as it was: agent chip, transcript, cards, worktree strip, composer.
+      - **Code:** the files the thread changed, and the picked one in a code view that can be edited.
+    - **One buffer, two views:** the Code column's view is a second `CodeView` of the editor's own buffer (`Editors::second_view`, `show_in`). Picking a file opens it as a tab of the main window; an edit in either window is in both; Save is the editor's Save. The gutter marks the thread's lines against the text before its first change.
+      - `CodeView` now learns what changed from the document's edit journal (`Document::changed_from(revision)`), each view with the revision it last saw. The document's single "changed from" mark, made for one view, is removed.
+    - **Deleting a thread** (`AgentPanel::delete_thread`, from a row's menu, after a confirmation): its file, its worktree and its checkpoint ref (`checkpoint::forget`). A live thread's agent is stopped first.
+    - **The window answers in the window:** the Reject, Restore and Delete confirmations, and a footer with the last status message.
+    - **Follow** and a tool card's location now show their file in the Code column.
+    - **Tests:** 305 pass (3 new), 29 ignored, plus 2 integration tests. Clippy and fmt are clean. The new ones cover: a changed file picked in the window opening as the editor's tab and as the second view, with its gutter marks, one text for both, and the column emptying when the tab closes; a thread deleted with its file, after the question; two views of one document both following edits, and starting again past the journal. The Follow test now checks the Code column.
+    - **Measured** (release build, this machine, CPU ms per frame; the code view's change detection moved to the journal):
+
+      | Case at 100,000 lines | median | p95 | max |
+      |---|---|---|---|
+      | keystroke, 1 caret | 0.19 | 4.58 | 5.21 |
+      | keystroke, 100 carets | 4.61 | 4.94 | 5.53 |
+      | keystroke, all folded (7,693 folds) | 4.27 | 4.49 | 5.04 |
+      | keystroke, with a server (fake) | 0.20 | 4.52 | 5.16 |
+      | first jump to line 60,000 (19 frames) | 4.43 | | 6.23 |
+      | the transcript, 2,000 items, scrolling | 0.16 | 0.35 | 0.77 |
+
+      The gates hold (medians under 8 ms, the jump's max under 16 ms). Before the change: 0.24, 4.73, 4.37 and 0.23 ms medians, in the same order.
+    - **Checked on screen** [2026-11-15, debug build, a prepared thread with two changed files]:
+      - The real second window opens beside the main one, and AtomaCode quits cleanly with it open (2 runs, no process left).
+      - The window's contents, drawn in the main window by a temporary hook (removed): the three columns; a selected task and two earlier ones; the conversation with its Changes card; the Code column with `Inventory.luau`, its list of two files, the bars on lines 7 to 19 and the jump band on line 7.
+      - The main window without the dock, with `AGENT` lit.
+      - One change came from it: the window opens wider (1280px) so the conversation keeps about 480px.
+    - **Not checked:** anything by hand (clicks, typing, resizing the columns, the confirmations on screen); a real agent; a screen that is smaller than the window; the embedded fallback outside the tests. egui can't photograph a second window, so no picture is of the real one.
+    - **Not built** (ADR 0022, "Not in this step"): code intelligence in the Code column; pasting an image; `@symbol`; a thread list across folders.
   - **The Windows installer bundles Microsoft's console host, 2026-11-15** (ADR 0013, amended; the owner's go after the trial).
     - **What ships:** `conpty.dll` and `OpenConsole.exe` 1.25.261109001 beside `atomacode.exe`, from the NuGet package `Microsoft.Windows.Console.ConPTY` (MIT), as Microsoft signed them. `installer/conpty.txt` pins the package and both files by SHA-256; `build-installer.ps1` downloads and checks them; `AtomaCode.iss` installs them; the notice is `installer/third-party/conpty-NOTICE.txt`.
     - **What it changes** [measured on this machine, Windows 10 19044; the table is in ADR 0013]: a program's request for the mouse reaches the terminal, where the test timed out before; a long line comes with its wraps marked; a 200,000-line burst takes 1.8 to 1.9 s in place of 7.4 s, with no frame over 3.7 ms (gate 33 ms).

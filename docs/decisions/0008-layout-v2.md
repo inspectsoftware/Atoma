@@ -1,6 +1,7 @@
 # ADR 0008: Layout v2: side views, bottom tabs and the agent panel
 
 - Status: **accepted**. The owner decided on 2026-11-12: the icon switch, the agent panel on a right dock, Replace all writing files that aren't open directly (after a confirm sheet), and views hidden until their milestone ships.
+  - **Amended 2026-11-15 by ADR 0022:** the right dock of decision 1 is gone. The agents have a window of their own; the bottom panel now spans from the side panel to the window's right edge, and the session keeps that window's size in place of the dock's width.
 - Date: 2026-11-12
 - Decided by: project owner
 - Context: roadmap M2b asks for a layout spec before any code. The window today has room for two side tabs (Files, Instances) and one bottom panel (Output). The v1 roadmap adds:
