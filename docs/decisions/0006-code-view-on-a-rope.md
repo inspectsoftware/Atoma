@@ -99,6 +99,14 @@ Two testers measured that a line was laid out and drawn whole however long it wa
 6. **Nothing else reads the whole line each frame:** the minimap reads only the chars it has room for, Left, Right, Backspace and Delete look 128 chars around the caret for graphemes, and screen readers get the slice on screen.
 7. **Gate:** `bench_code_view_long_line`, one line of 1 MB and of 10 MB, unwrapped and wrapped: every frame bounded whatever the line's length, the process far under 1 GB, and the other code view benchmarks unchanged (STATUS, 2026-11-16).
 
+## Amendment 2026-11-16 (second): every char of a long line in one cell
+
+A review of the amendment above found, by reading the code, that decision 2 broke down on tabs and wide chars: drawn at their own width inside the slice while columns elsewhere were placed by the advance, one tab in the last slice of an unwrapped line put the End caret past the scroll width, out of reach [confirmed by a test: x 2,328 in an 800-point view]; much CJK text could leave the followed caret off screen once the slice moved; and wrapped, rows with tabs or wide chars ran past the text's width and were cut off.
+
+1. **Decision 2 is replaced: each char of a long line takes one cell, one advance of `0` wide** (`in_cells`), so the galley of any piece agrees with `c * advance` wherever the line is cut. A tab is laid out as a space. A char whose `glyph_width` is not the advance gets a section of its own, its font scaled to the advance if it is wider. A combining mark (a char that extends the grapheme before it) stays in its base's section, as alone the shaper would give it a dotted circle, a glyph with no char of its own; one with no char before it in its section is drawn as a space. The piece is laid out, each section's first glyph compared with its cell, and, if any is off, laid out again with each section's `leading_space` moving it there. Rejected: wide chars over two cells, as terminals do, since a column would no longer be at `c * advance` and placing one would need the widths of every char before it.
+2. **The scroll width** of an unwrapped long line is at least where its slice's galley ends, so a glyph that still overruns its cell cannot put the line's end out of reach.
+3. **Gate:** the existing tests, a new one with tabs, CJK, an emoji, a wider icon, a narrower square and a combining mark (End, following the caret, clicks, every char within 1.5 points of its cell, wrapped rows within the view), and `bench_code_view_long_line` with a mixed line beside the hex one: hex unchanged, mixed bounded (5.4 ms a keystroke at 10 MB; STATUS, 2026-11-16).
+
 ## Verification gate
 
 **Result (2026-11-12, research 0006):** items 1 and 3 hold. Item 2 holds on the median (0.16 ms at 100k lines) and the p95 (2.7 ms). The max misses at 100k lines: 36 ms, once, when the view first scrolls past 50k unlexed lines. That is listed in `docs/KNOWN_ISSUES.md`.

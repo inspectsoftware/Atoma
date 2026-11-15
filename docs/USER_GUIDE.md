@@ -72,7 +72,7 @@ extensions = ["json"]
 comment = "//"          # the line comment Ctrl+/ uses for these files
 ```
 
-**Very long lines** (a minified file, a one-line log, a hex dump) open, scroll and edit like any other. On a line over 10,000 characters, a tab or a wide character (Chinese, an emoji) can make the text after it sit a little to the right while it is on screen, and with wrap on the line breaks after a fixed number of characters, not between words. A line over 20,000 bytes is shown without colours.
+**Very long lines** (a minified file, a one-line log, a hex dump) open, scroll and edit like any other. On a line over 10,000 characters every character takes the width of one: a tab is one space wide, Chinese, Japanese or Korean text and emoji are drawn shrunk to that width, and an accent written as a separate character leaves a gap after its letter. With wrap on, such a line breaks after a fixed number of characters, not between words. A line over 20,000 bytes is shown without colours.
 
 ## Extensions
 

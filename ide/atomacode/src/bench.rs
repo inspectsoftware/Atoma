@@ -404,14 +404,13 @@ fn lsp_report(lines: usize) -> Report {
     }
 }
 
-/// One line of `bytes` hex digits, no line break (B3: a one-line hex dump, minified JSON):
-/// the first frame with the caret in the middle, typing there, idle frames, then the caret
-/// sent to 30 places along the line, each a sideways (or, wrapped, a vertical) scroll; the
-/// frame that asks for the scroll and the one that shows it are both counted.
-fn long_line_report(bytes: usize, wrap: bool) {
+/// One line of `bytes` of `unit` repeated, no line break (B3: a one-line hex dump, minified
+/// JSON): the first frame with the caret in the middle, typing there, idle frames, then the
+/// caret sent to 30 places along the line, each a sideways (or, wrapped, a vertical) scroll;
+/// the frame that asks for the scroll and the one that shows it are both counted.
+fn long_line_report(bytes: usize, wrap: bool, (name, unit): (&str, &str)) {
     let ctx = Context::default();
     theme::choose(&ctx, false);
-    let unit = "0123456789abcdef";
     let mut doc = Document::new(&unit.repeat(bytes / unit.len()));
     let len = doc.rope().len_chars();
     doc.set_selections(Selections::single(Selection::caret(len / 2)));
@@ -449,7 +448,7 @@ fn long_line_report(bytes: usize, wrap: bool) {
         along.push(show(&mut t, vec![], &mut view, &mut doc));
     }
     println!(
-        "{:>3} MB {:>9} | first {first:8.2} | {} | {} | {}",
+        "{:>3} MB {name:>5} {:>9} | first {first:8.2} | {} | {} | {}",
         bytes >> 20,
         if wrap { "wrapped" } else { "unwrapped" },
         Stats::of(keystroke),
@@ -534,17 +533,26 @@ mod tests {
 
     /// B3, ADR 0006 amended 2026-11-16: a single line of 1 MB and of 10 MB, unwrapped and
     /// wrapped. Memory is not counted here; read the process's peak working set from outside.
+    /// "hex" is hex digits only; "mixed" (added 2026-11-16) has a tab, CJK, an accent and an
+    /// emoji in every 32 chars, each put in a cell of its own.
     #[test]
     #[ignore = "benchmark: run in --release with --ignored --nocapture"]
     fn bench_code_view_long_line() {
         println!("\nCode view, one long line: CPU ms per frame (median p95 max)");
         println!(
-            "{:>16} | {:>14} | {:^26} | {:^26} | {:^26}",
+            "{:>22} | {:>14} | {:^26} | {:^26} | {:^26}",
             "", "", "keystroke", "idle (focused)", "caret along the line"
         );
-        for bytes in [1 << 20, 10 << 20] {
-            for wrap in [false, true] {
-                long_line_report(bytes, wrap);
+        let hex = ("hex", "0123456789abcdef");
+        let mixed = (
+            "mixed",
+            "key\t\u{4e2d}\u{6587}\u{5b57} = \"caf\u{e9}\" \u{1f600} 0123456789ab;",
+        );
+        for unit in [hex, mixed] {
+            for bytes in [1 << 20, 10 << 20] {
+                for wrap in [false, true] {
+                    long_line_report(bytes, wrap, unit);
+                }
             }
         }
     }

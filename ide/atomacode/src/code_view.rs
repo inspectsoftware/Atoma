@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::output::IMEOutput;
-use egui::text::{CCursor, LayoutJob};
+use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{
     Align2, CursorIcon, Event, EventFilter, FontId, Galley, IMEPurpose, Id, ImeEvent, Key,
     Modifiers, Pos2, Rect, Response, ScrollArea, Sense, Ui, Vec2, pos2, vec2,
@@ -833,22 +833,26 @@ impl CodeView {
         for r in ranges.iter().filter(|r| !r.is_empty()) {
             let (b0, b1) = (line.char_to_byte(r.start), line.char_to_byte(r.end));
             let text: Cow<'_, str> = line.slice(r.clone()).into();
-            let mut job = LayoutJob::default();
-            job.wrap.max_width = f32::INFINITY;
+            // The piece's runs of one colour: (end byte in the piece, format).
+            let mut runs = Vec::new();
             let mut at = b0;
             let first = spans.partition_point(|(end, _)| *end as usize <= b0);
             for &(end, t) in &spans[first..] {
                 let end = (end as usize).clamp(at, b1);
-                job.append(&text[at - b0..end - b0], 0.0, luau::text_format(t, font));
+                runs.push((end - b0, luau::text_format(t, font)));
                 at = end;
                 if at == b1 {
                     break;
                 }
             }
             if at < b1 {
-                job.append(&text[at - b0..], 0.0, luau::text_format(Tok::Plain, font));
+                runs.push((b1 - b0, luau::text_format(Tok::Plain, font)));
             }
-            pieces.push((r.clone(), ui.fonts_mut(|f| f.layout_job(job))));
+            let advance = self.advance;
+            pieces.push((
+                r.clone(),
+                ui.fonts_mut(|f| in_cells(f, &text, &runs, advance)),
+            ));
         }
         let base = match &self.wrap {
             None => ranges.first().map_or(0, |r| r.start),
@@ -2011,10 +2015,120 @@ enum Shaped {
     Long(Long),
 }
 
+/// Lays out a piece of a long line with every char in a cell one advance wide (B3), so that
+/// column `c` is at `c * advance` however the line is sliced or wrapped: a tab is drawn as a
+/// space, a char of another width (CJK, an emoji, a control char) gets a section of its own,
+/// shrunk to the advance if wider, and the section after it starts at its cell; a combining
+/// mark is drawn on its base and takes the next cell. `runs` are the piece's `(end byte,
+/// format)`, in order.
+fn in_cells(
+    f: &mut egui::epaint::text::FontsView<'_>,
+    text: &str,
+    runs: &[(usize, TextFormat)],
+    advance: f32,
+) -> Arc<Galley> {
+    /// Bytes in `out`, the format, and the section's first char.
+    type Section = (Range<usize>, TextFormat, usize);
+    // The text laid out, char for char: a tab is a space.
+    let mut out = String::with_capacity(text.len());
+    // A char of another width starts a section of its own, shrunk if wider; the section
+    // after it starts at the next cell.
+    let mut sections: Vec<Section> = Vec::new();
+    let (mut start, mut chars, mut odd) = (0, 0, false);
+    for (end, format) in runs {
+        // The section being built, and whether a plain char may still join it.
+        let mut cur: Option<(Section, bool)> = None;
+        for c in text[start..*end].chars() {
+            let w = match c {
+                ' '..='~' | '\t' => advance,
+                _ => f.glyph_width(&format.font_id, c),
+            };
+            let fits = (w - advance).abs() <= 0.01;
+            // A combining mark (or a joiner, a modifier) stays in its base's section. With
+            // none before it the shaper would add a dotted circle, a glyph with no char, which
+            // puts the glyphs after it a char off: it is drawn as a space.
+            let mark = !fits && extends(c);
+            let c = if c == '\t' || mark && cur.is_none() {
+                ' '
+            } else {
+                c
+            };
+            let mark = mark && cur.is_some();
+            let alone = !fits && !mark && c != ' ';
+            odd |= mark || alone;
+            let at = out.len();
+            out.push(c);
+            let bytes = at..out.len();
+            match &mut cur {
+                Some((s, true)) if !alone && !mark => s.0.end = bytes.end,
+                Some((s, open)) if mark => (s.0.end, *open) = (bytes.end, false),
+                _ => {
+                    sections.extend(cur.take().map(|(s, _)| s));
+                    let mut format = format.clone();
+                    if alone && w > advance {
+                        format.line_height = Some(f.row_height(&format.font_id));
+                        format.font_id.size *= advance / w;
+                    }
+                    cur = Some(((bytes, format, chars), !alone));
+                }
+            }
+            chars += 1;
+        }
+        sections.extend(cur.map(|(s, _)| s));
+        start = *end;
+    }
+    let text = out;
+    let job = |lead: &[f32]| {
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = f32::INFINITY;
+        for (k, (bytes, format, _)) in sections.iter().enumerate() {
+            job.append(
+                &text[bytes.clone()],
+                lead.get(k).copied().unwrap_or(0.0),
+                format.clone(),
+            );
+        }
+        job
+    };
+    let first = f.layout_job(job(&[]));
+    if !odd {
+        return first;
+    }
+    // Where the shaper put each char; egui keeps a glyph a char.
+    let xs: Vec<f32> = first
+        .rows
+        .iter()
+        .flat_map(|r| r.glyphs.iter().map(move |g| r.pos.x + g.pos.x))
+        .collect();
+    if xs.len() != chars {
+        return first;
+    }
+    // Each section moved to its first char's cell, less what the ones before it moved.
+    let mut moved = 0.0;
+    let lead: Vec<f32> = sections
+        .iter()
+        .map(|&(_, _, c)| {
+            let l = c as f32 * advance - xs[c] - moved;
+            moved += l;
+            l
+        })
+        .collect();
+    if lead.iter().all(|l| l.abs() < 0.01) {
+        return first;
+    }
+    f.layout_job(job(&lead))
+}
+
+/// Whether `c` belongs to the grapheme before it: a combining mark, a joiner, a modifier.
+fn extends(c: char) -> bool {
+    let mut b = [b'a'; 5];
+    let n = 1 + c.encode_utf8(&mut b[1..]).len();
+    std::str::from_utf8(&b[..n]).is_ok_and(|s| s.graphemes(true).count() == 1)
+}
+
 /// A long line. Column `c` is at x `c * advance`; wrapped, it is at row `c / cols`, x
-/// `(c % cols) * advance`. Inside a piece on screen the piece's galley places it, so a tab or
-/// a wide char there is drawn at its own width and the chars after it in the piece sit
-/// further right than their column says, until the piece ends.
+/// `(c % cols) * advance`. The galleys of the pieces on screen put every char in a cell of
+/// that width ([`in_cells`]), so they agree with this wherever the line is cut.
 struct Long {
     /// The line's chars.
     len: usize,
@@ -2157,11 +2271,16 @@ impl Shaped {
         }
     }
 
-    /// The line's width from its origin (not from x0).
+    /// The line's width from its origin (not from x0). Unwrapped, a piece's galley may reach
+    /// past its cells if a glyph defeats [`in_cells`]; the scroll width then takes it in.
     fn width(&self) -> f32 {
         match self {
             Shaped::Whole(g) => g.size().x,
-            Shaped::Long(g) if g.cols == usize::MAX => g.len as f32 * g.advance,
+            Shaped::Long(g) if g.cols == usize::MAX => {
+                g.pieces.iter().fold(g.len as f32 * g.advance, |w, (r, p)| {
+                    w.max((self.x0() + f64::from(g.fixed(r.start).x + p.size().x)) as f32)
+                })
+            }
             Shaped::Long(g) => g.cols as f32 * g.advance,
         }
     }
@@ -2928,6 +3047,112 @@ mod tests {
         assert_eq!(h.caret(), len);
         h.key(Key::ArrowDown, NONE);
         assert_eq!(h.doc.rope().char_to_line(h.caret()), 1);
+    }
+
+    /// B3, after review: on a long line of tabs, CJK, an emoji, an icon wider than a char,
+    /// a narrower square and a combining mark every char takes a cell of one advance, so End
+    /// reaches the end past tabs, the caret is drawn where the view followed it and stays
+    /// there, a click lands on the char, and wrapped rows fit the view.
+    #[test]
+    fn a_long_line_puts_every_char_in_a_cell() {
+        let unit = "ab\t\u{4e2d}\u{6587}\u{f000}\u{1f600}e\u{301}\u{25a0};c";
+        let line = format!("{}{}\t\t\tend", "x".repeat(12_000), unit.repeat(500));
+        let len = line.chars().count();
+        let mut h = Harness::new(&format!("{line}\nshort"));
+        let advance = h.view.advance;
+        let font = theme::mono(theme::code_size());
+        let width = |h: &Harness, c| h.ctx.fonts_mut(|f| f.glyph_width(&font, c));
+        assert!(width(&h, '\u{f000}') > advance * 1.5, "the icon is wider");
+        assert!(
+            width(&h, '\u{25a0}') < advance - 0.5,
+            "the square is narrower"
+        );
+        // The galley of each piece on screen agrees with the advance, char by char.
+        let cells = |h: &mut Harness| {
+            let (view, doc) = (&mut h.view, &h.doc);
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+                time: Some(h.t),
+                ..Default::default()
+            };
+            let mut out = h.ctx.run_ui(input, |ui| {
+                let Shaped::Long(g) = view.galley(ui, doc.rope(), 0, &font) else {
+                    panic!("not a long line");
+                };
+                for (cols, p) in &g.pieces {
+                    let o = g.fixed(cols.start);
+                    for c in cols.clone() {
+                        let x = o.x + p.pos_from_cursor(CCursor::new(c - cols.start)).min.x;
+                        // Within the pixel egui rounds a glyph's place to, twice.
+                        assert!(
+                            (x - g.fixed(c).x).abs() < 1.5,
+                            "column {c}: {x} not {}; piece {cols:?}, glyphs {:?}",
+                            g.fixed(c).x,
+                            p.rows
+                                .iter()
+                                .flat_map(|r| r.glyphs.iter())
+                                .skip((c - cols.start).saturating_sub(3))
+                                .take(6)
+                                .map(|g| (g.chr, g.pos.x, g.advance_width))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                    assert!(p.size().x <= cols.len() as f32 * advance + 1.0);
+                }
+            });
+            out.textures_delta.clear();
+            // That frame did not show the view, which lost the focus.
+            h.view.request_focus();
+            h.frame(vec![]);
+        };
+        let text_left = h.view.gutter_w + MARGIN;
+        let on_screen = |h: &Harness| {
+            let c = h.view.caret_screen.expect("the caret is drawn");
+            assert!(
+                (text_left - 1.5..800.0).contains(&c.min.x),
+                "on screen: {c:?}"
+            );
+            c
+        };
+        // End, past the tabs at the end.
+        h.set_caret(0);
+        h.key(Key::End, NONE);
+        h.frame(vec![]);
+        assert_eq!(h.caret(), len);
+        on_screen(&h);
+        cells(&mut h);
+        // The caret sent along the CJK part, each time with idle frames after; the char two
+        // before it is a plain one.
+        for at in (12_000..len - 12).step_by(12 * 83) {
+            h.set_caret(at);
+            h.view.reveal_caret();
+            h.frame(vec![]);
+            h.frame(vec![]);
+            let c = on_screen(&h);
+            h.frame(vec![]);
+            let again = on_screen(&h);
+            assert!(
+                (again.min.x - c.min.x).abs() < 1.5,
+                "it stays: {c:?}, {again:?}"
+            );
+            cells(&mut h);
+            // A click on the left half of the char two before the caret puts the caret before
+            // it (the caret can sit under the minimap, at the view's right edge).
+            h.click(pos2(c.min.x + 1.0 - 1.6 * advance, c.center().y), NONE);
+            assert_eq!(h.caret(), at - 2);
+            h.t += 1.0; // so the next click is not a double one
+        }
+        // Wrapped, every row of the line fits in the view.
+        h.view.options.wrap = true;
+        h.set_caret(len - 5);
+        h.view.reveal_caret();
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        let cols = h.view.wrap.as_ref().unwrap().cols;
+        assert!(cols as f32 * advance <= h.view.wrap.as_ref().unwrap().width + 0.5);
+        on_screen(&h);
+        cells(&mut h);
     }
 
     /// A char range's place, row by row, in a wrapped galley.
