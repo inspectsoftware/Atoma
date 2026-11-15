@@ -355,6 +355,17 @@ Sizes are estimates: S is small, M medium, L large.
 - **It also takes the agent panel's open gaps:** deleting threads, removing old worktrees, pasting an image, `@symbol`.
 - **Then** the run with real agents (`docs/RELEASE_CHECKLIST.md` §3).
 
+### M18: the Extensions page, the Settings window and Run for more languages (added by the owner on 2026-11-15)
+- **The owner's words:**
+  - "I want to enhance the Extensions window, give a full preview of what each extension gives, images, documentations etc";
+  - "Settings, a window opens with every setting you'd need for customization or the IDE itself";
+  - "Running/compiling support for all languages".
+- **M18a, Run and Build for more languages** (ADR 0021 decisions 1 and 2, changed): a lone file of 46 kinds runs, compiled first where its language is; 16 more build systems give tasks; a batch tool on Windows is called from PowerShell.
+  - **Status:** built on 2026-11-15 (STATUS).
+- **M18b, the Settings window** (ADR 0023; design spec §4.36): a second window with every setting as a control, shortcuts changed by pressing them, and eight new keys for the editor's look and for saving.
+  - **Status:** built on 2026-11-15 (STATUS). The layout waits for the owner's review.
+- **M18c, an extension's own page** (ADR 0020 decision 13; design spec §4.33): its icon, its documentation with pictures, what it gives AtomaCode and what it doesn't, and its changelog, for an installed extension and for a search result. It takes M16e's "a result's own page" and M16i's Markdown links and images.
+
 ### Spikes (throwaway; each ends in a research doc)
 - **S1, ACP on Windows (gates M4/M5).** Drive the 5.2 crate from a std thread running a `futures` executor, against claude-agent-acp (the user's `claude.exe`), codex-acp, `gemini --acp` and a custom command. Record for each:
   - capabilities; what happens when not logged in; its modes;

@@ -51,9 +51,28 @@ fn leading_ws(s: &str) -> &str {
     &s[..s.len() - s.trim_start_matches([' ', '\t']).len()]
 }
 
+/// The indentation of a file that has none yet, as its number of spaces; 0 is a tab, StyLua's
+/// default. One for every file: `[editor] indent` sets it (ADR 0023).
+static DEFAULT_INDENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the indentation of files that have none yet: 2 or 4 spaces, or 0 for a tab.
+pub fn set_default_indent(spaces: u8) {
+    DEFAULT_INDENT.store(spaces, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The indentation a file uses: a tab, or 2 or 4 spaces, from how its first 2,000 lines
-/// step in. A file with no indentation yet gets a tab (StyLua's default).
+/// step in. A file with no indentation yet gets the default one.
 pub fn indent_unit(rope: &Rope) -> &'static str {
+    let default = match DEFAULT_INDENT.load(std::sync::atomic::Ordering::Relaxed) {
+        2 => "  ",
+        4 => "    ",
+        _ => "\t",
+    };
+    indent_unit_or(rope, default)
+}
+
+/// [`indent_unit`], with what a file that has no indentation yet gets.
+fn indent_unit_or(rope: &Rope, default: &'static str) -> &'static str {
     let (mut tabs, mut two, mut four) = (0, 0, 0);
     let mut prev = 0usize;
     for line in rope.lines().take(2_000) {
@@ -80,13 +99,36 @@ pub fn indent_unit(rope: &Rope) -> &'static str {
         }
         prev = n;
     }
-    if tabs >= two + four {
+    if tabs + two + four == 0 {
+        default
+    } else if tabs >= two + four {
         "\t"
     } else if two > four {
         "  "
     } else {
         "    "
     }
+}
+
+/// `text` as Save tidies it (`[editor]`, ADR 0023): with `trim`, no spaces or tabs at the
+/// ends of lines; with `final_newline`, a line break after the last line, the kind the file
+/// already uses. Every line break stays as it is.
+pub fn tidied(text: &str, trim: bool, final_newline: bool) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let kept = if trim {
+            body.trim_end_matches([' ', '\t'])
+        } else {
+            body
+        };
+        out.push_str(kept);
+        out.push_str(&line[body.len()..]);
+    }
+    if final_newline && !out.is_empty() && !out.ends_with(['\n', '\r']) {
+        out.push_str(if text.contains("\r\n") { "\r\n" } else { "\n" });
+    }
+    out
 }
 
 /// The Luau tokens of one line's text.
@@ -1022,6 +1064,25 @@ mod tests {
             "    "
         );
         assert_eq!(indent_unit(&Rope::from_str("a\nb\n")), "\t");
+        // A file with no indentation yet takes the default; an indented one keeps its own.
+        assert_eq!(indent_unit_or(&Rope::from_str("a\nb\n"), "    "), "    ");
+        assert_eq!(indent_unit_or(&Rope::from_str(""), "  "), "  ");
+        assert_eq!(indent_unit_or(&Rope::from_str("a\n\tb\n"), "  "), "\t");
+    }
+
+    #[test]
+    fn save_tidies_line_ends_and_the_last_line() {
+        // Spaces and tabs at line ends go; each line break stays the kind it was.
+        assert_eq!(
+            tidied("a  \r\n\tb\t \n\n  c ", true, false),
+            "a\r\n\tb\n\n  c"
+        );
+        assert_eq!(tidied("a  \nb", false, false), "a  \nb", "nothing asked");
+        // The last line gets a break of the file's own kind; one that has it gets no other.
+        assert_eq!(tidied("a\r\nb", false, true), "a\r\nb\r\n");
+        assert_eq!(tidied("a\nb ", true, true), "a\nb\n");
+        assert_eq!(tidied("a\n", true, true), "a\n");
+        assert_eq!(tidied("", true, true), "", "an empty file stays empty");
     }
 
     #[test]

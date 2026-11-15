@@ -78,8 +78,25 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - **Run task** lists the detected tasks after the folder's own;
   - a folder with a `package.json`: **Run task** lists one task per script, and one of them runs (this is the first real run through `npm`);
   - a lone `.py` or `.js` file with no folder open: F5 saves it and runs it;
-  - a `.rs` file with no folder open: F5 says there is no way to run it;
+  - a lone `.rs` file with no folder open: F5 opens two terminal tabs, `Build …` then `Run …`, and the program's output is in the second; with a mistake in the file, only the first opens and the error is in Problems;
+  - Ctrl+Shift+B on that `.rs` file builds it and runs nothing; on a `.py` file the status bar says it needs no build;
+  - a `.c` file with no C compiler installed: the status bar names the compilers, and no terminal opens;
+  - one language whose tool you have and that was never run here (Go, Java, C, C++, Ruby, …): **this is its first real run;**
+  - one build system added on 2026-11-15 (Maven, Gradle, Zig, …), if you have its tool: `BUILD` runs it. On Windows this is also the first real run of a batch tool (`mvn.cmd`, `gradle.bat`) through PowerShell;
+  - a `.txt` file: F5 says there is no way to run it;
   - an untrusted folder: F5 and `BUILD` open the trust question, and nothing runs.
+- [ ] The Settings window (ADR 0023, §4.36). Its pages were checked in pictures; nothing was clicked:
+  - Ctrl+, opens a second window; Ctrl+, in it, Esc, or its close button closes it;
+  - Appearance: `+` on **Code size** makes the code larger at once, in the editor and in the agent window's Code column; **Zoom** scales the whole window; choose **Dark**, restart: the window is dark;
+  - Editor: turn **Line numbers** off and on; turn **Close brackets and quotes** off and type `(`;
+  - Saving: turn **Trim line ends on save** on, add spaces at a line's end, Ctrl+S: they go, and Ctrl+Z brings them back;
+  - type in **Search settings**: the matching settings show, from every page;
+  - Languages: switch a server off: its chip leaves the status bar; the settings file has `[lsp.<name>] enabled = false`; switch it on: that table is gone;
+  - Keyboard: **Change** on a command, press Ctrl+Alt+K: the row shows it and the shortcut works in the main window; **Reset** gives the default back; a bare letter is refused;
+  - Trust: **Stop trusting** on the open folder, then `BUILD` in the main window asks again;
+  - open `settings.toml` afterwards: your comments are still there, and only the changed keys moved;
+  - break the file (`[editor` with no bracket): the window says which line, and nothing can be changed until it is fixed;
+  - quit AtomaCode with the Settings window open: both windows close.
 - [ ] The trust question (§4.22). Its buttons were not clicked during development:
   - open a folder you never opened: the question is there at once; Enter does nothing; **Not now** closes it;
   - open that folder again: no question; press `BUILD`: the question is back; **Trust this folder** trusts it, and `BUILD` then runs;

@@ -435,7 +435,7 @@ fn classify_name(b: &[u8], start: usize, end: usize, after_function: bool, alias
     }
 }
 
-/// The §3.6 text format of a token: its colour, `line_height = Some(theme::CODE_LINE)`, and
+/// The §3.6 text format of a token: its colour, `line_height = Some(theme::code_line())`, and
 /// italics for comments.
 pub fn text_format(t: Tok, font: &FontId) -> TextFormat {
     use theme::Code;
@@ -459,7 +459,7 @@ pub fn text_format(t: Tok, font: &FontId) -> TextFormat {
             Tok::Themed(v) => v & Tok::ITALIC != 0,
             _ => t == Tok::Comment,
         },
-        line_height: Some(theme::CODE_LINE),
+        line_height: Some(theme::code_line()),
         ..Default::default()
     }
 }
@@ -662,7 +662,7 @@ mod tests {
 
     #[test]
     fn text_format_follows_the_spec() {
-        let font = theme::mono(theme::CODE_SIZE);
+        let font = theme::mono(theme::code_size());
         assert!(text_format(Tok::Comment, &font).italics);
         assert!(!text_format(Tok::Keyword, &font).italics);
         assert_eq!(text_format(Tok::Keyword, &font).color, theme::SYN_KEYWORD());
@@ -672,7 +672,7 @@ mod tests {
         assert!(themed.italics && !text_format(Tok::Themed(0x10_20_30), &font).italics);
         assert_eq!(
             text_format(Tok::Plain, &font).line_height,
-            Some(theme::CODE_LINE)
+            Some(theme::code_line())
         );
         let job = highlight("-- c\nlocal x", font);
         assert_eq!(job.text, "-- c\nlocal x");

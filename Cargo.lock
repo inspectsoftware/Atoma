@@ -515,6 +515,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "toml_edit",
  "trash",
  "unicode-segmentation",
  "windows-sys 0.61.2",
@@ -4196,6 +4197,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

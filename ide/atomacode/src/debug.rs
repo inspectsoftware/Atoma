@@ -470,7 +470,7 @@ impl Debugger {
         let field = Rect::from_min_max(pos2(console.left(), console.bottom() - 24.0), console.max);
         let lines = Rect::from_min_max(console.min, pos2(console.right(), field.top() - 4.0));
         let mut log = ui.new_child(UiBuilder::new().max_rect(lines));
-        let mono = theme::mono(theme::CODE_SIZE - 1.0);
+        let mono = theme::mono(theme::code_size() - 1.0);
         ScrollArea::vertical()
             .id_salt("debug-console")
             .auto_shrink([false; 2])

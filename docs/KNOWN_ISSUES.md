@@ -313,6 +313,18 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Opening another folder still needs dirty files saved or closed first,** even with hot exit on (`app.rs`, `open_folder`).
 - **`after_delay` auto-save leaves a restored unsaved buffer alone until it is edited again** (`editor.rs`, `auto_save`).
 - **Settings problem rows stay in Output after the file is fixed,** since Output is a log.
+- **The Settings window (ADR 0023):**
+  - **It has not been used by hand.** Its pages were drawn in the main window for pictures; the real second window, its clicks, its text fields and a recorded shortcut were not tried in the running app.
+  - **It writes the user's settings only.** A value the open folder's own file sets is marked, and is changed in that file.
+  - **A custom language server or agent, the shell's arguments, and every `[lsp.<name>]` key but `enabled` are edited in the file.**
+  - **`Change` records one press.** A two-step chord, and a shortcut for one part of the window (`when`), are written in `keymap.toml`; `Change` and `Reset` take a command's `when` entries out with the rest.
+  - **A line the window rewrites takes `toml_edit`'s formatting;** the comment on it stays.
+  - **A text field is written when it loses the focus,** not while it is typed in. Closing the window with the field still focused drops what was typed.
+  - **The code's size changes the terminal's too** (one smaller); the terminal has no size of its own. Output, the trees and the panels follow the zoom only.
+  - **There is no setting for a font, soft wrap, a minimap, whitespace marks or rulers,** and none per language.
+  - **`Trim line ends on save` trims every line,** also inside a multi-line string, and Markdown's two-space line break.
+  - **Light and dark still need a restart.**
+  - **The window is not kept across restarts,** nor its size or page.
 - **Each session write copies the full text of every unsaved buffer on the UI thread.**
   - The file write itself runs on a background thread. A write happens at most every 2 s while something changes.
   - Not measured. A very large unsaved file could cost a few milliseconds per write.

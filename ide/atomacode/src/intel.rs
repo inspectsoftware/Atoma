@@ -826,7 +826,7 @@ impl Intel {
         // Over the word: back from the caret by the width of the word's chars before it.
         let before = rope.slice(s..caret).to_string();
         let w = ctx.fonts_mut(|f| {
-            f.layout_no_wrap(before, theme::mono(theme::CODE_SIZE), Color32::WHITE)
+            f.layout_no_wrap(before, theme::mono(theme::code_size()), Color32::WHITE)
                 .size()
                 .x
         });
@@ -2168,7 +2168,7 @@ impl Intel {
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut r.text)
                                 .id(id)
-                                .font(theme::mono(theme::CODE_SIZE))
+                                .font(theme::mono(theme::code_size()))
                                 .text_color(theme::TEXT_PRIMARY())
                                 .frame(egui::Frame::NONE)
                                 .desired_width(240.0),

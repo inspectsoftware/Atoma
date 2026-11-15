@@ -94,6 +94,10 @@ pub struct Editors {
     pub root: Option<PathBuf>,
     /// What a tab's right-click menu asked for, for the app to take (§4.32).
     pub tab_menu: Option<(usize, TabMenu)>,
+    /// What every view follows from the `[editor]` settings (ADR 0023).
+    pub options: crate::code_view::ViewOptions,
+    /// What Save tidies first (`editing::tidied`): the ends of lines, and the last line.
+    pub tidy: (bool, bool),
 }
 
 /// A tab's right-click menu (§4.32).
@@ -132,6 +136,8 @@ impl Editors {
             find: FindBar::default(),
             root: None,
             tab_menu: None,
+            options: Default::default(),
+            tidy: (false, false),
         }
     }
 
@@ -195,6 +201,7 @@ impl Editors {
         let i = self.active.ok_or("No file is open.")?;
         let from = self.bufs[i].path.clone();
         self.path_moved(&from, to);
+        self.tidy(i);
         let s = self.save(i);
         if s.error {
             self.path_moved(to, &from);
@@ -486,7 +493,21 @@ impl Editors {
     /// status is `Couldn't save {name}: {os error}`.
     pub fn save_active(&mut self) -> Option<Status> {
         let i = self.active?;
-        self.bufs[i].dirty.then(|| self.save(i))
+        self.bufs[i].dirty.then(|| {
+            self.tidy(i);
+            self.save(i)
+        })
+    }
+
+    /// Before a save the user asked for: the tidying the settings name, as one undo step.
+    /// Auto-save leaves the text alone, so a space just typed isn't taken from under the
+    /// caret.
+    fn tidy(&mut self, i: usize) {
+        let (trim, final_newline) = self.tidy;
+        if trim || final_newline {
+            let text = self.bufs[i].text.text();
+            self.replace_text(i, &crate::editing::tidied(&text, trim, final_newline));
+        }
     }
 
     fn save(&mut self, i: usize) -> Status {
@@ -513,6 +534,9 @@ impl Editors {
     pub fn save_all(&mut self) -> Vec<(String, String)> {
         let mut failures = Vec::new();
         for i in 0..self.bufs.len() {
+            if self.bufs[i].dirty {
+                self.tidy(i);
+            }
             if self.bufs[i].dirty && self.save(i).error {
                 let b = &self.bufs[i];
                 failures.push((file_name(&b.path), b.save_error.clone().unwrap_or_default()));
@@ -1085,6 +1109,7 @@ impl Editors {
     pub fn code_ui(&mut self, ui: &mut Ui) -> Option<(usize, usize)> {
         let b = self.bufs.get_mut(self.active?)?;
         let before = b.text.revision();
+        b.view.options = self.options;
         b.view.show(ui, &mut b.text);
         if b.text.revision() != before {
             b.dirty = true;
@@ -1108,6 +1133,7 @@ impl Editors {
             return false;
         };
         let before = b.text.revision();
+        view.options = self.options;
         view.show(ui, &mut b.text);
         if b.text.revision() != before {
             b.dirty = true;
@@ -1642,6 +1668,31 @@ mod tests {
         // The watcher seeing our own save changes nothing.
         assert!(e.on_disk_changed(std::slice::from_ref(&p)).is_empty());
         assert_eq!(e.bufs[0].disk, DiskState::InSync);
+    }
+
+    /// Save tidies what the settings name (ADR 0023), as one undo step; auto-save doesn't.
+    #[test]
+    fn save_tidies_and_auto_save_leaves_the_text_alone() {
+        let d = TempDir::new("tidy");
+        let p = d.file("m.luau", b"local a = 1  \r\nreturn a");
+        let mut e = Editors::new();
+        e.tidy = (true, true);
+        e.open(&p).unwrap();
+        type_into(&mut e, "--");
+        // Auto-save writes the text as it is.
+        e.auto_save(Duration::ZERO);
+        assert_eq!(fs::read(&p).unwrap(), b"--local a = 1  \r\nreturn a");
+        type_into(&mut e, "-");
+        e.save_active().unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"---local a = 1\r\nreturn a\r\n");
+        assert!(!e.any_dirty());
+        // One undo gives the untidied text back.
+        let _ = e.bufs[0].text.undo();
+        assert_eq!(e.text_of(&p).unwrap(), "---local a = 1  \r\nreturn a");
+        // Save all tidies too.
+        e.bufs[0].dirty = true;
+        assert!(e.save_all().is_empty());
+        assert_eq!(fs::read(&p).unwrap(), b"---local a = 1\r\nreturn a\r\n");
     }
 
     #[test]

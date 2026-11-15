@@ -18,10 +18,23 @@ pub const SETTINGS_TEMPLATE: &str = "\
 # [terminal])
 # apply from a folder's file only after \"Trust this folder\". See docs/decisions/0007.
 
+# The Settings window (Ctrl+,) writes this file too, one key at a time.
+
 [editor]
 # auto_save = \"off\"          # \"off\", \"after_delay\" or \"focus_change\"
 # auto_save_delay_ms = 1000
 # hot_exit = true            # keep unsaved edits on quit and restore them next time
+# theme = \"system\"           # \"system\", \"light\" or \"dark\"; read when AtomaCode starts
+# font_size = 14             # the code's size, 8 to 40
+# indent = \"tab\"             # for a file with no indentation yet: \"tab\", \"spaces_2\" or \"spaces_4\"
+# line_numbers = true
+# highlight_line = true      # the band on the caret's line
+# auto_close = true          # an opening bracket or quote adds its closer
+# trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
+# final_newline = false      # Save ends the file with a line break
+
+# [window]
+# zoom = 1.0                 # the size of everything, 0.5 to 3.0
 
 # [format]
 # on_save = false            # StyLua before each Ctrl+S on .lua and .luau files
@@ -105,6 +118,33 @@ pub enum ThemeSetting {
     Dark,
 }
 
+/// `[editor] indent`: the indentation of a file that has none yet. An indented file keeps
+/// its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum IndentSetting {
+    #[default]
+    #[serde(rename = "tab")]
+    Tab,
+    #[serde(rename = "spaces_2")]
+    Spaces2,
+    #[serde(rename = "spaces_4")]
+    Spaces4,
+}
+
+impl IndentSetting {
+    /// As a number of spaces; 0 is a tab.
+    pub fn spaces(self) -> u8 {
+        match self {
+            IndentSetting::Tab => 0,
+            IndentSetting::Spaces2 => 2,
+            IndentSetting::Spaces4 => 4,
+        }
+    }
+}
+
+/// What `[window] zoom` may be.
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+
 /// The user file's theme, before the app exists. A broken file reads as `System`; the app
 /// reports its problems once it starts.
 pub fn user_theme() -> ThemeSetting {
@@ -119,6 +159,16 @@ pub struct Settings {
     pub auto_save_delay: Duration,
     pub hot_exit: bool,
     pub theme: ThemeSetting,
+    /// The code's size (`[editor] font_size`) and the whole window's (`[window] zoom`).
+    pub font_size: f32,
+    pub zoom: f32,
+    pub indent: IndentSetting,
+    pub line_numbers: bool,
+    pub highlight_line: bool,
+    pub auto_close: bool,
+    /// What Save (not auto-save) tidies first.
+    pub trim_trailing_whitespace: bool,
+    pub final_newline: bool,
     /// Sections that run programs, reserved for the LSP client (M6), agents (M5) and the
     /// terminal (M8). From a workspace file only once the folder is trusted.
     pub lsp: Option<toml::Table>,
@@ -135,6 +185,14 @@ impl Default for Settings {
             auto_save_delay: Duration::from_millis(1000),
             hot_exit: true,
             theme: ThemeSetting::System,
+            font_size: crate::theme::CODE_SIZE_DEFAULT,
+            zoom: 1.0,
+            indent: IndentSetting::Tab,
+            line_numbers: true,
+            highlight_line: true,
+            auto_close: true,
+            trim_trailing_whitespace: false,
+            final_newline: false,
             lsp: None,
             format: None,
             agents: None,
@@ -159,6 +217,8 @@ pub struct Problem {
 struct Layer {
     #[serde(default)]
     editor: EditorLayer,
+    #[serde(default)]
+    window: WindowLayer,
     lsp: Option<toml::Table>,
     format: Option<toml::Table>,
     agents: Option<toml::Table>,
@@ -172,6 +232,19 @@ struct EditorLayer {
     auto_save_delay_ms: Option<u64>,
     hot_exit: Option<bool>,
     theme: Option<ThemeSetting>,
+    font_size: Option<f32>,
+    indent: Option<IndentSetting>,
+    line_numbers: Option<bool>,
+    highlight_line: Option<bool>,
+    auto_close: Option<bool>,
+    trim_trailing_whitespace: Option<bool>,
+    final_newline: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct WindowLayer {
+    zoom: Option<f32>,
 }
 
 /// The 1-based line holding byte `offset` of `text`.
@@ -246,6 +319,21 @@ pub fn load(
         if let Some(v) = e.theme {
             s.theme = v;
         }
+        if let Some(v) = e.font_size {
+            let range = crate::theme::CODE_SIZE_RANGE;
+            s.font_size = v.clamp(*range.start(), *range.end());
+        }
+        if let Some(v) = layer.window.zoom {
+            s.zoom = v.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+        }
+        s.indent = e.indent.unwrap_or(s.indent);
+        s.line_numbers = e.line_numbers.unwrap_or(s.line_numbers);
+        s.highlight_line = e.highlight_line.unwrap_or(s.highlight_line);
+        s.auto_close = e.auto_close.unwrap_or(s.auto_close);
+        s.trim_trailing_whitespace = e
+            .trim_trailing_whitespace
+            .unwrap_or(s.trim_trailing_whitespace);
+        s.final_newline = e.final_newline.unwrap_or(s.final_newline);
         for (name, table) in [
             ("lsp", layer.lsp),
             ("format", layer.format),
@@ -275,6 +363,110 @@ pub fn load(
         }
     }
     (s, problems)
+}
+
+/// A settings file as it is written, for the Settings window to show (ADR 0023): its
+/// table, empty when the file is missing, and what is wrong with it when it can't be read.
+pub fn read_table(path: &Path) -> (toml::Table, Option<Problem>) {
+    let text = match read_optional(path) {
+        Ok(t) => t.unwrap_or_default(),
+        Err(p) => return (toml::Table::new(), Some(p)),
+    };
+    match toml::from_str(&text) {
+        Ok(t) => (t, None),
+        Err(e) => (toml::Table::new(), Some(toml_problem(&text, path, &e))),
+    }
+}
+
+/// A value the Settings window writes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+/// `text`, a settings file, with `key` set to `value`, or taken out for `None` (back to its
+/// default). `key` is a dotted path such as `editor.font_size` or `lsp.pyright.enabled`: its
+/// tables are made when missing. Comments and every other key stay as they are.
+pub fn with_key(text: &str, key: &str, value: Option<&Value>) -> Result<String, String> {
+    use toml_edit::{Item, TableLike};
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+        format!("the file has a mistake: {}", e.message().trim())
+    })?;
+    let path: Vec<&str> = key.split('.').collect();
+    let Some((last, tables)) = path.split_last() else {
+        return Ok(text.to_owned());
+    };
+    /// Takes `path` out of `table`. A table below the top that it leaves empty goes too: an
+    /// empty `[lsp.name]` would read as a server with no command.
+    fn remove(table: &mut dyn TableLike, path: &[&str], top: bool) {
+        match path {
+            [] => {}
+            [key] => {
+                table.remove(key);
+            }
+            [first, rest @ ..] => {
+                let Some(child) = table.get_mut(first).and_then(Item::as_table_like_mut) else {
+                    return;
+                };
+                remove(child, rest, false);
+                if child.is_empty() && !top {
+                    table.remove(first);
+                }
+            }
+        }
+    }
+    let Some(value) = value else {
+        remove(doc.as_table_mut(), &path, true);
+        return Ok(doc.to_string());
+    };
+    let mut table: &mut dyn TableLike = doc.as_table_mut();
+    for (i, name) in tables.iter().enumerate() {
+        let item = table.entry(name).or_insert_with(|| {
+            let mut made = toml_edit::Table::new();
+            // `[lsp.pyright]` alone, with no empty `[lsp]` above it.
+            made.set_implicit(i + 1 < tables.len());
+            Item::Table(made)
+        });
+        table = item
+            .as_table_like_mut()
+            .ok_or_else(|| format!("{name} is a value in the file, not a table"))?;
+    }
+    let mut new = match value {
+        Value::Bool(b) => toml_edit::Value::from(*b),
+        Value::Int(n) => toml_edit::Value::from(*n),
+        Value::Float(f) => toml_edit::Value::from(*f),
+        Value::Text(s) => toml_edit::Value::from(s.as_str()),
+    };
+    match table.get_mut(last).and_then(Item::as_value_mut) {
+        // The key's own comment stays on its line.
+        Some(old) => {
+            *new.decor_mut() = old.decor().clone();
+            *old = new;
+        }
+        None => {
+            table.insert(last, Item::Value(new));
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// Writes one key of the settings file `file` ([`with_key`]). A missing file starts from
+/// the template, so its notes on each key are there.
+pub fn write_key(file: &Path, key: &str, value: Option<&Value>) -> Result<(), String> {
+    let name = file.display();
+    let text = read_optional(file)
+        .map_err(|p| format!("{name}: {}", p.message))?
+        .unwrap_or_else(|| SETTINGS_TEMPLATE.to_owned());
+    let text = with_key(&text, key, value).map_err(|e| format!("{name}: {e}"))?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+    }
+    crate::files::write_atomic(file, text.as_bytes())
+        .map_err(|e| format!("Couldn't write {name}: {e}"))
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -326,6 +518,22 @@ fn write_trust_list(config: &Path, list: &TrustFile) -> std::io::Result<()> {
     std::fs::create_dir_all(config)?;
     let text = toml::to_string(list).map_err(std::io::Error::other)?;
     crate::files::write_atomic(&config.join(TRUST_FILE), text.as_bytes())
+}
+
+/// The trusted folders, as the list keeps them, for the Settings window.
+pub fn trusted_folders(config: &Path) -> Vec<String> {
+    trust_list(config).trusted
+}
+
+/// Takes a folder, as [`trusted_folders`] gives it, out of the trust list. It stays among
+/// the folders already asked about, so opening it doesn't ask again.
+pub fn untrust(config: &Path, folder: &str) -> std::io::Result<()> {
+    let mut list = trust_list(config);
+    list.trusted.retain(|t| t != folder);
+    if !list.asked.iter().any(|a| a == folder) {
+        list.asked.push(folder.to_owned());
+    }
+    write_trust_list(config, &list)
 }
 
 /// Whether the user already answered the trust question for `root`, either way.
@@ -471,6 +679,136 @@ mod tests {
         // A list written before the question existed has no `asked`.
         fs::write(config.join(TRUST_FILE), "trusted = []\n").unwrap();
         assert!(!trust_was_asked(&config, &folder));
+    }
+
+    #[test]
+    fn the_look_keys_load_and_stay_in_range() {
+        let d = temp("look");
+        let user = d.0.join("user.toml");
+        fs::write(
+            &user,
+            "[editor]\nfont_size = 99\nindent = \"spaces_2\"\nline_numbers = false\n\
+             auto_close = false\ntrim_trailing_whitespace = true\n\n[window]\nzoom = 0.1\n",
+        )
+        .unwrap();
+        let (s, p) = load(Some(&user), None, false);
+        assert!(p.is_empty(), "{p:?}");
+        assert_eq!((s.font_size, s.zoom), (40.0, 0.5), "kept in range");
+        assert_eq!(s.indent.spaces(), 2);
+        assert!(!s.line_numbers && !s.auto_close && s.trim_trailing_whitespace);
+        assert!(
+            s.highlight_line && !s.final_newline,
+            "the rest keep defaults"
+        );
+        // A size written with a fraction, and a folder's own value over the user's.
+        let ws = d.0.join("ws.toml");
+        fs::write(&ws, "[editor]\nfont_size = 12.5\n").unwrap();
+        assert_eq!(load(Some(&user), Some(&ws), false).0.font_size, 12.5);
+    }
+
+    #[test]
+    fn one_key_is_written_and_the_rest_of_the_file_stays() {
+        let set = |text: &str, key: &str, v: Value| with_key(text, key, Some(&v)).unwrap();
+        let text =
+            "# mine\n[editor]\nhot_exit = false # why\n\n[lsp.luau]\ncommand = \"luau-lsp\"\n";
+        // A new key joins its table; a changed one keeps its comment.
+        let out = set(text, "editor.font_size", Value::Int(16));
+        assert_eq!(
+            out,
+            "# mine\n[editor]\nhot_exit = false # why\nfont_size = 16\n\n[lsp.luau]\ncommand = \"luau-lsp\"\n"
+        );
+        let out = set(&out, "editor.hot_exit", Value::Bool(true));
+        assert!(out.contains("hot_exit = true # why"), "{out}");
+        // A table that isn't there is made: a section, and a server's table alone.
+        assert_eq!(
+            set("", "window.zoom", Value::Float(1.5)),
+            "[window]\nzoom = 1.5\n"
+        );
+        let server = set("", "lsp.pyright.enabled", Value::Bool(false));
+        assert_eq!(server, "[lsp.pyright]\nenabled = false\n");
+        // Taking a key out: an emptied server table goes with it, a section stays.
+        assert_eq!(with_key(&server, "lsp.pyright.enabled", None).unwrap(), "");
+        let out = with_key(&out, "editor.hot_exit", None).unwrap();
+        assert!(out.contains("[editor]\nfont_size = 16\n"), "{out}");
+        assert_eq!(
+            with_key("[editor]\na = 1\n", "editor.a", None).unwrap(),
+            "[editor]\n"
+        );
+        assert_eq!(
+            with_key("", "editor.a", None).unwrap(),
+            "",
+            "nothing to take out"
+        );
+        // A table written on one line takes the key too.
+        let inline = set(
+            "[lsp]\nluau = { command = \"x\" }\n",
+            "lsp.luau.enabled",
+            Value::Bool(false),
+        );
+        let read: toml::Table = toml::from_str(&inline).unwrap();
+        assert_eq!(
+            read["lsp"]["luau"]["enabled"].as_bool(),
+            Some(false),
+            "{inline}"
+        );
+        assert_eq!(read["lsp"]["luau"]["command"].as_str(), Some("x"));
+        // Text is quoted as TOML wants it.
+        let shell = set(
+            "",
+            "terminal.shell",
+            Value::Text(r#"C:\a "b"\pwsh.exe"#.into()),
+        );
+        let read: toml::Table = toml::from_str(&shell).unwrap();
+        assert_eq!(
+            read["terminal"]["shell"].as_str(),
+            Some(r#"C:\a "b"\pwsh.exe"#)
+        );
+        // A file with a mistake is left alone, and a key in the place of a table is refused.
+        assert!(with_key("[editor\n", "editor.a", Some(&Value::Int(1))).is_err());
+        assert!(with_key("editor = 1\n", "editor.a", Some(&Value::Int(1))).is_err());
+    }
+
+    #[test]
+    fn a_key_is_written_to_a_file_and_read_back() {
+        let d = temp("write");
+        let file = d.0.join("sub").join(SETTINGS_FILE);
+        // The first write starts from the template, and what it writes loads.
+        write_key(&file, "editor.font_size", Some(&Value::Int(18))).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# AtomaCode settings."), "{text}");
+        assert_eq!(load(Some(&file), None, false).0.font_size, 18.0);
+        let (table, problem) = read_table(&file);
+        assert_eq!(table["editor"]["font_size"].as_integer(), Some(18));
+        assert!(problem.is_none());
+        // A file that can't be read as TOML reports its line and is not written over.
+        fs::write(&file, "[editor]\nfont_size = \n").unwrap();
+        let (table, problem) = read_table(&file);
+        assert!(table.is_empty());
+        assert_eq!(problem.map(|p| p.line), Some(2));
+        assert!(write_key(&file, "editor.font_size", None).is_err());
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "[editor]\nfont_size = \n"
+        );
+        // A missing file is an empty table.
+        assert!(read_table(&d.0.join("none.toml")).0.is_empty());
+    }
+
+    #[test]
+    fn a_folder_is_taken_out_of_the_trust_list() {
+        let d = temp("untrust");
+        let config = d.0.join("config");
+        let folder = d.0.join("project");
+        fs::create_dir_all(&folder).unwrap();
+        trust(&config, &folder).unwrap();
+        let listed = trusted_folders(&config);
+        assert_eq!(listed.len(), 1);
+        untrust(&config, &listed[0]).unwrap();
+        assert!(!is_trusted(&config, &folder) && trusted_folders(&config).is_empty());
+        assert!(
+            trust_was_asked(&config, &folder),
+            "opening it doesn't ask again"
+        );
     }
 
     #[test]

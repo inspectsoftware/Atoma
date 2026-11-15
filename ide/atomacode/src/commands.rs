@@ -39,6 +39,8 @@ pub enum Command {
     PrevLocation,
     TrustFolder,
     OpenSettings,
+    /// The user's `settings.toml` in the editor; `OpenSettings` is the window (ADR 0023).
+    OpenSettingsFile,
     OpenWorkspaceSettings,
     OpenKeymap,
     ShowSearch,
@@ -149,6 +151,7 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
                 Some(CopyRelativePath),
                 None,
                 Some(OpenSettings),
+                Some(OpenSettingsFile),
                 Some(OpenWorkspaceSettings),
                 Some(TrustFolder),
                 Some(InstallVsix),
@@ -440,6 +443,12 @@ pub const COMMANDS: &[Entry] = &[
         id: "open_settings",
         title: "Open settings",
         keys: &[key(CMD, Key::Comma)],
+    },
+    Entry {
+        command: Command::OpenSettingsFile,
+        id: "open_settings_file",
+        title: "Open settings file",
+        keys: &[],
     },
     Entry {
         command: Command::OpenWorkspaceSettings,
@@ -931,6 +940,63 @@ pub fn parse_keys(s: &str) -> Result<Vec<KeyboardShortcut>, String> {
         .collect()
 }
 
+/// A shortcut as `keymap.toml` writes it and [`parse_keys`] reads it: `ctrl+shift+p`.
+pub fn keys_text(k: &KeyboardShortcut) -> String {
+    let m = k.modifiers;
+    let mut out = String::new();
+    for (held, name) in [
+        (m.command || m.ctrl || m.mac_cmd, "ctrl+"),
+        (m.shift, "shift+"),
+        (m.alt, "alt+"),
+    ] {
+        if held {
+            out.push_str(name);
+        }
+    }
+    out + &k.logical_key.name().to_lowercase()
+}
+
+/// `text`, a `keymap.toml`, with the command `id` bound to `keys` alone (ADR 0023): its
+/// other entries are taken out, the ones that removed a default too. `None` only takes them
+/// out, which gives the command its default keys back. Everything else in the file stays.
+pub fn rebind(text: &str, id: &str, keys: Option<&KeyboardShortcut>) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+        format!("the file has a mistake: {}", e.message().trim())
+    })?;
+    let Some(e) = COMMANDS.iter().find(|e| e.id == id) else {
+        return Err(format!("unknown command \"{id}\""));
+    };
+    let binds = doc
+        .entry("bind")
+        .or_insert_with(|| toml_edit::Item::ArrayOfTables(Default::default()))
+        .as_array_of_tables_mut()
+        .ok_or("bind is not a list of [[bind]] entries")?;
+    let removed = format!("-{id}");
+    binds.retain(|b| {
+        let command = b.get("command").and_then(|c| c.as_str());
+        command != Some(id) && command != Some(removed.as_str())
+    });
+    let mut entry = |key: Option<String>, command: &str| {
+        let mut t = toml_edit::Table::new();
+        if let Some(k) = key {
+            t.insert("key", toml_edit::value(k));
+        }
+        t.insert("command", toml_edit::value(command));
+        binds.push(t);
+    };
+    // The new keys in place of the default ones; the default ones need no entry.
+    if let Some(k) = keys.filter(|k| e.keys != [**k]) {
+        if !e.keys.is_empty() {
+            entry(None, &removed);
+        }
+        entry(Some(keys_text(k)), id);
+    }
+    if binds.is_empty() {
+        doc.remove("bind");
+    }
+    Ok(doc.to_string())
+}
+
 fn parse_when(s: &str) -> Option<When> {
     Some(match s {
         "editor" => When::Editor,
@@ -1056,6 +1122,27 @@ impl Keymap {
             .find(|b| b.command == command)
             .map(|b| b.keys.as_slice())
             .or_else(|| own().map(|(_, k)| *k))
+    }
+
+    /// Whether `keymap.toml` changed `command`'s keys: bound it, or took a default away.
+    pub fn customised(&self, command: Command) -> bool {
+        let now = self.bindings.iter().filter(|b| b.command == command);
+        let now: Vec<&[KeyboardShortcut]> = now.map(|b| b.keys.as_slice()).collect();
+        let default = entry(command).keys;
+        now.len() != default.len() || now.iter().zip(default).any(|(n, d)| *n != [*d])
+    }
+
+    /// The other commands a press of `keys` would also mean, by title: bound to the same
+    /// keys, whatever part of the window they are for.
+    pub fn clashes(&self, command: Command, keys: &[KeyboardShortcut]) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = self
+            .bindings
+            .iter()
+            .filter(|b| b.command != command && b.keys == keys)
+            .map(|b| entry(b.command).title)
+            .collect();
+        out.dedup();
+        out
     }
 
     fn in_order(&self) -> impl Iterator<Item = &Binding> {
@@ -1858,6 +1945,67 @@ when = \"sidebar\"
             k.keys_for(Command::Save).is_some(),
             "a broken file keeps the defaults"
         );
+    }
+
+    /// The Settings window's Keyboard page (ADR 0023): a shortcut's text is what the file
+    /// reads back, and one command's keys are rewritten with the rest of the file kept.
+    #[test]
+    fn a_command_is_rebound_in_the_keymap_file() {
+        for k in [
+            key(CMD_SHIFT, Key::P),
+            key(SHIFT, Key::F3),
+            key(CMD_ALT, Key::Comma),
+            key(NONE, Key::F9),
+            key(CMD, Key::Plus),
+        ] {
+            assert_eq!(parse_keys(&keys_text(&k)), Ok(vec![k]), "{}", keys_text(&k));
+        }
+        assert_eq!(keys_text(&key(CMD_SHIFT, Key::P)), "ctrl+shift+p");
+
+        let file = Path::new("keymap.toml");
+        let read = |text: &str| {
+            let (k, problems) = Keymap::from_toml(text, file);
+            assert!(problems.is_empty(), "{problems:?}\n{text}");
+            k
+        };
+        let mine = "# my keys\n[[bind]]\nkey = \"ctrl+shift+k\"\ncommand = \"close_tab\"\n";
+        // New keys take the place of the default ones, and the other entries stay.
+        let new = key(CMD_ALT, Key::S);
+        let text = rebind(mine, "save", Some(&new)).unwrap();
+        assert!(text.starts_with(mine), "{text}");
+        let k = read(&text);
+        assert_eq!(k.keys_for(Command::Save), Some(&[new][..]));
+        assert!(!k.bindings.iter().any(|b| b.keys == [key(CMD, Key::S)]));
+        assert!(k.customised(Command::Save) && k.customised(Command::CloseTab));
+        assert!(!k.customised(Command::SaveAll));
+        // Binding it again leaves one entry for it; a command with no default needs no removal.
+        let text = rebind(&text, "save", Some(&key(CMD_ALT, Key::D))).unwrap();
+        assert_eq!(text.matches("\"save\"").count(), 1, "{text}");
+        assert_eq!(text.matches("\"-save\"").count(), 1, "{text}");
+        let text = rebind(&text, "trust_folder", Some(&key(CMD_ALT, Key::T))).unwrap();
+        assert!(!text.contains("-trust_folder"), "{text}");
+        assert_eq!(
+            read(&text).keys_for(Command::TrustFolder),
+            Some(&[key(CMD_ALT, Key::T)][..])
+        );
+        // The same keys on two commands are named.
+        let both = rebind(&text, "save_all", Some(&key(CMD_ALT, Key::D))).unwrap();
+        let k = read(&both);
+        assert_eq!(
+            k.clashes(Command::Save, &[key(CMD_ALT, Key::D)]),
+            ["Save all"]
+        );
+        assert!(k.clashes(Command::Save, &[key(CMD, Key::S)]).is_empty());
+        // Reset: its entries go, the default is back, and the user's other entry stays.
+        let text = rebind(&text, "save", None).unwrap();
+        let text = rebind(&text, "trust_folder", None).unwrap();
+        assert_eq!(text, mine);
+        assert!(!read(&text).customised(Command::Save));
+        // The default keys again need no entry at all; an emptied file has no `bind` left.
+        let text = rebind("", "save", Some(&key(CMD, Key::S))).unwrap();
+        assert_eq!(text, "");
+        assert!(rebind("", "no_such", None).is_err());
+        assert!(rebind("[[bind]\n", "save", None).is_err());
     }
 
     fn press(k: Key, m: Modifiers) -> egui::Event {

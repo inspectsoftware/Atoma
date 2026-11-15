@@ -19,6 +19,10 @@ rfd = "0.15"
 # ADR 0006. Line breaks limited to LF, CRLF and CR: exactly the set LSP counts.
 ropey = { version = "1.6", default-features = false, features = ["cr_lines", "simd"] }
 toml = "1.2.1"
+# ADR 0023: the Settings window changes one key of the user's settings.toml and keeps the
+# rest of the file, comments too. Already in the tree (0.25.19) through the proc macros of
+# zbus and num_enum; it shares toml's parser.
+toml_edit = "0.25.19"
 ignore = "0.4.34"
 regex = "1.13.1"
 imara-diff = { version = "0.2.0", default-features = false }

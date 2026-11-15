@@ -115,7 +115,7 @@ impl TextEditView {
             state.store(ui.ctx(), id);
             ui.ctx().memory_mut(|m| m.request_focus(id));
         }
-        let font = theme::mono(theme::CODE_SIZE);
+        let font = theme::mono(theme::code_size());
         let digits = (text.lines().count().max(1).ilog10() + 1).max(3) as f32;
         let gutter_w = 4.0 + 8.0 + digits * 7.7 + 8.0;
         let mut layouter = |ui: &Ui, buf: &dyn TextBuffer, _wrap: f32| -> Arc<Galley> {

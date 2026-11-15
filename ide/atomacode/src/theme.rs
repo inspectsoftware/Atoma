@@ -176,8 +176,30 @@ pub fn METAL() -> [Color32; 4] {
 }
 
 // Sizes (§3.4, §3.5).
-pub const CODE_SIZE: f32 = 14.0;
-pub const CODE_LINE: f32 = 20.0;
+/// The code's default size, and the sizes `[editor] font_size` may take (ADR 0023).
+pub const CODE_SIZE_DEFAULT: f32 = 14.0;
+pub const CODE_SIZE_RANGE: std::ops::RangeInclusive<f32> = 8.0..=40.0;
+
+/// The code's size in use, as `f32` bits: one for every code view, like the print.
+static CODE_SIZE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(CODE_SIZE_DEFAULT.to_bits());
+
+/// The size of the code's text.
+pub fn code_size() -> f32 {
+    f32::from_bits(CODE_SIZE.load(Ordering::Relaxed))
+}
+
+/// The height of a line of code: 20 at the default 14, and in that proportion.
+pub fn code_line() -> f32 {
+    (code_size() * 10.0 / 7.0).round()
+}
+
+/// Sets the code's size from now on, kept inside [`CODE_SIZE_RANGE`].
+pub fn set_code_size(size: f32) {
+    let size = size.clamp(*CODE_SIZE_RANGE.start(), *CODE_SIZE_RANGE.end());
+    CODE_SIZE.store(size.to_bits(), Ordering::Relaxed);
+}
+
 pub const OUTPUT_SIZE: f32 = 12.5;
 pub const OUTPUT_ROW: f32 = 18.0;
 pub const TREE_ROW: f32 = 22.0;
@@ -312,7 +334,7 @@ pub fn choose(ctx: &egui::Context, dark: bool) {
             .insert(egui::TextStyle::Small, ui_font(SMALL));
         style
             .text_styles
-            .insert(egui::TextStyle::Monospace, mono(CODE_SIZE));
+            .insert(egui::TextStyle::Monospace, mono(CODE_SIZE_DEFAULT));
 
         let s = &mut style.spacing;
         s.item_spacing = egui::vec2(8.0, 4.0);

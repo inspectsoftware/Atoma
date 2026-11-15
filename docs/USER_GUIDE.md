@@ -19,18 +19,44 @@ Agents keep their own logins. If the agent chip shows the warning colour, use **
 
 ## Settings
 
-Settings are TOML files. Edit them with **Open settings** (Ctrl+,) or **Open folder settings** in the command palette (Ctrl+Shift+P).
+**Open settings** (Ctrl+,, or the File menu) opens the Settings window. Pick a page on the left, or type in **Search settings**. A change is saved at once and applies at once; nothing needs a restart except the light or dark look.
+
+| Page | What you set there |
+|---|---|
+| Appearance | light or dark, the zoom of the whole window, the size of the code, the colour theme of the code |
+| Editor | line numbers, the band on the caret's line, closing brackets and quotes, the indentation of a new file |
+| Saving | auto-save, keeping unsaved edits on quit, trimming line ends, a final line break, format on save |
+| Languages | each language server on or off (and whether its program is installed), StyLua's program |
+| Terminal | the shell |
+| Agents | the agents AtomaCode knows, and the wire log |
+| Keyboard | every command with its shortcut: **Change** then press the new keys; **Reset** gives the default back |
+| Trust | the folders you trusted, with **Stop trusting** |
+| About | the version, and where the files are |
+
+The window writes plain files, and you can edit them yourself too: **Open settings file**, **Open folder settings** and **Open keyboard shortcuts** in the command palette (Ctrl+Shift+P) open them. Your comments in them are kept.
 
 - **User:** `%APPDATA%\AtomaCode\settings.toml` on Windows, `~/Library/Application Support/AtomaCode/settings.toml` on macOS, `~/.config/atomacode/settings.toml` on Linux.
 - **Folder:** `.atomacode/settings.toml` in the project. It overrides the user file.
   - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder.
 - **Trust:** AtomaCode asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger). **Not now** keeps the folder open for reading and editing. You can trust it later from the command palette: **Trust this folder**.
 
+- The window changes the user file. Where the open folder's own file sets a value, the row says so.
+
 ```toml
 [editor]
 theme = "system"        # "light" or "dark"; applies on the next start
 auto_save = "off"       # "after_delay" or "focus_change"
 hot_exit = true
+font_size = 14          # the code's size, 8 to 40
+indent = "tab"          # for a file with no indentation yet: "spaces_2" or "spaces_4"
+line_numbers = true
+highlight_line = true   # the band on the caret's line
+auto_close = true       # an opening bracket or quote adds its closer
+trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
+final_newline = false   # Save ends the file with a line break
+
+[window]
+zoom = 1.0              # the size of everything, 0.5 to 3.0
 
 [lsp.json]              # another language server
 command = "vscode-json-language-server"
@@ -223,7 +249,7 @@ The agents have a window of their own. **AGENT** in the header, or Ctrl+Alt+B, o
 
 ## Keyboard
 
-The command palette (Ctrl+Shift+P) shows every command with its keys. **Open keyboard shortcuts** changes them.
+The command palette (Ctrl+Shift+P) shows every command with its keys. The **Keyboard** page of the Settings window (Ctrl+,) changes them: **Change**, then press the new keys. A two-step chord such as Ctrl+K Ctrl+C, or a shortcut that works only in one part of the window, is written in the file: **Open keyboard shortcuts**.
 
 ## Where things are kept
 

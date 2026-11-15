@@ -50,6 +50,7 @@ mod scm;
 mod search;
 mod session;
 mod settings;
+mod settings_ui;
 mod tasks;
 mod terminal;
 mod testrun;

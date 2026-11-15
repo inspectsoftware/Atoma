@@ -136,7 +136,7 @@
    - **Not supported:** grammars in plist format (3 of 66 grammar files in research 0010's sample).
 
 8. **Colour themes.** A theme from an installed extension (`contributes.themes`) recolours the code view. The rest of AtomaCode keeps its own design (ADR 0015).
-   - **Choosing one:** the Extensions view lists each theme under its extension with **Use**; the one in use reads `IN USE`. **Use AtomaCode's colours** at the top goes back. The choice is kept in `colour-theme.toml` in the config folder, by extension id and label. It is not a settings key: AtomaCode does not rewrite the user's settings file.
+   - **Choosing one:** the Extensions view lists each theme under its extension with **Use**; the one in use reads `IN USE`. **Use AtomaCode's colours** at the top goes back. The choice is kept in `colour-theme.toml` in the config folder, by extension id and label. It is not a settings key. (When this was decided AtomaCode never wrote the user's settings file. Since ADR 0023 the Settings window does, and its Appearance page lists the themes too; the choice still lives in `colour-theme.toml`.)
    - **What it sets** (`theme::Code`, read only by the code view):
      - the sheet's background, foreground, current line, selection and line numbers, from `editor.background`, `editor.foreground`, `editor.lineHighlightBackground`, `editor.selectionBackground` and `editorLineNumber.foreground`. A colour with alpha is laid on the background;
      - a grammar's tokens: each takes the theme's own colour and italics, matched by the engine as VS Code matches them;

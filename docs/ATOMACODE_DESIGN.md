@@ -981,10 +981,10 @@ Added 2026-11-12.
 
 ### 4.22 Settings, keymap, workspace trust and sessions
 
-Added 2026-11-12 (roadmap M3, ADR 0007). There is no settings UI: settings are TOML files opened in the editor.
+Added 2026-11-12 (roadmap M3, ADR 0007). Settings are TOML files. Since 2026-11-15 the Settings window (§4.36, ADR 0023) writes them too; the files can still be opened in the editor.
 
 **Files.**
-- `Open settings` (Ctrl+,) and `Open keyboard shortcuts` open `settings.toml` and `keymap.toml` in the config folder. `Open folder settings` opens the folder's `.atomacode/settings.toml`. A missing file is created from a commented template first.
+- `Open settings file` and `Open keyboard shortcuts` open `settings.toml` and `keymap.toml` in the config folder. `Open folder settings` opens the folder's `.atomacode/settings.toml`. A missing file is created from a commented template first. (`Open settings`, Ctrl+,, opened the file until 2026-11-15; it now opens the window.)
 - Saving any of them applies it at once; so does an edit made outside AtomaCode.
 
 **Problems.** A mistake in one of these files adds a row to the AtomaCode Output channel (§4.13) and the log file: `{file}:{line}: {message}`. A new error also shows the status `{file} has a problem. See Output › AtomaCode.` in error colour.
@@ -1667,6 +1667,62 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 
 **Status messages:** `Deleted the thread`; `Couldn't delete the thread: {error}`.
 
+### 4.36 The Settings window (ADR 0023, owner request, 2026-11-15)
+
+**Status:** built on 2026-11-15, from the owner's direction ("a window opens with every setting you'd need for customization or the IDE itself"). The pages and the layout are the builder's first cut and wait for the owner's review.
+
+**The window.** A second OS window titled `AtomaCode Settings`, with AtomaCode's icon.
+- It opens 880 × 640 and is never smaller than 640 × 400. It is not kept in the session.
+- `Open settings` (Ctrl+,, File menu) opens it in front and closes it. Inside, the same shortcut closes it, and so does Esc while no field has the focus.
+- Where a second window can't be opened, egui shows it as a floating window inside the main one.
+
+```
++----------------+--------------------------------------------------------------+
+| [Search settings]| Appearance                                        (17px semibold)
+|                |--------------------------------------------------------------|
+| | Appearance   | Light or dark                                (13px semibold) |
+|   Editor       | AtomaCode's own look. It is read when…     (12px secondary) |
+|   Saving       | [AS THE SYSTEM] [LIGHT] [DARK]                               |
+|   Languages    |--------------------------------------------------------------|
+|   Terminal     | Zoom                                                         |
+|   Agents       | The size of everything in the window.                        |
+|   Keyboard     | [−] 1.0 × [+]                                                |
+|   Trust        |--------------------------------------------------------------|
+|   About        | …                                                            |
++----------------+--------------------------------------------------------------+
+| A change is saved at once, to settings.toml.                                  |  24
++--------------------------------------------------------------------------------+
+```
+
+**Page column** (left; 190px; bg.panel; 12px padding).
+- **Search field** at the top, hint `Search settings`.
+- **A row per page,** 26px: the name in 13px at x 10. The chosen page has a bg.pill fill, a 2px accent bar at its left edge and text.primary; the others are text.secondary, with bg.raised on hover. A click chooses the page and empties the search.
+- Pages, in order: `Appearance`, `Editor`, `Saving`, `Languages`, `Terminal`, `Agents`, `Keyboard`, `Trust`, `About`.
+
+**The page** (right; bg.surface; it scrolls).
+- **Title:** the page's name in 17px semibold, padding 20 × 10.
+- **A setting** is a block between 1px line.hairline rules, padding 20 × 10: its name in 13px semibold text.primary, one sentence in 12px text.secondary, then its control.
+  - **A switch** for on or off: 30 × 16, square. On: accent track, a 12px bg.code knob at the right. Off: bg.pill track, a text.muted knob at the left. The focus ring when focused.
+  - **A row of pills** for one of a few values: the value in use is the primary pill, the others outlined.
+  - **A stepper** for a number: `−`, the value with its unit in 13px mono, `+`. A pill that would leave the range is disabled.
+  - **A text field,** 360px, in 13px mono, with the default as its hint. It is written when the field loses the focus.
+  - **`This folder's own settings file sets this, and wins here.`** in 12px warn, under the control, when the open folder's file has the key.
+- **With a search,** the page shows every setting whose name, sentence, key or page matches, each under its page's micro label, and a count: `{n} settings`, `1 setting`, `No setting matches`.
+- **A settings file that can't be read:** the micro label `SETTINGS.TOML HAS A MISTAKE` in error, `Line {n}: {message}`, `Until it is fixed in the file, nothing here can be changed.`, and the outlined pill `OPEN SETTINGS.TOML`. Keyboard, Trust and About stay.
+
+**What each page adds below its settings.**
+- **Appearance:** `Colour theme of the code`: a row per theme of the installed extensions, with the pill `USE` (or a disabled `IN USE`), the theme's name and its extension's; first `AtomaCode's colours`. With no theme installed: `No installed extension has a colour theme. The Extensions view finds them.`
+- **Languages:** `Language servers`: a block per server: its switch, its name in 13px semibold, `not installed` in 12px warn when its program is not on `PATH`; then its command line in 12px mono text.secondary and its file endings in 12px text.muted.
+- **Terminal:** a note that the shell's arguments are `args` under `[terminal]` in the file.
+- **Agents:** each agent's name, with `not installed` when so, and its command line in 12px mono; then the pill `OPEN SETTINGS.TOML`.
+- **Keyboard:** a filter field (`Filter commands`), a sentence on what `Change` does, the pill `OPEN KEYMAP.TOML`, then a 38px row per command: its title at the left; at the right its keys in 12px mono (`—` for none), a ghost `RESET` when `keymap.toml` changed them, and the outlined pill `CHANGE`.
+  - **`CHANGE`** turns to `CANCEL`, and the row says `Press the new shortcut. Esc leaves it as it is.` in 12px accent. A press with no Ctrl or Alt that is no function key is refused: `Hold Ctrl or Alt with it, or use a function key.`
+  - A row whose keys another command has too: `The same keys also mean: {titles}.` in 12px warn.
+- **Trust:** what trust allows, in one sentence; `{folder} is trusted.` or, in warn, `{folder} is not trusted.` with the pill `TRUST THIS FOLDER`; then the micro label `TRUSTED FOLDERS · {n}` and a row per folder: the pill `STOP TRUSTING` and the folder in 12px mono.
+- **About:** `AtomaCode {version}`; a row per file (`Settings`, `This folder's settings`, `Keyboard shortcuts`) with the pill `OPEN`, which shows the file in the main window; then the settings folder and the state folder in 12px mono.
+
+**Footer,** 24px, bg.panel: `A change is saved at once, to settings.toml.` in 12px text.muted, or what the last change said: text.secondary, or the error colour for an error (`…: the file has a mistake: …`, `Couldn't write …`).
+
 ---
 
 ## 5. States
@@ -1767,7 +1823,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Keys | Action |
 |---|---|
 | Ctrl+Shift+P | Command palette (§4.20) |
-| Ctrl+, | Open settings (§4.22) |
+| Ctrl+, | Open settings: the Settings window (§4.36) |
 | Ctrl+P | **M2b.** Go to file (§4.24) |
 | Ctrl+G | **M2b.** Go to line (§4.25) |
 | Ctrl+Shift+F | **M2b.** Show the Search view and focus its query (§4.23) |

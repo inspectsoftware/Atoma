@@ -284,7 +284,28 @@ pub struct App {
     /// when an install has been running in a terminal, with the last look for its program.
     install_offer: Option<String>,
     install_watch: Option<(Instant, Instant)>,
+    /// The Settings window (ADR 0023, §4.36): whether it is open, whether to bring it to the
+    /// front, and its own state.
+    show_settings: bool,
+    settings_front: bool,
+    settings_view: crate::settings_ui::View,
+    /// What it shows, gathered when the settings load: the user's and the folder's files as
+    /// written, what is wrong with the user's, the language servers, the agents (name,
+    /// command line, found on `PATH`) and the trust list.
+    user_table: toml::Table,
+    folder_table: toml::Table,
+    user_problem: Option<String>,
+    server_rows: Vec<crate::settings_ui::Server>,
+    agent_rows: Vec<(String, String, bool)>,
+    trusted_folders: Vec<String>,
+    /// The `[window] zoom` last given to egui. Only a change of the setting is applied, so
+    /// Ctrl+Plus and Ctrl+Minus keep working in between.
+    zoom: f32,
 }
+
+/// The Settings window's size when it opens, and its least size.
+const SETTINGS_WINDOW: [f32; 2] = [880.0, 640.0];
+const SETTINGS_WINDOW_MIN: [f32; 2] = [640.0, 400.0];
 
 /// Where deleted files go, by its name on this OS.
 #[cfg(windows)]
@@ -398,6 +419,16 @@ impl App {
             ask_trust: false,
             install_offer: None,
             install_watch: None,
+            show_settings: false,
+            settings_front: false,
+            settings_view: Default::default(),
+            user_table: Default::default(),
+            folder_table: Default::default(),
+            user_problem: None,
+            server_rows: Vec::new(),
+            agent_rows: Vec::new(),
+            trusted_folders: Vec::new(),
+            zoom: 1.0,
         };
         if let Some(config) = &app.config {
             // The folder must exist to be watched; edits to its files apply live.
@@ -437,7 +468,32 @@ impl App {
             .map(|c| c.join(settings::SETTINGS_FILE));
         let ws = root.as_deref().map(settings::workspace_file);
         let (s, mut problems) = settings::load(user.as_deref(), ws.as_deref(), self.trusted);
+        // What every code view follows (ADR 0023). The zoom is given to egui in `ui`.
+        theme::set_code_size(s.font_size);
+        crate::editing::set_default_indent(s.indent.spaces());
+        self.editors.options = crate::code_view::ViewOptions {
+            line_numbers: s.line_numbers,
+            highlight_line: s.highlight_line,
+            auto_close: s.auto_close,
+        };
+        self.editors.tidy = (s.trim_trailing_whitespace, s.final_newline);
         self.settings = s;
+        // The files as written, for the Settings window.
+        let (table, problem) = user
+            .as_deref()
+            .map(settings::read_table)
+            .unwrap_or_default();
+        self.user_table = table;
+        self.user_problem = problem.map(|p| format!("Line {}: {}", p.line, p.message));
+        self.folder_table = ws
+            .as_deref()
+            .map(|w| settings::read_table(w).0)
+            .unwrap_or_default();
+        self.trusted_folders = self
+            .config
+            .as_deref()
+            .map(settings::trusted_folders)
+            .unwrap_or_default();
         if let Some(c) = &self.config {
             let file = c.join(settings::KEYMAP_FILE);
             let text = match settings::read_optional(&file) {
@@ -470,6 +526,17 @@ impl App {
         self.problems = problems;
         // The agents (ADR 0011 decision 8): a bad entry is skipped and reported once.
         let (agents, problems) = crate::agent::from_settings(self.settings.agents.as_ref());
+        let line = |program: &str, args: &[String]| {
+            std::iter::once(program)
+                .chain(args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        self.agent_rows = agents
+            .list
+            .iter()
+            .map(|a| (a.name.clone(), line(&a.program, &a.args), true))
+            .collect();
         self.agent.set_agents(agents);
         let fresh: Vec<String> = problems
             .iter()
@@ -491,13 +558,54 @@ impl App {
             .as_deref()
             .map(crate::ext::allowed)
             .unwrap_or_default();
+        // The Settings window's list: the settings' own servers, those turned off, then the
+        // extensions'.
+        let dotted = |endings: &mut dyn Iterator<Item = &String>| {
+            endings
+                .map(|x| format!(".{x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut rows: Vec<crate::settings_ui::Server> = lsp
+            .servers
+            .iter()
+            .map(|s| crate::settings_ui::Server {
+                name: s.name.clone(),
+                line: line(&s.command, &s.args),
+                files: dotted(&mut s.extensions.iter()),
+                on: true,
+                found: true,
+            })
+            .collect();
+        rows.extend(lsp.off.iter().map(|name| crate::settings_ui::Server {
+            name: name.clone(),
+            line: String::new(),
+            files: String::new(),
+            on: false,
+            found: true,
+        }));
         for (e, p) in self.startable(crate::ext::ProgramKind::Server) {
             let mut files = crate::ext::files_of(p, &self.extensions);
+            // One that the settings turned off is listed with what it would run.
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|r| r.name == p.name && r.line.is_empty())
+            {
+                row.line = p.line();
+                row.files = dotted(&mut files.iter().map(|f| &f.0));
+            }
             files.retain(|(x, _)| !lsp.servers.iter().any(|s| s.extensions.contains(x)));
             let named = lsp.off.contains(&p.name) || lsp.servers.iter().any(|s| s.name == p.name);
             if files.is_empty() || named {
                 continue;
             }
+            rows.push(crate::settings_ui::Server {
+                name: p.name.clone(),
+                line: p.line(),
+                files: dotted(&mut files.iter().map(|f| &f.0)),
+                on: true,
+                found: true,
+            });
             lsp.servers.push(crate::lsp::ServerSpec {
                 name: p.name.clone(),
                 label: p.name.clone(),
@@ -535,6 +643,25 @@ impl App {
             self.log_text(Level::Error, format!("Settings: {p}"));
         }
         self.lsp_problems = problems;
+        self.server_rows = rows;
+        if self.show_settings {
+            self.find_programs();
+        }
+    }
+
+    /// Looks on `PATH` for each language server and agent the Settings window lists. Only
+    /// while the window is open: it is some two hundred file checks per program.
+    fn find_programs(&mut self) {
+        let found = |line: &str| {
+            let program = line.split_whitespace().next().unwrap_or_default();
+            program.is_empty() || crate::proc::find(program).is_some()
+        };
+        for s in &mut self.server_rows {
+            s.found = found(&s.line);
+        }
+        for a in &mut self.agent_rows {
+            a.2 = found(&a.1);
+        }
     }
 
     /// Reads the installed extensions (ADR 0020) and gives their languages to the editors.
@@ -2880,6 +3007,13 @@ impl App {
             }
             Command::TrustFolder => self.trust_folder(),
             Command::OpenSettings => {
+                self.show_settings = !self.show_settings;
+                if self.show_settings {
+                    self.settings_front = true;
+                    self.find_programs();
+                }
+            }
+            Command::OpenSettingsFile => {
                 let p = self
                     .config
                     .as_ref()
@@ -4144,6 +4278,133 @@ impl App {
         }
     }
 
+    /// The Settings window (§4.36, ADR 0023): a second OS window drawn from this frame, as
+    /// the agent window is.
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        use crate::settings_ui::{Action, Data, File};
+        let id = egui::ViewportId::from_hash_of("settings");
+        let builder = egui::ViewportBuilder::default()
+            .with_title("AtomaCode Settings")
+            .with_inner_size(SETTINGS_WINDOW)
+            .with_min_inner_size(SETTINGS_WINDOW_MIN)
+            .with_icon(self.icon.clone());
+        if std::mem::take(&mut self.settings_front) {
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
+        }
+        let (close, actions) = ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            let ctx = ui.ctx().clone();
+            // The window's own keys: its shortcut closes it, and so does Esc when no field
+            // has the focus. Not while a shortcut is being recorded: that press is the answer.
+            let recording = self.settings_view.recording();
+            let key = self.keymap.keys_for(Command::OpenSettings);
+            let toggled = !recording
+                && key
+                    .and_then(|k| k.first())
+                    .is_some_and(|k| ctx.input_mut(|i| i.consume_shortcut(k)));
+            let data = Data {
+                user: &self.user_table,
+                folder: &self.folder_table,
+                problem: self.user_problem.as_deref(),
+                keymap: &self.keymap,
+                extensions: &self.extensions,
+                colour_theme: self.colour_theme.as_ref(),
+                servers: &self.server_rows,
+                agents: &self.agent_rows,
+                trusted: &self.trusted_folders,
+                open: self
+                    .folder
+                    .as_ref()
+                    .map(|f| (f.name.as_str(), self.trusted)),
+                folders: [self.config.as_ref(), self.state.as_ref()],
+            };
+            let actions = self.settings_view.ui(ui, &data);
+            let esc = !recording
+                && ctx.memory(|m| m.focused().is_none())
+                && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            let close = toggled || esc || ctx.input(|i| i.viewport().close_requested());
+            (close, actions)
+        });
+        if close {
+            self.show_settings = false;
+        }
+        for action in actions {
+            // What the change said, for the window's own footer.
+            let said = match action {
+                Action::Set(key, value) => self
+                    .write_setting(&key, value.as_ref())
+                    .err()
+                    .map(|e| (e, true)),
+                Action::Bind(id, keys) => self.rebind(id, keys.as_ref()).err().map(|e| (e, true)),
+                Action::UseTheme(choice) => {
+                    self.use_theme(choice);
+                    self.status.as_ref().map(|(s, _)| (s.text.clone(), s.error))
+                }
+                Action::Trust => {
+                    self.trust_folder();
+                    self.status.as_ref().map(|(s, _)| (s.text.clone(), s.error))
+                }
+                Action::Untrust(folder) => {
+                    let done = self
+                        .config
+                        .as_deref()
+                        .map(|c| settings::untrust(c, &folder));
+                    self.reload_settings();
+                    match done {
+                        Some(Err(e)) => {
+                            Some((format!("Couldn't change the trust list: {e}"), true))
+                        }
+                        _ => Some((format!("{folder} is no longer trusted."), false)),
+                    }
+                }
+                Action::Open(file) => {
+                    self.run(
+                        match file {
+                            File::Settings => Command::OpenSettingsFile,
+                            File::FolderSettings => Command::OpenWorkspaceSettings,
+                            File::Keymap => Command::OpenKeymap,
+                        },
+                        ctx,
+                    );
+                    self.main_front = true;
+                    None
+                }
+            };
+            self.settings_view.message = said;
+        }
+    }
+
+    /// Writes one key of the user's `settings.toml` (ADR 0023) and applies it at once.
+    fn write_setting(&mut self, key: &str, value: Option<&settings::Value>) -> Result<(), String> {
+        let config = self
+            .config
+            .as_ref()
+            .ok_or("There is no settings folder on this system.")?;
+        settings::write_key(&config.join(settings::SETTINGS_FILE), key, value)?;
+        self.reload_settings();
+        Ok(())
+    }
+
+    /// Gives the command `id` these keys in the user's `keymap.toml`, or its default keys
+    /// back for `None`, and applies it at once.
+    fn rebind(&mut self, id: &str, keys: Option<&egui::KeyboardShortcut>) -> Result<(), String> {
+        let config = self
+            .config
+            .as_ref()
+            .ok_or("There is no settings folder on this system.")?;
+        let file = config.join(settings::KEYMAP_FILE);
+        let name = file.display();
+        let text = settings::read_optional(&file)
+            .map_err(|p| format!("{name}: {}", p.message))?
+            .unwrap_or_else(|| settings::KEYMAP_TEMPLATE.to_owned());
+        let text = crate::commands::rebind(&text, id, keys).map_err(|e| format!("{name}: {e}"))?;
+        std::fs::create_dir_all(config)
+            .map_err(|e| format!("Couldn't create {}: {e}", config.display()))?;
+        crate::files::write_atomic(&file, text.as_bytes())
+            .map_err(|e| format!("Couldn't write {name}: {e}"))?;
+        self.reload_settings();
+        Ok(())
+    }
+
     /// `Delete thread…`'s confirmation (§4.35), in the agent window.
     fn confirm_thread_ui(&mut self, ctx: &egui::Context) {
         let Some((path, title)) = self.confirm_thread.clone() else {
@@ -4477,6 +4738,13 @@ impl eframe::App for App {
 
         if self.show_agent {
             self.agent_window(&ctx);
+        }
+        if self.zoom != self.settings.zoom {
+            self.zoom = self.settings.zoom;
+            ctx.set_zoom_factor(self.zoom);
+        }
+        if self.show_settings {
+            self.settings_window(&ctx);
         }
         if let Some(path) = self.agent_save.take()
             && self.editors.open(&path).is_ok()

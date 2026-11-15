@@ -463,10 +463,10 @@ impl Terminal {
     /// Draws the terminal in `rect` and handles its input. A Ctrl+Click on a `path:line`
     /// comes back as the place to open.
     pub fn ui(&mut self, ui: &mut Ui, rect: Rect) -> Option<TermAction> {
-        let font = theme::mono(theme::CODE_SIZE - 1.0);
+        let font = theme::mono(theme::code_size() - 1.0);
         let cell = (
             ui.fonts_mut(|f| f.glyph_width(&font, '0')),
-            theme::CODE_LINE - 2.0,
+            theme::code_line() - 2.0,
         );
         let cols = ((rect.width() - 2.0 * PAD) / cell.0).floor().max(2.0) as usize;
         let rows = ((rect.height() - 2.0 * PAD) / cell.1).floor().max(1.0) as usize;

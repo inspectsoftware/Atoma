@@ -25,7 +25,10 @@ use crate::editing;
 use crate::luau::{self, LexState, Tok};
 use crate::theme;
 
-const LINE_H: f32 = theme::CODE_LINE;
+/// The height of a line of code, from `[editor] font_size`.
+fn line_h() -> f32 {
+    theme::code_line()
+}
 /// Space above the first line, and between the gutter and the text (§3.4).
 const MARGIN: f32 = 8.0;
 /// The jump-marker lane at the gutter's left edge.
@@ -135,6 +138,29 @@ pub struct CodeView {
     queued: Vec<Event>,
     /// The tab stops of the snippet last inserted, while the caret is still in it (§4.28).
     pub snippet: Option<editing::Stops>,
+    pub options: ViewOptions,
+}
+
+/// What a view follows from the `[editor]` settings (ADR 0023). The editors give every view
+/// the settings' values before it is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewOptions {
+    /// The numbers in the gutter.
+    pub line_numbers: bool,
+    /// The band on the caret's line.
+    pub highlight_line: bool,
+    /// An opening bracket or quote adds its closer (§4.29).
+    pub auto_close: bool,
+}
+
+impl Default for ViewOptions {
+    fn default() -> Self {
+        ViewOptions {
+            line_numbers: true,
+            highlight_line: true,
+            auto_close: true,
+        }
+    }
 }
 
 /// What other parts of AtomaCode draw over the code.
@@ -234,6 +260,7 @@ impl CodeView {
             shrink: false,
             queued: Vec::new(),
             snippet: None,
+            options: ViewOptions::default(),
         }
     }
 
@@ -396,7 +423,7 @@ impl CodeView {
         self.preferred_x = None;
         let row = self.folds.row_of(l);
         self.scroll.1 =
-            Some((row as f32 * LINE_H + MARGIN - (self.view_size.y - LINE_H) / 2.0).max(0.0));
+            Some((row as f32 * line_h() + MARGIN - (self.view_size.y - line_h()) / 2.0).max(0.0));
         l + 1
     }
 
@@ -414,9 +441,14 @@ impl CodeView {
     /// Shows the code view in the remaining space of `ui`.
     pub fn show(&mut self, ui: &mut Ui, doc: &mut Document) -> Response {
         self.sync(doc);
-        let font = theme::mono(theme::CODE_SIZE);
+        let font = theme::mono(theme::code_size());
         let advance = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
-        let digits = (doc.rope().len_lines().ilog10() + 1).max(3) as f32;
+        // Without line numbers the gutter keeps its marks and the fold chevrons.
+        let digits = if self.options.line_numbers {
+            (doc.rope().len_lines().ilog10() + 1).max(3) as f32
+        } else {
+            0.0
+        };
         let gutter_w = LANE + 8.0 + digits * advance + 8.0 + CHEVRON_W;
         let mut area = ScrollArea::both().id_salt(self.id).auto_shrink([false; 2]);
         if let Some(x) = self.scroll.0.take() {
@@ -598,7 +630,7 @@ impl CodeView {
     fn char_at_x(&mut self, ui: &Ui, rope: &Rope, l: usize, x: f32, font: &FontId) -> usize {
         let g = self.galley(ui, rope, l, font);
         let lr = line_range(rope, l);
-        let col = g.cursor_from_pos(vec2(x, LINE_H / 2.0)).index.0;
+        let col = g.cursor_from_pos(vec2(x, line_h() / 2.0)).index.0;
         (lr.start + col).min(lr.end)
     }
 
@@ -611,7 +643,7 @@ impl CodeView {
     /// The line on the row at `y` from the text origin.
     fn line_at_y(&self, rope: &Rope, y: f32) -> usize {
         let last = self.folds.rows(rope.len_lines()) - 1;
-        let row = ((y / LINE_H).floor().max(0.0) as usize).min(last);
+        let row = ((y / line_h()).floor().max(0.0) as usize).min(last);
         self.folds.line_of(row)
     }
 
@@ -626,7 +658,7 @@ impl CodeView {
         let n_rows = self.folds.rows(doc.rope().len_lines());
         let size = vec2(
             (m.text_x + self.max_width + m.advance + MARGIN).max(viewport.width()),
-            (n_rows as f32 * LINE_H + 2.0 * MARGIN).max(viewport.height()),
+            (n_rows as f32 * line_h() + 2.0 * MARGIN).max(viewport.height()),
         );
         let (_, rect) = ui.allocate_space(size);
         let response = ui.interact(rect, self.id, Sense::click_and_drag());
@@ -737,13 +769,13 @@ impl CodeView {
             text,
             egui::TextFormat {
                 font_id: m.font.clone(),
-                line_height: Some(LINE_H),
+                line_height: Some(line_h()),
                 ..Default::default()
             },
         );
         job.wrap.max_width = f32::INFINITY;
         let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let top = origin + vec2(0.0, rows.start as f32 * LINE_H);
+        let top = origin + vec2(0.0, rows.start as f32 * line_h());
         egui::text_selection::accesskit_text::update_accesskit_for_text_widget(
             ctx,
             self.id,
@@ -772,7 +804,7 @@ impl CodeView {
         // Dragging past an edge: aim at most 3 lines beyond it and keep repainting, so the
         // view scrolls while the mouse is held still (§4.29).
         if r.is_pointer_button_down_on() && !pressed {
-            let clip = ui.clip_rect().expand2(vec2(3.0 * LINE_H, 3.0 * LINE_H));
+            let clip = ui.clip_rect().expand2(vec2(3.0 * line_h(), 3.0 * line_h()));
             if !ui.clip_rect().contains(p) {
                 p = clip.clamp(p);
                 ui.ctx().request_repaint();
@@ -896,7 +928,9 @@ impl CodeView {
                             };
                             let texty: &dyn Fn(usize) -> bool = &texty;
                             let luau = self.indent == editing::Indent::Luau;
-                            if !editing::type_char(doc, c, now, (!luau).then_some(texty)) {
+                            if !self.options.auto_close
+                                || !editing::type_char(doc, c, now, (!luau).then_some(texty))
+                            {
                                 doc.insert(&t, now);
                             }
                             // The last char of `end`, `else`, `until` or a closing bracket.
@@ -1086,7 +1120,7 @@ impl CodeView {
             Key::ArrowUp => self.vertical(ui, doc, -1, extend, font),
             Key::ArrowDown => self.vertical(ui, doc, 1, extend, font),
             Key::PageUp | Key::PageDown => {
-                let page = ((self.view_size.y / LINE_H) as isize - 1).max(1);
+                let page = ((self.view_size.y / line_h()) as isize - 1).max(1);
                 let dir = if key == Key::PageUp { -page } else { page };
                 self.vertical(ui, doc, dir, extend, font);
             }
@@ -1143,11 +1177,11 @@ impl CodeView {
         let l = rope.char_to_line(head);
         let col = head.min(line_range(rope, l).end) - rope.line_to_char(l);
         let x = m.text_x + self.x_of(ui, rope, l, col, &m.font);
-        let y = MARGIN + self.folds.row_of(l) as f32 * LINE_H;
+        let y = MARGIN + self.folds.row_of(l) as f32 * line_h();
         if y < viewport.min.y {
             self.scroll.1 = Some((y - MARGIN).max(0.0));
-        } else if y + LINE_H > viewport.max.y {
-            self.scroll.1 = Some(y + LINE_H + MARGIN - viewport.height());
+        } else if y + line_h() > viewport.max.y {
+            self.scroll.1 = Some(y + line_h() + MARGIN - viewport.height());
         }
         if x < viewport.min.x + m.text_x {
             self.scroll.0 = Some((x - m.text_x - 4.0 * m.advance).max(0.0));
@@ -1176,8 +1210,8 @@ impl CodeView {
         let rope = doc.rope();
         // Rows on screen, each showing one unfolded line (§4.29).
         let n_rows = self.folds.rows(rope.len_lines());
-        let first = ((viewport.min.y - MARGIN) / LINE_H).floor().max(0.0) as usize;
-        let end = (((viewport.max.y - MARGIN) / LINE_H).ceil().max(0.0) as usize).min(n_rows);
+        let first = ((viewport.min.y - MARGIN) / line_h()).floor().max(0.0) as usize;
+        let end = (((viewport.max.y - MARGIN) / line_h()).ceil().max(0.0) as usize).min(n_rows);
         self.markers.clear();
         let primary = doc.selections().primary();
         let primary_line = rope.char_to_line(primary.head);
@@ -1186,20 +1220,20 @@ impl CodeView {
             .then(|| editing::matching_bracket(rope, primary.head, |p| self.in_text(rope, p)))
             .flatten();
         let tx = rect.min.x + m.text_x;
-        let band = |y: f32, x: Range<f32>| Rect::from_x_y_ranges(x.start..=x.end, y..=y + LINE_H);
+        let band = |y: f32, x: Range<f32>| Rect::from_x_y_ranges(x.start..=x.end, y..=y + line_h());
         let mut caret_rect = None;
         let mut widest: f32 = 0.0;
 
         for row in first..end {
             let l = self.folds.line_of(row);
-            let y = rect.min.y + MARGIN + row as f32 * LINE_H;
+            let y = rect.min.y + MARGIN + row as f32 * line_h();
             if self.decorations.stopped == Some(l) {
                 // Where the debugged program is stopped.
                 let tint = theme::ACCENT().gamma_multiply(0.18);
                 painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, tint);
             } else if jump_line == Some(l) {
                 painter.rect_filled(band(y, clip.left()..clip.right()), 0.0, theme::CODE_JUMP());
-            } else if focused && l == primary_line {
+            } else if focused && l == primary_line && self.options.highlight_line {
                 painter.rect_filled(
                     band(y, clip.left()..clip.right()),
                     0.0,
@@ -1237,7 +1271,7 @@ impl CodeView {
                 let x0 = x_at(h.start.clamp(lr.start, lr.end));
                 let x1 = x_at(h.end.clamp(lr.start, lr.end)).max(x0 + 2.0);
                 painter.rect_stroke(
-                    Rect::from_x_y_ranges(tx + x0..=tx + x1, y + 1.0..=y + LINE_H - 1.0),
+                    Rect::from_x_y_ranges(tx + x0..=tx + x1, y + 1.0..=y + line_h() - 1.0),
                     0.0,
                     egui::Stroke::new(1.0, theme::WARN().gamma_multiply(0.6)),
                     egui::StrokeKind::Inside,
@@ -1249,7 +1283,7 @@ impl CodeView {
                     painter.rect_stroke(
                         Rect::from_x_y_ranges(
                             tx + x_at(p)..=tx + x_at(p + 1),
-                            y + 1.0..=y + LINE_H - 1.0,
+                            y + 1.0..=y + line_h() - 1.0,
                         ),
                         2.0,
                         egui::Stroke::new(1.0, theme::TEXT_MUTED()),
@@ -1262,7 +1296,7 @@ impl CodeView {
             if self.folds.is_folded_header(l) {
                 let r = Rect::from_min_size(
                     pos2(tx + g.size().x + 6.0, y + 3.0),
-                    vec2(22.0, LINE_H - 6.0),
+                    vec2(22.0, line_h() - 6.0),
                 );
                 painter.rect_filled(r, 0.0, theme::BG_RAISED());
                 painter.text(
@@ -1294,7 +1328,7 @@ impl CodeView {
                     &painter,
                     tx + x0,
                     tx + x1.max(x0 + 4.0),
-                    y + LINE_H - 4.0,
+                    y + line_h() - 4.0,
                     *colour,
                 );
             }
@@ -1304,7 +1338,7 @@ impl CodeView {
                         continue;
                     }
                     let x = tx + x_at(s.head.min(lr.end));
-                    let caret = Rect::from_min_size(pos2(x - 1.0, y), vec2(2.0, LINE_H));
+                    let caret = Rect::from_min_size(pos2(x - 1.0, y), vec2(2.0, line_h()));
                     painter.rect_filled(caret, 0.0, theme::ACCENT());
                     if *s == primary {
                         caret_rect = Some(caret);
@@ -1323,7 +1357,7 @@ impl CodeView {
         if let (Some(t), Some(c)) = (&self.preedit, caret_rect) {
             let ink = theme::code(theme::Code::Foreground);
             let g = painter.layout_no_wrap(t.clone(), m.font.clone(), ink);
-            let r = Rect::from_min_size(c.min, vec2(g.size().x + 2.0, LINE_H));
+            let r = Rect::from_min_size(c.min, vec2(g.size().x + 2.0, line_h()));
             painter.rect_filled(r, 0.0, theme::code(theme::Code::Background));
             painter.galley(pos2(r.min.x + 1.0, r.min.y), g, ink);
             painter.hline(r.x_range(), r.bottom() - 2.0, egui::Stroke::new(1.0, ink));
@@ -1336,7 +1370,7 @@ impl CodeView {
             .is_some_and(|p| gutter.contains(p));
         for row in first..end {
             let l = self.folds.line_of(row);
-            let y = rect.min.y + MARGIN + row as f32 * LINE_H;
+            let y = rect.min.y + MARGIN + row as f32 * line_h();
             if self.decorations.stopped == Some(l) {
                 let tint = theme::ACCENT().gamma_multiply(0.18);
                 painter.rect_filled(
@@ -1352,13 +1386,13 @@ impl CodeView {
                     theme::CODE_JUMP(),
                 );
                 painter.rect_filled(
-                    Rect::from_min_size(pos2(clip.left(), y), vec2(LANE - 1.0, LINE_H)),
+                    Rect::from_min_size(pos2(clip.left(), y), vec2(LANE - 1.0, line_h())),
                     0.0,
                     theme::ERROR(),
                 );
                 theme::ERROR()
             } else if l == primary_line {
-                if focused {
+                if focused && self.options.highlight_line {
                     painter.rect_filled(
                         band(y, gutter.x_range().min..gutter.x_range().max),
                         0.0,
@@ -1369,20 +1403,22 @@ impl CodeView {
             } else {
                 theme::code(theme::Code::Gutter)
             };
-            painter.text(
-                pos2(gutter.right() - CHEVRON_W - 8.0, y + LINE_H / 2.0),
-                Align2::RIGHT_CENTER,
-                (l + 1).to_string(),
-                m.font.clone(),
-                colour,
-            );
+            if self.options.line_numbers {
+                painter.text(
+                    pos2(gutter.right() - CHEVRON_W - 8.0, y + line_h() / 2.0),
+                    Align2::RIGHT_CENTER,
+                    (l + 1).to_string(),
+                    m.font.clone(),
+                    colour,
+                );
+            }
             // Fold chevrons: always on a folded header, on the others while the mouse is over
             // the gutter.
             let folded = self.folds.is_folded_header(l);
             if folded || (over_gutter && self.starts_fold(rope, l)) {
                 chevron(
                     &painter,
-                    pos2(gutter.right() - CHEVRON_W / 2.0, y + LINE_H / 2.0),
+                    pos2(gutter.right() - CHEVRON_W / 2.0, y + line_h() / 2.0),
                     folded,
                 );
             }
@@ -1398,7 +1434,7 @@ impl CodeView {
                     ));
                 } else {
                     painter.rect_filled(
-                        Rect::from_min_size(pos2(x, y + 1.0), vec2(3.0, LINE_H - 2.0)),
+                        Rect::from_min_size(pos2(x, y + 1.0), vec2(3.0, line_h() - 2.0)),
                         0.0,
                         mark.colour(),
                     );
@@ -1406,7 +1442,7 @@ impl CodeView {
             }
             // The debugger's marks cover the others in that place: a filled circle for a
             // breakpoint, an arrow for the line the program is stopped at.
-            let lane = pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0);
+            let lane = pos2(clip.left() + LANE + 4.0, y + line_h() / 2.0);
             let stopped = self.decorations.stopped == Some(l);
             if stopped {
                 painter.add(egui::Shape::convex_polygon(
@@ -1423,7 +1459,7 @@ impl CodeView {
             } else if self.decorations.bulb == Some(l) {
                 // A 6px warn dot in the lane left of the numbers.
                 painter.circle_filled(
-                    pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0),
+                    pos2(clip.left() + LANE + 4.0, y + line_h() / 2.0),
                     3.0,
                     theme::WARN(),
                 );
@@ -1432,7 +1468,7 @@ impl CodeView {
                 // A test's last outcome, in the bulb's place. Each has its own shape, so the
                 // colour is not the only sign: a tick passed, a cross failed, a ring skipped.
                 use crate::testrun::Outcome;
-                let c = pos2(clip.left() + LANE + 4.0, y + LINE_H / 2.0);
+                let c = pos2(clip.left() + LANE + 4.0, y + line_h() / 2.0);
                 match outcome {
                     Outcome::Passed => crate::paint::check(&painter, c, theme::ACCENT(), 1.0),
                     Outcome::Failed => {
@@ -1973,6 +2009,30 @@ mod tests {
         assert_eq!(h.doc.text(), "if x then");
     }
 
+    /// What a view follows from the settings (ADR 0023): no line numbers narrows the gutter
+    /// by their width, and without auto-close a bracket is typed alone.
+    #[test]
+    fn a_view_follows_its_options() {
+        let mut h = Harness::new("local a = 1");
+        let with_numbers = h.view.gutter_w;
+        h.view.options.line_numbers = false;
+        h.view.options.highlight_line = false;
+        h.frame(vec![]);
+        let advance = h
+            .ctx
+            .fonts_mut(|f| f.glyph_width(&theme::mono(theme::code_size()), '0'));
+        assert!((with_numbers - h.view.gutter_w - 3.0 * advance).abs() < 0.01);
+        h.set_caret(11);
+        h.typed("(");
+        assert_eq!(h.doc.text(), "local a = 1()", "the pair, by default");
+        h.view.options.auto_close = false;
+        h.typed("(");
+        assert_eq!(h.doc.text(), "local a = 1(()");
+        // The line height follows the code's size, in the proportion of 20 to 14.
+        assert_eq!(line_h(), theme::code_line());
+        assert_eq!(theme::code_line(), 20.0, "at the default size");
+    }
+
     /// Two views of one document (ADR 0022): each learns of every change, whichever looks
     /// first, and one that fell behind the journal starts again.
     #[test]
@@ -2213,7 +2273,7 @@ mod tests {
         h.frame(vec![]);
         assert!(h.view.folds.is_folded_header(0));
         // A click on the gutter row 1 lands on `end`, the next shown line.
-        let l = h.view.line_at_y(h.doc.rope(), LINE_H + 1.0);
+        let l = h.view.line_at_y(h.doc.rope(), line_h() + 1.0);
         assert_eq!(l, 3);
         // Ctrl+Shift+] on the header opens it.
         h.set_caret(0);
@@ -2293,7 +2353,7 @@ mod tests {
     fn lays_out_only_visible_lines_and_relexes_from_the_edit() {
         let text = crate::bench::luau_file(100_000);
         let mut h = Harness::new(&text);
-        let visible = (400.0 / LINE_H) as usize + 2;
+        let visible = (400.0 / line_h()) as usize + 2;
         assert!(
             h.view.valid <= visible,
             "lexed {} lines at the top",

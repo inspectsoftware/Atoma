@@ -1,6 +1,6 @@
 # Status
 
-**Phase 0: research and architecture.** No compiler code yet. AtomaCode comes first (owner, 2026-11-12): its v1 milestones M1 to M15 are built, and M16, the gap fixes, is in progress (`docs/ROADMAP.md`).
+**Phase 0: research and architecture.** No compiler code yet. AtomaCode comes first (owner, 2026-11-12): its v1 milestones M1 to M15 are built, M16, the gap fixes, is in progress, and M17 and M18 (the agent window; the Settings window, an extension's page and Run for more languages) were added by the owner on 2026-11-15 (`docs/ROADMAP.md`).
 
 ## Done
 
@@ -589,6 +589,32 @@ Record each decision as an ADR in `docs/decisions/`.
     - **DAP is out of v1:** spike S3 found no adapter for rustudio, so it is on the post-v1 list.
     - **Tests:** 224 pass (4 new). They cover parsing and every rule; run order; specs per shell; each matcher; and a task run through the real default shell in a terminal, with output matched and exit codes 0 and 3. 17 ignored. Clippy and fmt are clean.
   - **Owner decisions, 2026-11-15** (`docs/ROADMAP.md`): the gaps get fixed before v1 (M16); the release is on GitHub only and open source; the run with real agents comes last; the agent panel becomes a window of its own, as in T3 Code (M17, not designed yet).
+  - **M18b, the Settings window, 2026-11-15** (ADR 0023; design spec §4.36; the owner's words: "Settings, a window opens with every setting you'd need for customization or the IDE itself").
+    - **The window:** `Open settings` (Ctrl+,) opens a second OS window, `AtomaCode Settings`, drawn as the agent window is. **Open settings file** is the new command for what Ctrl+, did before.
+    - **Nine pages** (`settings_ui.rs`): Appearance, Editor, Saving, Languages, Terminal, Agents, Keyboard, Trust and About, with a search over every setting. A setting is a switch, a row of pills, a stepper or a text field.
+    - **A change is written at once,** one key of the user's `settings.toml` at a time (`settings::with_key`, on `toml_edit`): the other keys, the comments and the order stay. A value equal to its default takes the key out. A file that is not valid TOML is never written over: the window says which line.
+    - **Eight new keys:** `[editor] font_size`, `line_numbers`, `highlight_line`, `auto_close`, `indent`, `trim_trailing_whitespace`, `final_newline`, and `[window] zoom`. Each applies as the file changes.
+      - The code's size is now read at run time (`theme::code_size`, `code_line`) in place of two constants.
+      - Save, Save all and Save as tidy the text first when asked to (`editing::tidied`), as one undo step. Auto-save doesn't.
+    - **Shortcuts:** the Keyboard page lists every command with its keys. `Change` records a press and writes `keymap.toml` (`commands::rebind`); `Reset` gives the default back; a row says when another command has the same keys.
+    - **Language servers:** each one has a switch (`[lsp.<name>] enabled`), its command line, and `not installed` when its program is not on `PATH`.
+    - **Trust:** `Stop trusting` takes a folder out of the trust list (`settings::untrust`).
+    - **Dependency:** `toml_edit` 0.25.19 is now a direct one. It was in the lock file already (through the proc macros of `zbus` and `num_enum`) and shares `toml`'s parser; `Cargo.lock` gained two lines and no crate.
+    - **Tests:** 322 pass (11 new), 29 ignored, plus 2 integration tests. Clippy and fmt are clean. The new ones cover: the new keys loading and staying in range; one key written with the rest of the file kept (a comment, a new table, an inline table, a removal, a broken file); a write to a real file from the template; a folder taken out of the trust list; a shortcut's text read back, and a command rebound, clashing and reset in the keymap file; every row's key being one the settings file takes; a recorded press; each page drawn in each state, and a press recorded through the page; a view without line numbers and without pairs; Save tidying where auto-save doesn't.
+    - **Measured** (release build, this machine, CPU ms per frame, `bench_code_view`; the code's size changed from a constant to a value read at run time):
+
+      | Case at 100,000 lines | before: median, p95, max | after |
+      |---|---|---|
+      | keystroke, 1 caret | 0.19, 4.40, 5.18 | 0.18–0.21, 4.44–4.84, 5.17–5.42 (3 runs) |
+      | keystroke, 100 carets | 4.64, 5.25, 5.69 | 4.56, 5.51, 5.62 |
+      | keystroke, all folded | 4.28, 4.53, 5.01 | 4.22, 4.91, 4.95 |
+      | keystroke, with a server (fake) | 0.20, 4.52, 5.14 | 0.20, 4.44, 5.28 |
+      | scrolling, 1 caret | 0.35, 0.56, 0.57 | 0.34–0.37, 0.47–0.56, 0.55–0.59 |
+
+      No change beyond the spread between runs; the gates hold (medians under 8 ms).
+    - **Checked in pictures** [2026-11-15, debug build, the dark print, a scratch config folder]: the Appearance, Editor, Languages and Keyboard pages, drawn in the main window by a temporary hook (removed). They showed the file's values (code size 16, a server switched off and `not installed`, a rebound command with `RESET`). One change came from it: `CHANGE` is in one column, with `RESET` left of it.
+    - **Not checked:** anything by hand: the real second window, a click on any control, a text field, a recorded shortcut, the code changing size on screen, the zoom. The Saving, Terminal, Agents, Trust and About pages have no picture (they are drawn in a test). The light print.
+    - **Not built** (ADR 0023, "Not in this step"): a font; soft wrap, a minimap and the like; settings per language; writing the folder's file; a chord or a `when` from the window; light and dark without a restart.
   - **M18a, Run and Build for more languages, 2026-11-15** (ADR 0021 decisions 1 and 2, changed; the owner's words: "Running/compiling support for all languages").
     - **A lone file of 46 kinds runs with F5** (`tasks::file_runner`, a table): 38 by a tool that runs the file, 8 compiled first (C, C++, Rust, Kotlin, Fortran, Pascal, COBOL, CUDA). Before: 10 kinds, none compiled. The first of a language's tools that is on `PATH` is used.
     - **A compiled file is two steps,** `Build {name}` then `Run {name}`, each a terminal tab; the second starts only when the first ended well. The compiler's messages go to Problems. The program is written to the temp folder, not beside the source.
