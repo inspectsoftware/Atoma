@@ -98,6 +98,7 @@
    - **Progress:** `$/progress` (for example `Luau: Indexing`) shows as a status-bar chip.
    - **No sourcemap:** the missing-sourcemap error gets AtomaCode's own line in Output: `No sourcemap.json: requires between scripts can't be resolved. Turn on [sourcemap] in rustudio.toml.`
      - **Amended 2026-11-16** (user study item lang-09): only in a rustudio or Rojo folder (`rustudio.toml` or a `*.project.json` at its root), and the line names both fixes: `... rustudio writes sourcemap.json when [sourcemap] is on in rustudio.toml; with Rojo, run rojo sourcemap -o sourcemap.json.` In any other folder luau-lsp's message is an Info row only, with no status: a folder of plain Luau files has no sourcemap to make, and the red status there told users something was broken.
+       - **Corrected 2026-11-16** (review of the amendment): the sourcemap file itself at the root (`sourcemap.json`, or rustudio's configured path) also makes a Roblox project, so a folder whose sourcemap Rojo made from a project file in a subfolder, or another tool made, keeps luau-lsp's error when it can't read the file. The `No sourcemap.json` row is not added when the file exists.
 
 9. **Where luau-lsp and the Roblox definitions come from** (owner, 2026-11-13).
    - **luau-lsp 1.70.1 is bundled** in each installer, next to the `atomacode` executable. The build scripts download it from the GitHub release and check its SHA-256 before packaging.
@@ -110,6 +111,7 @@
      - `[lsp.luau] definitions` and `docs` can point at other files.
      - The server restarts to pick them up.
      - **Amended 2026-11-16** (user study item lang-09; testers did not find the command, and the user guide said the download was automatic): the download is still never started without a click, but it is offered where it is needed. For a file the built-in Luau serves while the definitions file is missing and none is set by hand, the status bar shows `Roblox types missing · Download`; a click runs the same download. A failed download keeps the chip in error colours with curl's message until it is retried; nothing retries by itself. Its right-click menu's `Not a Roblox project` hides it for the folder, kept in the folder's session. Output › Luau gets an Info row about it once per folder. Downloading without asking stays the owner's call.
+       - **Corrected 2026-11-16** (review of the amendment): "missing" means either downloaded file, the definitions or the docs (`en-us.json`, unless `[lsp.luau] docs` or `--docs` is set). A download that saved the definitions and then failed on the 7.4 MB docs file used to drop the offer for good at the next start, leaving hover without documentation. The palette command also clears `Not a Roblox project` for the folder, so the chip can come back.
 
 10. **Formatting: StyLua, as an external program.**
     - luau-lsp has no formatter [V].

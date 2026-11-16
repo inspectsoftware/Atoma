@@ -1673,6 +1673,9 @@ impl App {
         if self.definitions.is_some() {
             return;
         }
+        // The palette command undoes `Not a Roblox project`: the chip shows the download's
+        // progress and, if it fails, its Retry.
+        self.not_roblox = false;
         let (tx, rx) = std::sync::mpsc::channel();
         self.definitions = Some(rx);
         self.definitions_error = None;

@@ -67,8 +67,8 @@ pub struct ServerSpec {
     /// It would run the open folder's code and the folder isn't trusted (ADR 0007, amended
     /// 2026-11-15): it isn't started, and the status bar says it waits for trust.
     pub waits: bool,
-    /// The built-in Luau without the downloaded Roblox definitions, and none set by hand
-    /// (ADR 0012 decision 9, amended 2026-11-16): the status bar offers the download.
+    /// The built-in Luau without the downloaded Roblox definitions or docs, and no definitions
+    /// set by hand (ADR 0012 decision 9, amended 2026-11-16): the status bar offers the download.
     pub definitions_missing: bool,
 }
 
@@ -195,9 +195,12 @@ pub fn download_definitions(state: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A rustudio or Rojo project: `rustudio.toml` or a `*.project.json` at the folder's root.
+/// A rustudio or Rojo project: `rustudio.toml` or a `*.project.json` at the folder's root, or
+/// the sourcemap luau-lsp reads already there (made by Rojo from a project file in a
+/// subfolder, or by another tool).
 fn roblox_project(root: &Path) -> bool {
     root.join("rustudio.toml").is_file()
+        || crate::rustudio::sourcemap_path(root).is_file()
         || std::fs::read_dir(root).is_ok_and(|d| {
             d.flatten()
                 .any(|e| e.file_name().to_string_lossy().ends_with(".project.json"))
@@ -321,10 +324,16 @@ fn luau(e: Entry, state: Option<&Path>) -> ServerSpec {
         .unwrap_or_else(|| "luau-lsp".into());
     let mut args = e.args.unwrap_or_else(|| vec!["lsp".into()]);
     let dir = state.map(definitions_dir);
-    // Only a download can help: not without a state folder, nor with a file set by hand.
-    let definitions_missing = e.definitions.is_none()
-        && !args.iter().any(|a| a.starts_with("--definitions"))
-        && dir.as_ref().is_some_and(|d| !d.join(DEFINITIONS).is_file());
+    // Only a download can help: not without a state folder, nor with definitions set by hand
+    // (their owner manages the docs too). Either downloaded file counts: a download that saved
+    // the definitions and then failed on the docs leaves hover without documentation, and the
+    // offer must outlive a restart.
+    let by_hand = |set: &Option<String>, flag: &str| {
+        set.is_some() || args.iter().any(|a| a.starts_with(flag))
+    };
+    let absent = |name: &str| dir.as_ref().is_some_and(|d| !d.join(name).is_file());
+    let definitions_missing = !by_hand(&e.definitions, "--definitions")
+        && (absent(DEFINITIONS) || (!by_hand(&e.docs, "--docs") && absent(DOCS)));
     let file = |set: Option<String>, name: &str| {
         set.map(PathBuf::from)
             .or_else(|| dir.as_ref().map(|d| d.join(name)))
@@ -880,7 +889,12 @@ impl Server {
                             ));
                         }
                         out.push(self.log(level, text));
-                        if roblox && !self.said_sourcemap {
+                        // Not when the file is there and luau-lsp couldn't read it: its own
+                        // message says so, and "No sourcemap.json" would be wrong.
+                        if roblox
+                            && !self.said_sourcemap
+                            && !crate::rustudio::sourcemap_path(&self.root).is_file()
+                        {
                             self.said_sourcemap = true;
                             out.push(self.log(Level::Warn, NO_SOURCEMAP));
                         }
@@ -3260,8 +3274,9 @@ pub(crate) mod tests {
         assert_eq!(server.configuration(Some("other")), Value::Null);
     }
 
-    /// The download is offered only when it would help: a state folder without the file,
-    /// and no definitions set by hand.
+    /// The download is offered only when it would help: a state folder without either file
+    /// (the docs alone count, after a download that failed on them), and no definitions set
+    /// by hand.
     #[test]
     fn definitions_are_missing_only_when_a_download_would_help() {
         let state = temp_folder("defs-missing");
@@ -3284,7 +3299,23 @@ pub(crate) mod tests {
         ));
         std::fs::create_dir_all(definitions_dir(&state)).unwrap();
         std::fs::write(definitions_dir(&state).join(DEFINITIONS), "").unwrap();
+        assert!(
+            missing("", Some(&state)),
+            "the docs failed after the definitions: hover has no documentation"
+        );
+        assert!(!missing("[luau]\ndocs = 'C:/mine.json'\n", Some(&state)));
+        assert!(!missing(
+            "[luau]\nargs = ['lsp', '--docs=C:/mine.json']\n",
+            Some(&state)
+        ));
+        std::fs::write(definitions_dir(&state).join(DOCS), "").unwrap();
         assert!(!missing("", Some(&state)));
+        std::fs::remove_file(definitions_dir(&state).join(DEFINITIONS)).unwrap();
+        assert!(
+            missing("", Some(&state)),
+            "the docs without the definitions"
+        );
+        assert!(missing("[luau]\ndocs = 'C:/mine.json'\n", Some(&state)));
     }
 
     /// Output › Luau's row about the missing definitions is written once per folder, when
@@ -3351,5 +3382,29 @@ pub(crate) mod tests {
             .filter(|e| matches!(e, LspEvent::Log { level: Level::Warn, text, .. } if text == NO_SOURCEMAP))
             .count();
         assert_eq!(fixes, 1, "the fix once: {out:?}");
+
+        // A sourcemap.json at the root, from Rojo with its project file in a subfolder or
+        // from another tool: luau-lsp's parse error stays an error, with no "No sourcemap" row.
+        let parse = json!({"jsonrpc": "2.0", "method": "window/showMessage", "params": {
+            "type": 1, "message": "Failed to parse sourcemap.json: unexpected end of input"
+        }});
+        let root = temp_folder("other-sourcemap");
+        std::fs::write(root.join("sourcemap.json"), "{").unwrap();
+        let mut server = Server::new(s.servers[0].clone(), root);
+        let mut out = Vec::new();
+        server.handle(parse, &mut out);
+        assert!(
+            matches!(
+                &out[..],
+                [
+                    LspEvent::Status(_, true),
+                    LspEvent::Log {
+                        level: Level::Error,
+                        ..
+                    }
+                ]
+            ),
+            "{out:?}"
+        );
     }
 }
