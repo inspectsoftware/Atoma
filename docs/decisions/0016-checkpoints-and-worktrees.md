@@ -99,6 +99,11 @@ Restore acts on these as follows:
 
 **Limits.** Remove still deletes the worktree with `--force` once confirmed; the count is of files, not hunks. The snapshot for the count runs git on the UI thread for one click, as Apply does.
 
+**Follow-up after review (2026-11-16).**
+- **The question names its thread.** `PanelEvent::ConfirmRemoveWorktree` and the App's sheet carry the thread's id, and `AgentPanel::remove_worktree_confirmed(id, apply)` removes nothing unless the shown thread has that id. Before, the main window still took clicks while the sheet was up, so opening another folder could bring back a different worktree thread, and `Remove worktree` would have deleted that one with the old thread's count. Opening a folder now also drops an open Remove or Reject question.
+- **A deleted subfolder.** A thread opened in a subfolder works in `<worktrees>/<id>/<sub>`. When only that subfolder is deleted by hand, Remove now finds the worktree holding it in `git worktree list` (never the main one) and removes it with `--force`; before, only `prune` ran, which keeps the record while the worktree's root exists, and the rest stayed on disk.
+- **Kept as it is:** Remove's count still takes a full snapshot, hashing the worktree's files on the UI thread (twice for `Apply, then remove`). A count from `git diff --name-only <from>` against the working tree was considered and not done: it leaves out untracked files, which are the new files an agent makes, so the question would undercount the very work it warns about. The pause is a documented limit (`docs/KNOWN_ISSUES.md`), not data loss.
+
 ## Consequences
 
 - Each changed file version adds a loose object to the user's repository. `git gc` keeps them while the refs exist; deleting the refs (the notice gives the command) lets them go.

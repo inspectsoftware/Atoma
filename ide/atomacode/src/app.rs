@@ -242,9 +242,9 @@ pub struct App {
     agent_save: Option<PathBuf>,
     /// `Delete thread…`'s confirmation while open: the thread's file and title.
     confirm_thread: Option<(PathBuf, String)>,
-    /// The worktree strip's Remove confirmation while open: the files not applied yet, and
-    /// whether Apply to folder ran before.
-    confirm_worktree: Option<(usize, bool)>,
+    /// The worktree strip's Remove confirmation while open: the thread it asks about, the
+    /// files not applied yet, and whether Apply to folder ran before.
+    confirm_worktree: Option<(String, usize, bool)>,
     /// The window icon, for the agent window too.
     icon: std::sync::Arc<egui::IconData>,
     /// The `[agents]` settings problems last shown, so a reload adds no repeated rows.
@@ -1377,9 +1377,10 @@ impl App {
                     self.confirm_thread = Some((path, title));
                 }
                 PanelEvent::ConfirmRemoveWorktree {
+                    thread,
                     unapplied,
                     applied_before,
-                } => self.confirm_worktree = Some((unapplied, applied_before)),
+                } => self.confirm_worktree = Some((thread, unapplied, applied_before)),
                 PanelEvent::Save(path) => self.agent_save = Some(path),
                 PanelEvent::RejectHunk { item, file, hunk } => {
                     let ev = self.agent.reject_hunk(item, file, hunk, &mut self.editors);
@@ -1688,6 +1689,9 @@ impl App {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
         self.editors.root = Some(root.clone());
+        // Questions about the old folder's thread go: their answers would act on the new one.
+        self.confirm_worktree = None;
+        self.confirm_reject = None;
         let ev = self
             .agent
             .set_folder(Some(root.clone()), self.state.clone());
@@ -4847,13 +4851,13 @@ impl App {
     /// The worktree strip's Remove confirmation (§4.35, ADR 0016 amended 2026-11-16), in
     /// the agent window.
     fn confirm_worktree_ui(&mut self, ctx: &egui::Context) {
-        let Some((unapplied, applied_before)) = self.confirm_worktree else {
+        let Some((thread, unapplied, applied_before)) = self.confirm_worktree.clone() else {
             return;
         };
         if let Some(answer) = remove_worktree_sheet(ctx, unapplied, applied_before) {
             self.confirm_worktree = None;
             if let Some(apply_first) = answer {
-                let ev = self.agent.remove_worktree_confirmed(apply_first);
+                let ev = self.agent.remove_worktree_confirmed(&thread, apply_first);
                 self.panel_events(ev);
             }
         }

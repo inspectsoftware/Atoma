@@ -67,6 +67,8 @@ pub enum PanelEvent {
     /// The worktree strip's `Remove`: ask first, then call
     /// [`AgentPanel::remove_worktree_confirmed`] (ADR 0016, amended 2026-11-16).
     ConfirmRemoveWorktree {
+        /// The thread asked about (its `meta.id`): the answer acts on it alone.
+        thread: String,
         /// Files that differ in the worktree from what was last applied (or its base).
         unapplied: usize,
         /// Apply to folder ran before, so `unapplied` counts from it.
@@ -888,6 +890,7 @@ impl AgentPanel {
         }
         match crate::worktree::unapplied(work, from, &m.id) {
             Ok(unapplied) => out.push(PanelEvent::ConfirmRemoveWorktree {
+                thread: m.id.clone(),
                 unapplied,
                 applied_before: m.worktree_applied.is_some(),
             }),
@@ -898,10 +901,19 @@ impl AgentPanel {
         }
     }
 
-    /// The Remove sheet's answer: `Remove worktree`, or `Apply, then remove` (`apply`
-    /// first; nothing is removed if that fails).
-    pub fn remove_worktree_confirmed(&mut self, apply: bool) -> Vec<PanelEvent> {
+    /// The Remove sheet's answer about thread `thread`: `Remove worktree`, or `Apply, then
+    /// remove` (`apply` first; nothing is removed if that fails). Nothing happens when
+    /// another thread is shown by then: the count was of that thread's worktree.
+    pub fn remove_worktree_confirmed(&mut self, thread: &str, apply: bool) -> Vec<PanelEvent> {
         let mut out = Vec::new();
+        if self.session.as_ref().map(|s| s.thread.meta.id.as_str()) != Some(thread) {
+            out.push(PanelEvent::Status(
+                "Another thread is shown now, so no worktree was removed".into(),
+                true,
+            ));
+            self.note(&out);
+            return out;
+        }
         if self.running() || !self.worktree_git("remove the worktree", &mut out) {
             self.note(&out);
             return out;
@@ -4449,16 +4461,29 @@ mod tests {
         // Remove asks, saying what isn't applied, and removes nothing yet.
         std::fs::write(work.join("new.luau"), "n\n").unwrap();
         let out = click(&mut p, Click::RemoveWorktree);
+        let id = p.session.as_ref().unwrap().thread.meta.id.clone();
         assert_eq!(
             out,
             [PanelEvent::ConfirmRemoveWorktree {
+                thread: id.clone(),
                 unapplied: 1,
                 applied_before: true
             }]
         );
         assert!(work.exists());
+        // An answer about another thread removes nothing from this one.
+        let out = p.remove_worktree_confirmed("another-thread", true);
+        assert_eq!(
+            out,
+            [status(
+                "Another thread is shown now, so no worktree was removed",
+                true
+            )]
+        );
+        assert!(work.exists() && !folder.join("new.luau").exists());
+        assert!(p.session.as_ref().unwrap().thread.meta.worktree.is_some());
         // `Apply, then remove` applies first.
-        let out = p.remove_worktree_confirmed(true);
+        let out = p.remove_worktree_confirmed(&id, true);
         assert_eq!(out.last(), Some(&status("Removed the worktree", false)));
         assert_eq!(std::fs::read(folder.join("new.luau")).unwrap(), b"n\n");
         assert!(!work.exists());
@@ -4470,23 +4495,26 @@ mod tests {
         let work = made(&mut p);
         std::fs::write(work.join("lost.luau"), "x\n").unwrap();
         let out = click(&mut p, Click::RemoveWorktree);
+        let id = p.session.as_ref().unwrap().thread.meta.id.clone();
         assert_eq!(
             out,
             [PanelEvent::ConfirmRemoveWorktree {
+                thread: id.clone(),
                 unapplied: 1,
                 applied_before: false
             }]
         );
-        let _ = p.remove_worktree_confirmed(false);
+        let _ = p.remove_worktree_confirmed(&id, false);
         assert!(!work.exists() && !folder.join("lost.luau").exists());
 
         // Not during a turn, and not in a folder that isn't trusted.
         let work = made(&mut p);
+        let id = p.session.as_ref().unwrap().thread.meta.id.clone();
         std::fs::write(work.join("a.luau"), "turn\n").unwrap();
         p.session.as_mut().unwrap().thread.begin_turn("go", None);
         assert!(click(&mut p, Click::ApplyWorktree).is_empty());
         assert!(click(&mut p, Click::RemoveWorktree).is_empty());
-        assert!(p.remove_worktree_confirmed(false).is_empty());
+        assert!(p.remove_worktree_confirmed(&id, false).is_empty());
         let s = p.session.as_mut().unwrap();
         s.thread.end_turn(Ok(StopReason::EndTurn), None);
         p.set_trusted(false);
@@ -4494,7 +4522,7 @@ mod tests {
             assert!(click(&mut p, c).contains(&PanelEvent::AskTrust));
         }
         assert!(
-            p.remove_worktree_confirmed(false)
+            p.remove_worktree_confirmed(&id, false)
                 .contains(&PanelEvent::AskTrust)
         );
         assert!(work.exists());

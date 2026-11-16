@@ -126,10 +126,32 @@ pub fn apply(folder: &Path, work: &Path, base: &str, id: &str) -> Result<(usize,
     Ok((files, now))
 }
 
+/// The top folder of the linked worktree (never the main one) that holds `work`, from git's
+/// list, whether `work` still exists or not.
+fn registered_root(folder: &Path, work: &Path) -> Option<String> {
+    let list = text(git(folder, &["worktree", "list", "--porcelain"]).ok()?);
+    // Windows paths: git writes `/`, and case doesn't matter.
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
+    let w = norm(&work.to_string_lossy());
+    list.lines()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        // The first is the main worktree: the folder itself.
+        .skip(1)
+        .find(|r| {
+            let r = norm(r);
+            w == r || w.starts_with(&format!("{r}/"))
+        })
+        .map(str::to_owned)
+}
+
 /// Removes the worktree and its files, and git's record of it. A worktree whose folder was
-/// deleted by hand only has its record pruned.
+/// deleted by hand only has its record pruned; if only the thread's subfolder of it was, the
+/// rest of it is removed.
 pub fn remove(folder: &Path, work: &Path) -> Result<(), String> {
     if !work.exists() {
+        if let Some(root) = registered_root(folder, work).filter(|r| Path::new(r).exists()) {
+            git(folder, &["worktree", "remove", "--force", &root])?;
+        }
         let _ = git(folder, &["worktree", "prune"]);
         return Ok(());
     }
@@ -262,6 +284,21 @@ mod tests {
         assert_eq!(apply(&main, &work, &base, "t2").unwrap_err(), GONE);
         assert_eq!(unapplied(&work, &base, "t2").unwrap_err(), GONE);
         remove(&main, &work).unwrap();
+        let list = text(git(&main, &["worktree", "list"]).unwrap());
+        assert_eq!(list.lines().count(), 1, "{list}");
+
+        // A thread in a subfolder: only that subfolder is deleted, the worktree around it
+        // goes too.
+        std::fs::create_dir_all(main.join("sub")).unwrap();
+        std::fs::write(main.join("sub").join("s.luau"), "s\n").unwrap();
+        git(&main, &["add", "."]).unwrap();
+        git(&main, &["commit", "-q", "-m", "sub"]).unwrap();
+        let (work, _) = create(&main.join("sub"), &d.join("wts"), "t3").unwrap();
+        assert!(work.ends_with("t3/sub"), "{}", work.display());
+        std::fs::remove_dir_all(&work).unwrap();
+        assert!(d.join("wts").join("t3").exists());
+        remove(&main, &work).unwrap();
+        assert!(!d.join("wts").join("t3").exists());
         let list = text(git(&main, &["worktree", "list"]).unwrap());
         assert_eq!(list.lines().count(), 1, "{list}");
         let _ = std::fs::remove_dir_all(&d);
