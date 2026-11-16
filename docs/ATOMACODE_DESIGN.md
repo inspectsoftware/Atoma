@@ -709,6 +709,7 @@ The save-failed variant uses fill `#241619` and border `#482A2D`.
 - The banner shows only for the active buffer. Background tabs show only the amber ring.
 - When the banner appears, the slot height appears at once and the content fades in. Dismissal is instant.
 - Alt+R and Alt+K work while the banner is visible. Enter and Space act only on a focused banner button, never globally, because Enter in the editor must insert a newline.
+- A save that finds the file changed or gone, reported or not, shows the banner too, and asks in the conflict sheet (§4.19) instead of writing (ADR 0007 decision 5, amended 2026-11-16). `Keep mine` resolves the change: the next Ctrl+S writes without asking. `Retry` on a file that changed meanwhile writes nothing and shows CHANGED ON DISK instead.
 
 **egui notes.**
 - `Frame` painted manually: `rect_filled`, `rect_stroke(StrokeKind::Inside)`, and a `line_segment` for the rim light.
@@ -932,6 +933,14 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 - `egui::Modal::new(id).frame(..).area(Area::new(id).anchor(Align2::CENTER_BOTTOM, [0.0, -96.0]))`.
 - `Modal::area` exists in 0.36 and 0.37; the sheet uses it with `Modal::default_area`.
 - Window close: with hot exit on (the default, §4.22) quitting never opens the sheet. With `hot_exit = false`, or if the session can't be written, `close_requested()` with dirty buffers sends `ViewportCommand::CancelClose` and opens the sheet. After `Save all` succeeds, or after `Don't save`, send `ViewportCommand::Close`.
+
+**The conflict sheet** (added 2026-11-16, ADR 0007 decision 5 amended; `app::conflict_sheet`). A save the disk check stopped asks in the same frame as the confirmations (`sheet_with`: 380px, anchored 96px above the bottom centre, backdrop black at 55%), with the tag `CHANGED ON DISK` (warn). Buttons are right-aligned, 6px apart, read from the left:
+- One file changed: title `{name} changed on disk since you started editing it.`, body `Nothing was saved. Overwrite writes your version over the disk's; Reload and discard takes the disk's and drops your edits.`; `Cancel` (ghost), `Compare` (outlined), `Reload and discard` (outlined), `Overwrite` (danger outlined).
+- One file deleted: title `{name} was deleted on disk.`, body `Overwrite recreates it with your version.`; `Cancel`, `Overwrite` (danger outlined).
+- Save all, or the quit sheet's Save: title `{n} files changed on disk since you started editing them.` (or the one-file title), body `Nothing was saved. Overwrite all writes your versions over the disk's.`, the file list as for a quit with `(deleted)` after a deleted one; `Cancel`, `Save the others` (outlined, only when other files are unsaved), `Overwrite all` (danger outlined).
+- Enter answers nothing; Esc or a click outside is `Cancel`. Raised from the agent window, it is drawn there (§4.35) while that window is open.
+- `Compare` swaps the sheet for the `Diff against HEAD` window (§4.31), titled `{name}: on disk against your edits`: the unified diff of the disk's text (`-`) against the buffer (`+`), line ends ignored, under right-aligned `Cancel`, `Reload and discard` and `Overwrite`. Its × or Esc is `Cancel`.
+- After `Overwrite` or `Reload and discard`, what the save was for goes on: the save, Save all, the quit, closing the tab, or the run. `Cancel` on a run says `Not run: {name} changed on disk` (error).
 
 ### 4.20 Command palette
 

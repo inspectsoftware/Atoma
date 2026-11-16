@@ -44,6 +44,11 @@ pub struct Buffer {
     /// FNV-1a of the bytes last known to be on disk (read, saved, or seen changed). A watcher
     /// event whose bytes hash the same is our own save or no change.
     disk_hash: u64,
+    /// FNV-1a of the disk bytes the text is based on (opened, reloaded, saved, or a change
+    /// the user resolved with Keep mine or Overwrite); `None` when it is based on no file
+    /// (Keep mine on a deleted one). A save checks the disk against it first (ADR 0007
+    /// decision 5, amended 2026-11-16).
+    base: Option<u64>,
     /// When the last save succeeded, for the tab's mint check (§6: 400 ms hold, 300 ms fade).
     saved_at: Option<Instant>,
     /// When the text was last edited, for auto-save after a delay.
@@ -65,6 +70,50 @@ impl Status {
     fn error(text: String) -> Self {
         Status { text, error: true }
     }
+}
+
+/// A save the disk check stopped: the file is no longer what the buffer's text is based on,
+/// and nothing was written (ADR 0007 decision 5, amended 2026-11-16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub path: PathBuf,
+    /// The file is gone, rather than changed.
+    pub deleted: bool,
+}
+
+/// What [`Editors::save_all`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SaveAll {
+    /// Files written.
+    pub saved: usize,
+    /// `(name, os error)` for each save that failed.
+    pub failed: Vec<(String, String)>,
+    /// Files written without the disk check: they couldn't be read (names).
+    pub unchecked: Vec<String>,
+    /// When not empty, nothing was written.
+    pub conflicts: Vec<Conflict>,
+}
+
+/// What reading a file before its save found.
+enum Check {
+    /// What the text is based on, or exactly the text: save.
+    Same,
+    /// Changed (`false`) or gone (`true`): ask first.
+    Conflict(bool),
+    /// It couldn't be read: save as before, and say so.
+    Unchecked(String),
+}
+
+/// A save's status, with the note that the disk couldn't be checked first.
+fn unchecked(s: Status, path: &Path, why: &str) -> Status {
+    if s.error {
+        return s;
+    }
+    let name = file_name(path);
+    Status::info(format!(
+        "{}, but couldn't check {name} against the disk first: {why}",
+        s.text
+    ))
 }
 
 /// All open buffers and the active one. Files are UTF-8 text only. Line endings and the
@@ -217,6 +266,7 @@ impl Editors {
         let from = self.bufs[i].path.clone();
         self.path_moved(&from, to);
         self.tidy(i);
+        // Not checked against the disk: the user picked this path to write.
         let s = self.save(i);
         if s.error {
             self.path_moved(to, &from);
@@ -359,6 +409,7 @@ impl Editors {
             disk: DiskState::InSync,
             save_error: None,
             disk_hash,
+            base: Some(disk_hash),
             saved_at: None,
             edited_at: None,
         });
@@ -403,6 +454,8 @@ impl Editors {
                     disk,
                     save_error: None,
                     disk_hash,
+                    // The text was based on what the session saw: a changed file conflicts.
+                    base: Some(if dirty { tab.disk_hash } else { disk_hash }),
                     saved_at: None,
                     edited_at: None,
                 });
@@ -415,7 +468,7 @@ impl Editors {
                 .set_selections(Selections::single(Selection::caret(at)));
             // The folds belong to the text they were saved with: not to a file that changed
             // on disk since.
-            if tab.unsaved.is_some() || b.disk_hash == tab.disk_hash {
+            if tab.unsaved.is_some() || b.base == Some(tab.disk_hash) {
                 b.view.folds.fold_many(&b.text, &tab.folds);
             }
             b.view.scroll_to(tab.scroll_y.max(0.0));
@@ -432,7 +485,8 @@ impl Editors {
                 caret: b.text.selections().primary().head,
                 scroll_y: b.view.scroll_top(),
                 unsaved: b.dirty.then(|| b.text.text()),
-                disk_hash: b.disk_hash,
+                // What the unsaved text is based on, so a restore still sees a conflict.
+                disk_hash: b.base.unwrap_or(b.disk_hash),
                 disk_changed: b.disk == DiskState::Changed,
                 folds: b.view.folds.closed(&b.text),
             })
@@ -457,8 +511,9 @@ impl Editors {
 
     /// Auto-save (ADR 0007, decision 6): saves each dirty buffer whose last edit is at
     /// least `idle` old (any dirty buffer when `idle` is zero). Buffers that disagree with
-    /// disk or whose last save failed are left for the user. Returns a status for the last
-    /// failure, and how long until the next buffer is due.
+    /// disk or whose last save failed are left for the user; so is one whose file changed
+    /// unreported, which then shows CHANGED ON DISK. It never asks. Returns a status for the
+    /// last failure or note, and how long until the next buffer is due.
     pub fn auto_save(&mut self, idle: Duration) -> (Option<Status>, Option<Duration>) {
         let mut failed = None;
         let mut next: Option<Duration> = None;
@@ -469,8 +524,12 @@ impl Editors {
             }
             let age = b.edited_at.map(|t| t.elapsed());
             if idle.is_zero() || age.is_some_and(|a| a >= idle) {
-                let s = self.save(i);
-                if s.error {
+                let (s, note) = match self.check(i) {
+                    Check::Conflict(_) => continue,
+                    Check::Same => (self.save(i), false),
+                    Check::Unchecked(e) => (unchecked(self.save(i), &self.bufs[i].path, &e), true),
+                };
+                if s.error || note {
                     failed = Some(s);
                 }
             } else if let Some(a) = age {
@@ -502,16 +561,98 @@ impl Editors {
             .collect()
     }
 
-    /// Ctrl+S. `None` when there is no active buffer or it is clean. On success the tab
+    /// Ctrl+S. `None` when there is no active buffer or it is clean. The file is read
+    /// first: when it is no longer what the text is based on, nothing is written (not even
+    /// the tidying) and the conflict comes back for the app to ask about. On success the tab
     /// shows the mint check for 400 ms then fades over 300 ms, and the status is
     /// `Saved {name}`. On failure the buffer stays dirty, `save_error` is set and the
     /// status is `Couldn't save {name}: {os error}`.
-    pub fn save_active(&mut self) -> Option<Status> {
+    pub fn save_active(&mut self) -> Option<Result<Status, Conflict>> {
         let i = self.active?;
-        self.bufs[i].dirty.then(|| {
-            self.tidy(i);
-            self.save(i)
+        if !self.bufs[i].dirty {
+            return None;
+        }
+        Some(match self.check(i) {
+            Check::Conflict(deleted) => Err(Conflict {
+                path: self.bufs[i].path.clone(),
+                deleted,
+            }),
+            Check::Same => {
+                self.tidy(i);
+                Ok(self.save(i))
+            }
+            Check::Unchecked(e) => {
+                self.tidy(i);
+                Ok(unchecked(self.save(i), &self.bufs[i].path, &e))
+            }
         })
+    }
+
+    /// The conflict Ctrl+S on the active buffer would meet, if any (checked before format
+    /// on save changes the text).
+    pub fn active_conflict(&mut self) -> Option<Conflict> {
+        let i = self.active.filter(|&i| self.bufs[i].dirty)?;
+        let Check::Conflict(deleted) = self.check(i) else {
+            return None;
+        };
+        Some(Conflict {
+            path: self.bufs[i].path.clone(),
+            deleted,
+        })
+    }
+
+    /// Reads buffer `i`'s file and compares it with what the text is based on. A file that
+    /// now holds exactly the text is no conflict. A conflict is shown as CHANGED or DELETED
+    /// ON DISK, whether or not the watcher reported it.
+    fn check(&mut self, i: usize) -> Check {
+        let b = &mut self.bufs[i];
+        match std::fs::read(&b.path) {
+            Ok(bytes) => {
+                let h = hash(&bytes);
+                if b.base == Some(h) {
+                    return Check::Same;
+                }
+                b.disk_hash = h;
+                if bytes == b.text.text().as_bytes() {
+                    b.base = Some(h);
+                    return Check::Same;
+                }
+                b.disk = DiskState::Changed;
+                Check::Conflict(false)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if b.base.is_none() {
+                    return Check::Same;
+                }
+                b.disk = DiskState::Deleted;
+                Check::Conflict(true)
+            }
+            // Held open by another program (OneDrive, an antivirus): saved as before.
+            Err(e) => Check::Unchecked(e.to_string()),
+        }
+    }
+
+    /// Overwrite in the conflict sheet, or Keep mine: the disk as last read is what the text
+    /// is now based on, so the next save writes without asking (and recreates a deleted
+    /// file). The banner goes until a newer change.
+    pub fn resolve(&mut self, path: &Path) {
+        if let Some(i) = self.find(path) {
+            self.keep_mine(i);
+        }
+    }
+
+    /// `Reload and discard` for `path`'s tab, from the conflict sheet.
+    pub fn reload_path(&mut self, path: &Path) -> Option<Status> {
+        let i = self.find(path)?;
+        Some(self.reload(i))
+    }
+
+    /// The file on disk and the buffer's text, for Compare in the conflict sheet. The disk
+    /// side is empty when the file is gone or unreadable.
+    pub fn disk_and_text(&self, path: &Path) -> Option<(String, String)> {
+        let b = &self.bufs[self.find(path)?];
+        let disk = std::fs::read(&b.path).unwrap_or_default();
+        Some((String::from_utf8_lossy(&disk).into_owned(), b.text.text()))
     }
 
     /// Before a save the user asked for: the tidying the settings name, as one undo step.
@@ -525,7 +666,8 @@ impl Editors {
         }
     }
 
-    /// A save the user made (Ctrl+S, Save all, auto-save, Save as, Retry).
+    /// A save the user made (Ctrl+S, Save all, auto-save, Save as, Retry), after its disk
+    /// check.
     fn save(&mut self, i: usize) -> Status {
         let s = self.write_buffer(i);
         if !s.error {
@@ -545,6 +687,7 @@ impl Editors {
                 b.save_error = None;
                 b.disk = DiskState::InSync;
                 b.disk_hash = hash(&bytes);
+                b.base = Some(b.disk_hash);
                 b.saved_at = Some(Instant::now());
                 Status::info(format!("Saved {name}"))
             }
@@ -555,19 +698,42 @@ impl Editors {
         }
     }
 
-    /// Saves every dirty buffer. Returns `(name, os error)` for each failure.
-    pub fn save_all(&mut self) -> Vec<(String, String)> {
-        let mut failures = Vec::new();
-        for i in 0..self.bufs.len() {
-            if self.bufs[i].dirty {
-                self.tidy(i);
-            }
-            if self.bufs[i].dirty && self.save(i).error {
-                let b = &self.bufs[i];
-                failures.push((file_name(&b.path), b.save_error.clone().unwrap_or_default()));
+    /// Saves every dirty buffer but those in `skip`. Each file is read first: if any is no
+    /// longer what its text is based on, nothing at all is written and the conflicts come
+    /// back.
+    pub fn save_all(&mut self, skip: &[PathBuf]) -> SaveAll {
+        let mut out = SaveAll::default();
+        let todo: Vec<usize> = (0..self.bufs.len())
+            .filter(|&i| self.bufs[i].dirty && !skip.contains(&self.bufs[i].path))
+            .collect();
+        let mut unchecked = Vec::new();
+        for &i in &todo {
+            match self.check(i) {
+                Check::Same => {}
+                Check::Unchecked(_) => unchecked.push(i),
+                Check::Conflict(deleted) => out.conflicts.push(Conflict {
+                    path: self.bufs[i].path.clone(),
+                    deleted,
+                }),
             }
         }
-        failures
+        if !out.conflicts.is_empty() {
+            return out;
+        }
+        for i in todo {
+            self.tidy(i);
+            if self.save(i).error {
+                let b = &self.bufs[i];
+                out.failed
+                    .push((file_name(&b.path), b.save_error.clone().unwrap_or_default()));
+                continue;
+            }
+            if unchecked.contains(&i) {
+                out.unchecked.push(file_name(&self.bufs[i].path));
+            }
+            out.saved += 1;
+        }
+        out
     }
 
     /// Closes tab `idx` without asking.
@@ -678,6 +844,7 @@ impl Editors {
             b.disk_hash = h;
             match String::from_utf8(bytes) {
                 Ok(text) if !b.dirty => {
+                    b.base = Some(h);
                     replace_text(b, &text);
                     out.push(Status::info(format!(
                         "Reloaded {} from disk",
@@ -1087,7 +1254,15 @@ impl Editors {
         }
 
         match action? {
-            BannerAction::Retry => Some(self.save(i)),
+            // A file that changed meanwhile isn't written over: its banner shows instead.
+            BannerAction::Retry => match self.check(i) {
+                Check::Conflict(_) => {
+                    self.bufs[i].save_error = None;
+                    None
+                }
+                Check::Same => Some(self.save(i)),
+                Check::Unchecked(e) => Some(unchecked(self.save(i), &self.bufs[i].path, &e)),
+            },
             BannerAction::Dismiss => {
                 self.bufs[i].save_error = None;
                 None
@@ -1118,6 +1293,7 @@ impl Editors {
         match String::from_utf8(bytes) {
             Ok(text) => {
                 b.disk_hash = h;
+                b.base = Some(h);
                 replace_text(b, &text);
                 Status::info(format!("Reloaded {name} from disk"))
             }
@@ -1128,9 +1304,11 @@ impl Editors {
     }
 
     /// `Keep mine`: hides the banner and keeps the buffer dirty, so the next Ctrl+S
-    /// overwrites (or recreates) the file. The banner returns only on a newer disk change.
+    /// overwrites (or recreates) the file without asking: the change seen is resolved. The
+    /// banner returns only on a newer disk change.
     fn keep_mine(&mut self, i: usize) {
         let b = &mut self.bufs[i];
+        b.base = (b.disk != DiskState::Deleted).then_some(b.disk_hash);
         b.disk = DiskState::InSync;
         b.dirty = true;
     }
@@ -1813,7 +1991,7 @@ mod tests {
         type_into(&mut e, "--");
         assert!(e.is_dirty(&p) && e.any_dirty());
         assert_eq!(e.dirty_names(), ["m.luau"]);
-        let s = e.save_active().unwrap();
+        let s = e.save_active().unwrap().unwrap();
         assert_eq!(s, Status::info("Saved m.luau".into()));
         assert_eq!(fs::read(&p).unwrap(), b"--local a = 1\r\nreturn a");
         assert!(!e.any_dirty());
@@ -1835,7 +2013,7 @@ mod tests {
         e.auto_save(Duration::ZERO);
         assert_eq!(fs::read(&p).unwrap(), b"--local a = 1  \r\nreturn a");
         type_into(&mut e, "-");
-        e.save_active().unwrap();
+        e.save_active().unwrap().unwrap();
         assert_eq!(fs::read(&p).unwrap(), b"---local a = 1\r\nreturn a\r\n");
         assert!(!e.any_dirty());
         // One undo gives the untidied text back.
@@ -1843,7 +2021,7 @@ mod tests {
         assert_eq!(e.text_of(&p).unwrap(), "---local a = 1  \r\nreturn a");
         // Save all tidies too.
         e.bufs[0].dirty = true;
-        assert!(e.save_all().is_empty());
+        assert_eq!(e.save_all(&[]).saved, 1);
         assert_eq!(fs::read(&p).unwrap(), b"---local a = 1\r\nreturn a\r\n");
     }
 
@@ -1925,13 +2103,13 @@ mod tests {
         // Make the path a directory so the write fails.
         fs::remove_file(&p).unwrap();
         fs::create_dir(&p).unwrap();
-        let s = e.save_active().unwrap();
+        let s = e.save_active().unwrap().unwrap();
         assert!(
             s.error && s.text.starts_with("Couldn't save f.luau: "),
             "{s:?}"
         );
         assert!(e.bufs[0].dirty && e.bufs[0].save_error.is_some());
-        assert_eq!(e.save_all().len(), 1);
+        assert_eq!(e.save_all(&[]).failed.len(), 1);
         fs::remove_dir(&p).unwrap();
         assert_eq!(e.save(0), Status::info("Saved f.luau".into()));
         assert!(e.bufs[0].save_error.is_none());
@@ -1980,8 +2158,148 @@ mod tests {
         e.on_disk_changed(std::slice::from_ref(&p));
         assert_eq!(e.bufs[0].disk, DiskState::Deleted);
         e.keep_mine(0);
-        assert!(e.save_active().is_some_and(|s| !s.error));
+        assert!(matches!(e.save_active(), Some(Ok(s)) if !s.error));
         assert_eq!(fs::read(&p).unwrap(), b"newer");
+    }
+
+    /// A save reads the file first (ADR 0007 decision 5, amended 2026-11-16): a change since
+    /// the text's base, reported or not, stops it, and nothing is written, not even the
+    /// tidying. Keep mine or Overwrite resolves it.
+    #[test]
+    fn a_save_never_writes_over_a_change_on_disk() {
+        let d = TempDir::new("conflict");
+        let p = d.file("c.luau", b"one  \r\n");
+        let mut e = Editors::new();
+        e.tidy = (true, true);
+        e.open(&p).unwrap();
+        type_into(&mut e, "mine ");
+        let revision = e.bufs[0].text.revision();
+        // Another program rewrites it, and the watcher says nothing (an overflow).
+        fs::write(&p, b"theirs\r\n").unwrap();
+        let conflict = Conflict {
+            path: p.clone(),
+            deleted: false,
+        };
+        assert_eq!(e.active_conflict(), Some(conflict.clone()));
+        assert_eq!(e.save_active(), Some(Err(conflict.clone())));
+        assert_eq!(fs::read(&p).unwrap(), b"theirs\r\n", "their bytes stay");
+        assert_eq!(
+            e.bufs[0].text.revision(),
+            revision,
+            "no tidying, no undo step"
+        );
+        assert!(e.bufs[0].dirty);
+        assert_eq!(e.bufs[0].disk, DiskState::Changed, "the banner shows it");
+        // The watcher reporting it changes nothing: still refused.
+        e.on_disk_changed(std::slice::from_ref(&p));
+        assert_eq!(e.save_active(), Some(Err(conflict)));
+        // Keep mine counts as resolved: the next Ctrl+S writes without asking.
+        e.keep_mine(0);
+        assert!(matches!(e.save_active(), Some(Ok(s)) if !s.error));
+        assert_eq!(fs::read(&p).unwrap(), b"mine one\r\n");
+        // Its own save is no change; another save writes again.
+        assert!(e.on_disk_changed(std::slice::from_ref(&p)).is_empty());
+        type_into(&mut e, "x");
+        assert!(matches!(e.save_active(), Some(Ok(_))));
+        // A file that now holds exactly the text is no conflict.
+        type_into(&mut e, "y");
+        fs::write(&p, e.bufs[0].text.text()).unwrap();
+        assert!(matches!(e.save_active(), Some(Ok(_))));
+        // Deleted on disk: refused; Overwrite (`resolve`) recreates it.
+        type_into(&mut e, "z");
+        fs::remove_file(&p).unwrap();
+        let gone = Conflict {
+            path: p.clone(),
+            deleted: true,
+        };
+        assert_eq!(e.save_active(), Some(Err(gone)));
+        assert!(!p.exists());
+        assert_eq!(e.bufs[0].disk, DiskState::Deleted);
+        e.resolve(&p);
+        assert!(matches!(e.save_active(), Some(Ok(_))));
+        assert_eq!(fs::read(&p).unwrap(), e.text_of(&p).unwrap().as_bytes());
+        // Reload and discard from the sheet takes the disk's text.
+        type_into(&mut e, "w");
+        fs::write(&p, b"new\n").unwrap();
+        assert!(matches!(e.save_active(), Some(Err(_))));
+        let (disk, text) = e.disk_and_text(&p).unwrap();
+        assert_eq!((disk, text), ("new\n".into(), e.text_of(&p).unwrap()));
+        e.reload_path(&p).unwrap();
+        assert_eq!(
+            (e.bufs[0].dirty, e.bufs[0].text.text()),
+            (false, "new\n".into())
+        );
+    }
+
+    /// Auto-save never asks: it leaves a file that changed unreported alone, and shows the
+    /// banner for it.
+    #[test]
+    fn auto_save_skips_an_unreported_change_and_shows_it() {
+        let d = TempDir::new("auto-conflict");
+        let p = d.file("a.luau", b"a");
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        type_into(&mut e, "x");
+        fs::write(&p, b"theirs").unwrap();
+        let (said, _) = e.auto_save(Duration::ZERO);
+        assert_eq!(said, None);
+        assert_eq!(fs::read(&p).unwrap(), b"theirs");
+        assert_eq!(e.bufs[0].disk, DiskState::Changed);
+        assert!(e.bufs[0].dirty);
+    }
+
+    /// Save all checks every file first: one conflict and nothing is written; `skip` saves
+    /// the others (the sheet's Save the others).
+    #[test]
+    fn save_all_writes_nothing_while_a_file_conflicts() {
+        let d = TempDir::new("save-all-conflict");
+        let a = d.file("a.luau", b"a");
+        let b = d.file("b.luau", b"b");
+        let mut e = Editors::new();
+        for p in [&a, &b] {
+            e.open(p).unwrap();
+            type_into(&mut e, "x");
+        }
+        fs::write(&b, b"theirs").unwrap();
+        let r = e.save_all(&[]);
+        assert_eq!(
+            r.conflicts,
+            [Conflict {
+                path: b.clone(),
+                deleted: false
+            }]
+        );
+        assert_eq!(r.saved, 0);
+        assert_eq!(fs::read(&a).unwrap(), b"a", "not even the others");
+        let r = e.save_all(std::slice::from_ref(&b));
+        assert_eq!((r.saved, r.conflicts.len()), (1, 0));
+        assert_eq!(fs::read(&a).unwrap(), b"xa");
+        assert_eq!(fs::read(&b).unwrap(), b"theirs");
+        assert!(e.bufs[1].dirty);
+        // Overwrite all: resolved, then saved.
+        e.resolve(&b);
+        assert_eq!(e.save_all(&[]).saved, 1);
+        assert_eq!(fs::read(&b).unwrap(), b"xb");
+    }
+
+    /// Hot exit keeps a conflict: unsaved text restored onto a file that changed meanwhile
+    /// still refuses to save over it.
+    #[test]
+    fn a_restored_tab_still_conflicts_with_a_changed_file() {
+        let d = TempDir::new("restore-conflict");
+        let p = d.file("r.luau", b"v1\n");
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        type_into(&mut e, "mine ");
+        fs::write(&p, b"v2\n").unwrap();
+        e.on_disk_changed(std::slice::from_ref(&p));
+        let tabs = e.snapshot();
+        assert!(tabs[0].disk_changed);
+        let mut r = Editors::new();
+        r.restore(&tabs[0]).unwrap();
+        assert_eq!(r.bufs[0].disk, DiskState::Changed);
+        assert!(matches!(r.save_active(), Some(Err(_))));
+        assert_eq!(fs::read(&p).unwrap(), b"v2\n");
     }
 
     #[test]
@@ -2109,7 +2427,7 @@ mod tests {
         assert_eq!(code_view::caret(&r.bufs[3].text), (3, 1));
         // Saving a restored buffer writes exactly the restored text.
         r.active = Some(0);
-        assert!(r.save_active().is_some_and(|s| !s.error));
+        assert!(matches!(r.save_active(), Some(Ok(s)) if !s.error));
         assert_eq!(fs::read(&same).unwrap(), "-- ünï\r\nkeep\r\n".as_bytes());
         // A session tab whose file now holds that exact text comes back clean.
         let mut again = Editors::new();

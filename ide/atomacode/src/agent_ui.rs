@@ -4564,7 +4564,7 @@ mod tests {
             .apply(SessionUpdate::ToolCall(call));
         // The user saves c.luau in AtomaCode, and makes NOTES.md with another program.
         e.replace_text(0, "c2\n");
-        assert!(e.save_all().is_empty());
+        assert_eq!(e.save_all(&[]).saved, 1);
         write("NOTES.md", "my notes\n");
         // One frame: each thread hears what the others and the user wrote.
         p.poll(&mut e);

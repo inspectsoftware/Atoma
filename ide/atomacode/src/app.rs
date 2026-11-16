@@ -73,6 +73,40 @@ enum Sheet {
     Quit,
 }
 
+/// What a save the disk check stopped was for: it goes on once the conflict sheet is
+/// answered with Overwrite or Reload and discard (ADR 0007 decision 5, amended 2026-11-16).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Then {
+    Save,
+    SaveAll,
+    Quit,
+    /// The unsaved-changes sheet's Save, for the conflict's tab.
+    CloseTab,
+    /// Run, Build, Debug or a test run, saved first.
+    Run(Command),
+}
+
+/// The conflict sheet's answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Answer {
+    Overwrite,
+    Compare,
+    Reload,
+    /// Save all's: save the files that don't conflict.
+    Others,
+    Cancel,
+}
+
+/// Saves the disk check stopped, being asked about (§4.19).
+struct DiskConflict {
+    conflicts: Vec<crate::editor::Conflict>,
+    then: Then,
+    /// Raised from the agent window: drawn there while it is open.
+    agent: bool,
+    /// Compare's rows, the disk against the buffer, while shown.
+    compare: Option<Vec<(char, String)>>,
+}
+
 /// What rustudio last said about itself on the link.
 struct Hello {
     project: String,
@@ -248,6 +282,9 @@ pub struct App {
     tree_focus: bool,
     sheet: Option<Sheet>,
     sheet_error: Option<String>,
+    /// The conflict sheet (§4.19) while open: saves that would have written over a change
+    /// on disk.
+    disk_conflict: Option<DiskConflict>,
     /// The command palette (Ctrl+Shift+P, §4.20).
     palette: Palette,
     quit_confirmed: bool,
@@ -400,6 +437,7 @@ impl App {
             tree_focus: false,
             sheet: None,
             sheet_error: None,
+            disk_conflict: None,
             palette: Palette::default(),
             quit_confirmed: false,
             title: String::new(),
@@ -1235,35 +1273,7 @@ impl App {
             .collapsible(false)
             .resizable(true)
             .default_size([760.0, 480.0])
-            .show(ctx, |ui| {
-                if rows.is_empty() {
-                    ui.label(RichText::new("No changes against HEAD.").color(theme::TEXT_MUTED()));
-                    return;
-                }
-                egui::ScrollArea::both().auto_shrink([false; 2]).show_rows(
-                    ui,
-                    18.0,
-                    rows.len(),
-                    |ui, range| {
-                        for (kind, text) in &rows[range] {
-                            let colour = match kind {
-                                '+' => theme::ACCENT(),
-                                '-' => theme::ERROR(),
-                                '@' => theme::TEXT_MUTED(),
-                                _ => theme::TEXT_CODE(),
-                            };
-                            ui.label(
-                                RichText::new(format!(
-                                    "{kind}{}",
-                                    text.trim_end_matches(['\n', '\r'])
-                                ))
-                                .font(theme::mono(12.0))
-                                .color(colour),
-                            );
-                        }
-                    },
-                );
-            });
+            .show(ctx, |ui| diff_rows(ui, rows, "No changes against HEAD."));
         if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.diff_view = None;
         }
@@ -2042,10 +2052,13 @@ impl App {
             .map(Path::to_path_buf)
             .ok_or("Nothing to run: open a file, or give a task run = true.")?;
         let steps = crate::tasks::file_runner(&path, build_only)?;
-        if self.editors.is_dirty(&path)
-            && let Some(s) = self.editors.save_active()
-        {
-            self.post(s);
+        let then = if build_only {
+            Command::RunBuildTask
+        } else {
+            Command::Run
+        };
+        if !self.save_before(&path, then) {
+            return Ok(());
         }
         let dir = match &self.folder {
             Some(f) => f.root.clone(),
@@ -2055,6 +2068,33 @@ impl App {
         let name = steps.last().map(|t| t.name.clone()).unwrap_or_default();
         self.start_chain(&name, steps, dir);
         Ok(())
+    }
+
+    /// The save before Run, Build, Debug or a test run. `false` when the disk check stopped
+    /// it: nothing runs, and the conflict sheet's Overwrite starts `then` again.
+    fn save_before(&mut self, path: &Path, then: Command) -> bool {
+        match save_first(&mut self.editors, path) {
+            Ok(s) => {
+                if let Some(s) = s {
+                    self.post(s);
+                }
+                true
+            }
+            Err(c) => {
+                self.ask_conflict(vec![c], Then::Run(then));
+                false
+            }
+        }
+    }
+
+    /// Opens the conflict sheet for saves the disk check stopped.
+    fn ask_conflict(&mut self, conflicts: Vec<crate::editor::Conflict>, then: Then) {
+        self.disk_conflict = Some(DiskConflict {
+            conflicts,
+            then,
+            agent: false,
+            compare: None,
+        });
     }
 
     /// Once per frame: moves the running tasks on (`tasks::Runner`), with their problems
@@ -2125,10 +2165,9 @@ impl App {
         };
         // What is on screen is what gets debugged.
         if let Some(p) = &active
-            && self.editors.is_dirty(p)
-            && let Some(s) = self.editors.save_active()
+            && !self.save_before(p, Command::DebugStart)
         {
-            self.post(s);
+            return;
         }
         match build {
             Some(task) => {
@@ -2256,11 +2295,15 @@ impl App {
             return;
         }
         // The file as it is on screen is what gets tested.
+        let then = match scope {
+            TestScope::All => Command::TestAll,
+            TestScope::File => Command::TestFile,
+            TestScope::Caret => Command::TestAtCaret,
+        };
         if let Some(p) = &file
-            && self.editors.is_dirty(p)
-            && let Some(s) = self.editors.save_active()
+            && !self.save_before(p, then)
         {
-            self.post(s);
+            return;
         }
         self.test_results.clear();
         self.test_gen += 1;
@@ -2730,6 +2773,10 @@ impl App {
             }
             Command::OpenFolder => self.pick_folder(ctx),
             Command::Save => {
+                // A file that changed on disk is asked about before format on save touches it.
+                if let Some(c) = self.editors.active_conflict() {
+                    return self.ask_conflict(vec![c], Then::Save);
+                }
                 // Only a file that has a formatter: StyLua for Luau, or an extension's.
                 let active = self.editors.active.and_then(|i| self.editors.bufs.get(i));
                 let formats =
@@ -2738,17 +2785,18 @@ impl App {
                     // A failed format only reports; the save still happens.
                     self.format_active();
                 }
-                if let Some(s) = self.editors.save_active() {
-                    self.post(s);
+                match self.editors.save_active() {
+                    Some(Ok(s)) => self.post(s),
+                    Some(Err(c)) => self.ask_conflict(vec![c], Then::Save),
+                    None => {}
                 }
             }
             Command::SaveAll => {
-                let dirty = self.editors.dirty_names().len();
-                match self.editors.save_all().first() {
-                    Some((name, e)) => self.set_status(format!("Couldn't save {name}: {e}"), true),
-                    None if dirty == 1 => self.set_status("Saved 1 file", false),
-                    None if dirty > 1 => self.set_status(format!("Saved {dirty} files"), false),
-                    None => {}
+                let r = self.editors.save_all(&[]);
+                if r.conflicts.is_empty() {
+                    self.report_save_all(&r);
+                } else {
+                    self.ask_conflict(r.conflicts, Then::SaveAll);
                 }
             }
             Command::CloseTab => {
@@ -4516,6 +4564,7 @@ impl App {
             self.panel_events(events);
             self.confirm_reject_ui(&ctx);
             self.confirm_thread_ui(&ctx);
+            self.disk_conflict_ui(&ctx, true);
             if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
                 self.agent_size = [r.width(), r.height()];
             }
@@ -5041,39 +5090,166 @@ impl App {
                 }
             },
             Some(_) => match sheet {
-                Sheet::CloseTab(i) => {
-                    self.editors.active = Some(i);
-                    match self.editors.save_active() {
-                        Some(s) if s.error => self.sheet_error = Some(strip_couldnt(&s.text)),
-                        Some(s) => {
-                            self.editors.close(i);
-                            self.sheet = None;
-                            self.sheet_error = None;
-                            self.post(s);
-                        }
-                        None => {
-                            self.editors.close(i);
-                            self.sheet = None;
-                        }
-                    }
-                }
-                Sheet::Quit => {
-                    let errors = self.editors.save_all();
-                    if errors.is_empty() {
-                        self.quit_confirmed = true;
-                        self.sheet = None;
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    } else {
-                        let list: Vec<String> =
-                            errors.iter().map(|(n, e)| format!("{n}: {e}")).collect();
-                        self.sheet_error = Some(list.join("; "));
-                    }
-                }
+                Sheet::CloseTab(i) => self.close_saving(i),
+                Sheet::Quit => self.quit_saving(ctx),
             },
             None => {}
         }
         if self.sheet.is_none() {
             ctx.animate_bool_with_time(id, false, 0.0);
+        }
+    }
+
+    /// The unsaved-changes sheet's Save for tab `i`: saves it, then closes it. A failure
+    /// shows in the sheet; a change on disk opens the conflict sheet instead.
+    fn close_saving(&mut self, i: usize) {
+        if i >= self.editors.bufs.len() {
+            return;
+        }
+        self.editors.active = Some(i);
+        match self.editors.save_active() {
+            Some(Err(c)) => {
+                self.sheet = None;
+                self.sheet_error = None;
+                self.ask_conflict(vec![c], Then::CloseTab);
+            }
+            Some(Ok(s)) if s.error => {
+                self.sheet = Some(Sheet::CloseTab(i));
+                self.sheet_error = Some(strip_couldnt(&s.text));
+            }
+            Some(Ok(s)) => {
+                self.editors.close(i);
+                self.sheet = None;
+                self.sheet_error = None;
+                self.post(s);
+            }
+            None => {
+                self.editors.close(i);
+                self.sheet = None;
+            }
+        }
+    }
+
+    /// The quit sheet's Save: saves every file, then quits. Failures show in the sheet; a
+    /// change on disk opens the conflict sheet instead.
+    fn quit_saving(&mut self, ctx: &egui::Context) {
+        let r = self.editors.save_all(&[]);
+        if !r.conflicts.is_empty() {
+            self.sheet = None;
+            self.sheet_error = None;
+            self.ask_conflict(r.conflicts, Then::Quit);
+        } else if r.failed.is_empty() {
+            self.quit_confirmed = true;
+            self.sheet = None;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else {
+            let list: Vec<String> = r.failed.iter().map(|(n, e)| format!("{n}: {e}")).collect();
+            self.sheet = Some(Sheet::Quit);
+            self.sheet_error = Some(list.join("; "));
+        }
+    }
+
+    /// Save all's status bar message.
+    fn report_save_all(&mut self, r: &crate::editor::SaveAll) {
+        if let Some((name, e)) = r.failed.first() {
+            return self.set_status(format!("Couldn't save {name}: {e}"), true);
+        }
+        let files = match r.saved {
+            1 => "1 file".to_owned(),
+            n => format!("{n} files"),
+        };
+        match r.unchecked.first() {
+            Some(name) => self.set_status(
+                format!("Saved {files}, but couldn't check {name} against the disk first"),
+                false,
+            ),
+            None if r.saved > 0 => self.set_status(format!("Saved {files}"), false),
+            None => {}
+        }
+    }
+
+    /// The conflict sheet (§4.19, ADR 0007 decision 5 amended 2026-11-16), or its Compare
+    /// window, in the window it was raised from (`in_agent`: the agent window). Enter never
+    /// answers it.
+    fn disk_conflict_ui(&mut self, ctx: &egui::Context, in_agent: bool) {
+        let Some(c) = &self.disk_conflict else {
+            return;
+        };
+        if (c.agent && self.show_agent) != in_agent {
+            return;
+        }
+        let list = matches!(c.then, Then::SaveAll | Then::Quit);
+        let answer = match &c.compare {
+            Some(rows) => compare_window(ctx, &c.conflicts[0].path, rows),
+            None => {
+                let others = self.editors.dirty_names().len();
+                let others = others.saturating_sub(c.conflicts.len());
+                conflict_sheet(ctx, &c.conflicts, list, others)
+            }
+        };
+        let Some(answer) = answer else {
+            return;
+        };
+        let Some(mut c) = self.disk_conflict.take() else {
+            return;
+        };
+        let (path, agent) = (c.conflicts[0].path.clone(), c.agent);
+        match answer {
+            Answer::Compare => {
+                if let Some((disk, text)) = self.editors.disk_and_text(&path) {
+                    let rows = crate::diff::unified(
+                        &disk.replace("\r\n", "\n"),
+                        &text.replace("\r\n", "\n"),
+                        3,
+                    );
+                    c.compare = Some(rows);
+                    self.disk_conflict = Some(c);
+                }
+            }
+            Answer::Cancel => {
+                if let Then::Run(_) = c.then {
+                    let what = if c.conflicts[0].deleted {
+                        "was deleted on disk"
+                    } else {
+                        "changed on disk"
+                    };
+                    self.set_status(format!("Not run: {} {what}", file_name(&path)), true);
+                }
+            }
+            Answer::Others => {
+                let skip: Vec<PathBuf> = c.conflicts.iter().map(|x| x.path.clone()).collect();
+                let r = self.editors.save_all(&skip);
+                if r.conflicts.is_empty() {
+                    self.report_save_all(&r);
+                } else {
+                    self.ask_conflict(r.conflicts, Then::SaveAll);
+                }
+            }
+            Answer::Overwrite | Answer::Reload => {
+                for x in &c.conflicts {
+                    if answer == Answer::Overwrite {
+                        self.editors.resolve(&x.path);
+                    } else if let Some(s) = self.editors.reload_path(&x.path) {
+                        self.post(s);
+                    }
+                }
+                match c.then {
+                    Then::Save | Then::Run(_) if self.editors.open(&path).is_err() => {}
+                    Then::Save => self.run(Command::Save, ctx),
+                    Then::Run(command) => self.run(command, ctx),
+                    Then::SaveAll => self.run(Command::SaveAll, ctx),
+                    Then::Quit => self.quit_saving(ctx),
+                    Then::CloseTab => {
+                        if let Some(i) = self.editors.bufs.iter().position(|b| b.path == path) {
+                            self.close_saving(i);
+                        }
+                    }
+                }
+            }
+        }
+        // A newer conflict the answer met is asked where this one was.
+        if let Some(n) = self.disk_conflict.as_mut() {
+            n.agent = agent;
         }
     }
 
@@ -5196,6 +5372,14 @@ impl eframe::App for App {
             && self.editors.open(&path).is_ok()
         {
             self.run(Command::Save, &ctx);
+            // Its conflict sheet is drawn in the agent window (§4.35).
+            if let Some(c) = self
+                .disk_conflict
+                .as_mut()
+                .filter(|c| c.conflicts[0].path == path)
+            {
+                c.agent = true;
+            }
         }
         if std::mem::take(&mut self.main_front) {
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Focus);
@@ -5299,6 +5483,7 @@ impl eframe::App for App {
         self.test_marks(&ctx);
 
         self.sheet_ui(&ctx);
+        self.disk_conflict_ui(&ctx, false);
         self.confirm_replace_ui(&ctx);
         self.confirm_delete_ui(&ctx);
         self.trust_sheet_ui(&ctx);
@@ -5462,6 +5647,25 @@ fn sheet_with(
     enter_confirms: bool,
     extra: impl FnOnce(&mut Ui),
 ) -> Option<bool> {
+    let buttons = [(confirm, PillKind::Primary), (cancel, PillKind::Ghost)];
+    let mut choice = choice_sheet(ctx, id, label, (title, body), &buttons, extra).map(|i| i == 0);
+    if enter_confirms && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+        choice = choice.or(Some(true));
+    }
+    choice
+}
+
+/// [`sheet_with`] with any buttons, drawn from the right in the order given; the last one is
+/// the cancel that Esc or a click outside gives. Enter answers nothing. The index of the
+/// button chosen.
+fn choice_sheet(
+    ctx: &egui::Context,
+    id: &str,
+    label: &str,
+    (title, body): (&str, &str),
+    buttons: &[(&str, PillKind)],
+    extra: impl FnOnce(&mut Ui),
+) -> Option<usize> {
     let id = Id::unique(id);
     let frame = Frame::NONE
         .fill(theme::BG_SURFACE())
@@ -5490,21 +5694,156 @@ fn sheet_with(
             ui.add_space(20.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if paint::pill(ui, confirm, PillKind::Primary, PillSize::Inline).clicked() {
-                    choice = Some(true);
-                }
-                if paint::pill(ui, cancel, PillKind::Ghost, PillSize::Inline).clicked() {
-                    choice = Some(false);
+                for (i, (name, kind)) in buttons.iter().enumerate() {
+                    if paint::pill(ui, name, *kind, PillSize::Inline).clicked() {
+                        choice = Some(i);
+                    }
                 }
             });
         });
-    if enter_confirms && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-        choice = choice.or(Some(true));
-    }
     if modal.should_close() {
-        choice = choice.or(Some(false));
+        choice = choice.or(Some(buttons.len() - 1));
     }
     choice
+}
+
+/// The save before a run (`path` is the active file): a change on disk comes back
+/// unwritten, and then nothing may run.
+fn save_first(
+    editors: &mut Editors,
+    path: &Path,
+) -> Result<Option<Status>, crate::editor::Conflict> {
+    if !editors.is_dirty(path) {
+        return Ok(None);
+    }
+    editors.save_active().transpose()
+}
+
+/// The conflict sheet's question (§4.19): one file (`list` false) or Save all's files.
+/// `others` is how many dirty files don't conflict. Enter answers nothing, so a stray one
+/// never overwrites.
+fn conflict_sheet(
+    ctx: &egui::Context,
+    conflicts: &[crate::editor::Conflict],
+    list: bool,
+    others: usize,
+) -> Option<Answer> {
+    let name = file_name(&conflicts[0].path);
+    let mut buttons: Vec<(&str, PillKind, Answer)> = Vec::new();
+    let (title, body) = if list {
+        buttons.push(("Overwrite all", PillKind::Danger, Answer::Overwrite));
+        if others > 0 {
+            buttons.push(("Save the others", PillKind::Outlined, Answer::Others));
+        }
+        let title = match conflicts.len() {
+            1 => format!("{name} changed on disk since you started editing it."),
+            n => format!("{n} files changed on disk since you started editing them."),
+        };
+        let body = "Nothing was saved. Overwrite all writes your versions over the disk's.";
+        (title, body)
+    } else if conflicts[0].deleted {
+        buttons.push(("Overwrite", PillKind::Danger, Answer::Overwrite));
+        let body = "Overwrite recreates it with your version.";
+        (format!("{name} was deleted on disk."), body)
+    } else {
+        buttons.push(("Overwrite", PillKind::Danger, Answer::Overwrite));
+        buttons.push(("Reload and discard", PillKind::Outlined, Answer::Reload));
+        buttons.push(("Compare", PillKind::Outlined, Answer::Compare));
+        let body = "Nothing was saved. Overwrite writes your version over the disk's; Reload \
+                    and discard takes the disk's and drops your edits.";
+        let title = format!("{name} changed on disk since you started editing it.");
+        (title, body)
+    };
+    buttons.push(("Cancel", PillKind::Ghost, Answer::Cancel));
+    let names = |ui: &mut Ui| {
+        if !list || conflicts.len() < 2 {
+            return;
+        }
+        ui.add_space(6.0);
+        for c in conflicts.iter().take(6) {
+            let gone = if c.deleted { " (deleted)" } else { "" };
+            let text = format!("{}{gone}", file_name(&c.path));
+            ui.label(RichText::new(text).color(theme::TEXT_CODE()));
+        }
+        if conflicts.len() > 6 {
+            let more = format!("and {} more", conflicts.len() - 6);
+            ui.label(RichText::new(more).color(theme::TEXT_CODE()));
+        }
+    };
+    let pills: Vec<(&str, PillKind)> = buttons.iter().map(|b| (b.0, b.1)).collect();
+    let label = "Changed on disk";
+    let choice = choice_sheet(ctx, "conflict-sheet", label, (&title, body), &pills, names);
+    // Swallowed, so it reaches neither a button nor the code behind the sheet.
+    ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    choice.map(|i| buttons[i].2)
+}
+
+/// Compare from the conflict sheet: the file on disk against the buffer, in the window
+/// `Diff against HEAD` uses, with the sheet's answers under it. Esc or × cancels.
+fn compare_window(ctx: &egui::Context, path: &Path, rows: &[(char, String)]) -> Option<Answer> {
+    let mut open = true;
+    let mut answer = None;
+    let title = format!("{}: on disk against your edits", file_name(path));
+    egui::Window::new(title)
+        .id(Id::unique("conflict-compare"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([760.0, 480.0])
+        .show(ctx, |ui| {
+            // The answers first, so a long diff never hides them.
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), 30.0),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for (name, kind, a) in [
+                        ("Overwrite", PillKind::Danger, Answer::Overwrite),
+                        ("Reload and discard", PillKind::Outlined, Answer::Reload),
+                        ("Cancel", PillKind::Ghost, Answer::Cancel),
+                    ] {
+                        if paint::pill(ui, name, kind, PillSize::Inline).clicked() {
+                            answer = Some(a);
+                        }
+                    }
+                },
+            );
+            ui.add_space(6.0);
+            diff_rows(ui, rows, "The file on disk holds your text.");
+        });
+    if !open || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        answer = answer.or(Some(Answer::Cancel));
+    }
+    ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    answer
+}
+
+/// A unified diff's rows (§4.31), `empty` when there are none.
+fn diff_rows(ui: &mut Ui, rows: &[(char, String)], empty: &str) {
+    if rows.is_empty() {
+        ui.label(RichText::new(empty).color(theme::TEXT_MUTED()));
+        return;
+    }
+    egui::ScrollArea::both().auto_shrink([false; 2]).show_rows(
+        ui,
+        18.0,
+        rows.len(),
+        |ui, range| {
+            for (kind, text) in &rows[range] {
+                let colour = match kind {
+                    '+' => theme::ACCENT(),
+                    '-' => theme::ERROR(),
+                    '@' => theme::TEXT_MUTED(),
+                    _ => theme::TEXT_CODE(),
+                };
+                ui.label(
+                    RichText::new(format!("{kind}{}", text.trim_end_matches(['\n', '\r'])))
+                        .font(theme::mono(12.0))
+                        .color(colour),
+                );
+            }
+        },
+    );
 }
 
 fn emath_cubic_out(t: f32) -> f32 {
@@ -5796,6 +6135,85 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(drawn);
+    }
+
+    /// The conflict sheet and its Compare window: Enter never overwrites; Esc cancels.
+    #[test]
+    fn enter_never_overwrites_a_file_that_changed_on_disk() {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let key = |key: Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let conflicts = [crate::editor::Conflict {
+            path: PathBuf::from("a.luau"),
+            deleted: false,
+        }];
+        let rows = crate::diff::unified("theirs\n", "mine\n", 3);
+        let frame = |events: Vec<egui::Event>, list: bool, compare: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut answer = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                answer = if compare {
+                    compare_window(ui.ctx(), &conflicts[0].path, &rows)
+                } else {
+                    conflict_sheet(ui.ctx(), &conflicts, list, 1)
+                };
+            });
+            out.textures_delta.clear();
+            answer
+        };
+        for (list, compare) in [(false, false), (true, false), (false, true)] {
+            assert_eq!(frame(vec![], list, compare), None);
+            assert_eq!(
+                frame(vec![key(Key::Enter)], list, compare),
+                None,
+                "{list} {compare}"
+            );
+            assert_eq!(
+                frame(vec![key(Key::Escape)], list, compare),
+                Some(Answer::Cancel)
+            );
+        }
+    }
+
+    /// The save before Run, Debug or a test run writes nothing over a change on disk, and
+    /// says so, so the caller doesn't start the run.
+    #[test]
+    fn the_save_before_a_run_stops_on_a_change_on_disk() {
+        let dir = std::env::temp_dir().join(format!("atomacode-run-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("main.py");
+        std::fs::write(&p, "print(1)\n").unwrap();
+        let mut e = Editors::new();
+        e.open(&p).unwrap();
+        assert_eq!(save_first(&mut e, &p), Ok(None), "clean: nothing to save");
+        let b = &mut e.bufs[0];
+        b.text.insert("# mine\n", 0.0);
+        b.dirty = true;
+        std::fs::write(&p, "print(2)\n").unwrap();
+        let r = save_first(&mut e, &p);
+        let disk = std::fs::read_to_string(&p).unwrap();
+        e.resolve(&p);
+        let after = save_first(&mut e, &p);
+        let written = std::fs::read_to_string(&p).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(disk, "print(2)\n", "the other writer's bytes stay");
+        // Overwrite resolved it: the run's save then writes.
+        assert!(matches!(after, Ok(Some(s)) if !s.error));
+        assert_eq!(written, "# mine\nprint(1)\n");
     }
 
     #[test]
