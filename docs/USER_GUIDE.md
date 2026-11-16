@@ -26,6 +26,7 @@ Agents keep their own logins. If the agent chip shows the warning colour, use **
 | Appearance | light or dark, the zoom of the whole window, the code's font and size, the window's font, the colour theme of the code |
 | Editor | wrapping long lines, the minimap, line numbers, the band on the caret's line, closing brackets and quotes, the indentation of a new file |
 | Saving | auto-save, keeping unsaved edits on quit, trimming line ends, a final line break, format on save |
+| Files | what the Files tree, Go to file and Search leave out, and the folders whose changes on disk aren't followed |
 | Languages | each language server on or off (and whether its program is installed), StyLua's program |
 | Terminal | the shell |
 | Agents | the agents AtomaCode knows, and the wire log |
@@ -65,6 +66,10 @@ font = "Consolas"       # the code's font: a font on this system, or the full pa
 zoom = 1.0              # the size of everything, 0.5 to 3.0
 font = "Segoe UI"       # the window's font
 
+[files]                 # comma-separated globs, written as in .gitignore
+exclude = "**/.git"     # left out of the Files tree, Go to file and Search
+watcher_exclude = "**/node_modules/**, **/target/**"   # changes there aren't followed
+
 [lsp.json]              # another language server
 command = "vscode-json-language-server"
 args = ["--stdio"]
@@ -75,6 +80,12 @@ comment = "//"          # the line comment Ctrl+/ uses for these files
 **Very long lines** (a minified file, a one-line log, a hex dump) open, scroll and edit like any other. On a line over 10,000 characters every character takes the width of one: a tab is one space wide, Chinese, Japanese or Korean text and emoji are drawn shrunk to that width, and an accent written as a separate character leaves a gap after its letter. With wrap on, such a line breaks after a fixed number of characters, not between words. A line over 20,000 bytes is shown without colours.
 
 **Files that change on disk.** A file with no unsaved edits reloads by itself when another program changes it, and the status bar says `Reloaded {name} from disk`; Ctrl+Z puts the old text back. To follow a growing log (a build or serial log, like `tail -f`), put the caret at its very end (Ctrl+End): each reload keeps it at the end and scrolls there. Scrolling away from the end (with the wheel or the scroll bar) pauses following, so you can read earlier lines while the file grows; scroll back to the end, or press Ctrl+End, and it follows again. With the caret elsewhere, the caret and the scroll stay where they are. A file with unsaved edits is never reloaded by itself: a CHANGED ON DISK banner asks first.
+
+**Big folders and many changes at once.** A package install or a branch switch that changes thousands of files doesn't stop the window: AtomaCode takes the changes in over the next frames, so Go to file and the Files tree catch up a moment later. Files your `.gitignore` or `.ignore` leaves out stay out of Go to file and Search (the Files tree shows them; `.git` and `node_modules` are drawn dimmed). In **Settings › Files**:
+- **Leave out** (`[files] exclude`, default `**/.git`) hides folders and files from the Files tree, Go to file and Search.
+- **Don't follow changes in** (`[files] watcher_exclude`, default `**/node_modules/**, **/target/**`) is for folders that tools rewrite by the thousand. A tab open on a file there doesn't reload by itself, and the Files tree shows changes there after **Refresh**. Add your own build folders (`dist`, `build`, `out`) if they are large.
+
+Both take globs separated by commas, written as in `.gitignore`; a glob for a folder covers everything in it. A folder's own `.atomacode/settings.toml` can set them too.
 
 ## Extensions
 

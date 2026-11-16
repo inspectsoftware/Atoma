@@ -1301,7 +1301,9 @@ impl Lsp {
 
     /// Files changed on disk: sent to every server that watches them
     /// (`workspace/didChangeWatchedFiles`, ADR 0012 decision 8).
-    pub fn files_changed(&mut self, paths: &[PathBuf]) {
+    /// The repository's own files (`Class::Git`) are not sent; ignored files are, since a
+    /// sourcemap is often in `.gitignore`.
+    pub fn files_changed(&mut self, changed: &[crate::files::Change]) {
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -1309,16 +1311,21 @@ impl Lsp {
             if !s.initialized || s.watchers.is_empty() {
                 continue;
             }
-            let changes: Vec<Value> = paths
+            let changes: Vec<Value> = changed
                 .iter()
-                .filter(|p| {
-                    let rel = p.strip_prefix(&root).unwrap_or(p);
-                    s.watchers.iter().any(|(_, set)| set.is_match(rel))
+                .filter(|c| {
+                    let rel = c.path.strip_prefix(&root).unwrap_or(&c.path);
+                    c.class != crate::files::Class::Git
+                        && s.watchers.iter().any(|(_, set)| set.is_match(rel))
                 })
-                .map(|p| {
+                .map(|c| {
                     // 2 Changed, 3 Deleted: a watcher event doesn't say "created".
-                    let kind = if p.exists() { 2 } else { 3 };
-                    json!({"uri": path_to_uri(p), "type": kind})
+                    let kind = if c.kind == crate::files::Kind::Gone {
+                        3
+                    } else {
+                        2
+                    };
+                    json!({"uri": path_to_uri(&c.path), "type": kind})
                 })
                 .collect();
             if !changes.is_empty() {
@@ -2029,7 +2036,15 @@ pub(crate) mod tests {
         // The file was opened with its extension's language id, not the server's name.
         assert_eq!(seen.lock().unwrap().language_ids, ["luau-id"]);
         // Watched files.
-        lsp.files_changed(&[root.join("sourcemap.json"), root.join("other.txt")]);
+        let change = |name: &str, kind| crate::files::Change {
+            path: root.join(name),
+            kind,
+            class: crate::files::Class::Ignored,
+        };
+        lsp.files_changed(&[
+            change("sourcemap.json", crate::files::Kind::Gone),
+            change("other.txt", crate::files::Kind::File),
+        ]);
         pump(&mut lsp, &e, |_| !seen.lock().unwrap().watched.is_empty());
         let w = seen.lock().unwrap().watched[0].clone();
         assert_eq!(w["changes"].as_array().unwrap().len(), 1);

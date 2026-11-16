@@ -78,10 +78,11 @@ pub struct Data<'a> {
     pub folders: [Option<&'a PathBuf>; 2],
 }
 
-const PAGES: [&str; 9] = [
+const PAGES: [&str; 10] = [
     "Appearance",
     "Editor",
     "Saving",
+    "Files",
     "Languages",
     "Terminal",
     "Agents",
@@ -90,11 +91,13 @@ const PAGES: [&str; 9] = [
     "About",
 ];
 const APPEARANCE: usize = 0;
-const LANGUAGES: usize = 3;
-const AGENTS: usize = 5;
-const KEYBOARD: usize = 6;
-const TRUST: usize = 7;
-const ABOUT: usize = 8;
+const FILES: usize = 3;
+const LANGUAGES: usize = 4;
+const TERMINAL: usize = 5;
+const AGENTS: usize = 6;
+const KEYBOARD: usize = 7;
+const TRUST: usize = 8;
+const ABOUT: usize = 9;
 
 /// How a setting is shown and what its default is.
 enum Kind {
@@ -300,6 +303,23 @@ const ROWS: &[Row] = &[
         Kind::Toggle(false),
     ),
     row(
+        FILES,
+        "files.exclude",
+        "Leave out",
+        "Folders and files the Files tree, Go to file and Search leave out: comma-separated \
+         globs, written as in .gitignore. Empty is the default.",
+        Kind::Text(crate::settings::FILES_EXCLUDE),
+    ),
+    row(
+        FILES,
+        "files.watcher_exclude",
+        "Don't follow changes in",
+        "Globs whose changes on disk AtomaCode doesn't follow, for folders that tools rewrite \
+         by the thousand. A tab open on a file there doesn't reload by itself. Empty is the \
+         default.",
+        Kind::Text(crate::settings::WATCHER_EXCLUDE),
+    ),
+    row(
         LANGUAGES,
         "format.stylua",
         "StyLua",
@@ -320,7 +340,7 @@ const ROWS: &[Row] = &[
         },
     ),
     row(
-        4,
+        TERMINAL,
         "terminal.shell",
         "Shell",
         "The program a terminal runs: a name on PATH, or a path. Empty is the system's own: \
@@ -588,7 +608,13 @@ impl View {
                 Self::themes_ui(ui, data, actions);
             }
             LANGUAGES => Self::servers_ui(ui, data, actions),
-            4 => Self::note(
+            FILES => Self::note(
+                ui,
+                "What .gitignore or .ignore leaves out is left out of Go to file and Search \
+                 too; the Files tree shows it. Inside .git, only what Source control needs is \
+                 followed.",
+            ),
+            TERMINAL => Self::note(
                 ui,
                 "Arguments for the shell are `args` under [terminal] in the file.",
             ),

@@ -144,7 +144,15 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Search results are not live.** A change on disk to a file in the results only offers `Search again`.
 - **Replace all refuses when the results hit the 10,000 cap,** and asks you to narrow the search.
 - **Files that aren't open have no undo after Replace all** (ADR 0008, by design); the confirmation says so.
-- **Every new file in the folder starts a fresh walk for Go to file,** so ignore rules apply to it. A folder whose build writes many files that `.gitignore` does not exclude repeats the walk. Not measured: a walk of 10,000 files took about 50 ms in the search benchmark.
+- **Changes on disk (user study item B5, fixed 2026-11-16):** before, every changed path, ignored ones too, cost a scan of Go to file's whole list on the UI thread, and every new file started a fresh walk; a pnpm install on a 250,000-file monorepo froze the window for about 6 minutes [measured by the tester]. Now the watcher's thread sorts each path by the ignore rules and the UI thread takes 1,000 changes a frame, at most 4 ms each with 250,000 files listed [measured, `bench_watcher_burst_250k_index`]. What is left:
+  - **A burst is applied over frames:** 100,000 changes take 100 frames, so Go to file, the tree and open tabs catch up about 2 s after a burst at 60 frames a second.
+  - **The watcher's thread stats every path it keeps,** about 2 s of one core for 100,000 paths [measured]; paths dropped by `watcher_exclude` are dropped before it.
+  - **The ignore rules there are close to the walk's, not the same** (`files::Rules`, `shortcut:`): in a folder `.ignore` wins over `.gitignore`, but a deeper folder's `.gitignore` wins over a shallower `.ignore`, where the walk lets any `.ignore` win. A path the watcher lists and the walk would not is added to Go to file until the next walk.
+  - **A folder whose ignore files were read stays in memory** for the folder's session, one entry per folder a change was seen under.
+  - **A new folder with nothing listed in it yet walks Go to file's whole list again** (a folder moved in has no events for its files), and so does any change to a `.gitignore` or `.ignore`. The walk runs on its own thread; a 250,000-file folder walks for seconds [not measured].
+  - **Go to file's entries are boxed,** which costs its ranking about 0.5 ms median and 1 to 2 ms p95 per keystroke on 50,000 paths [measured, `bench_rank_50k_paths`, 13 runs]. One run in 13 reached 8.0 ms, the gate. Worth splitting the entry (what ranking reads inline, the paths boxed) if the gate fails again.
+  - **`watcher_exclude` is not followed at all:** a tab open on a file there does not reload when the file changes, and the Files tree does not re-read a folder there by itself (its Refresh button does). By default that is `node_modules` and `target`.
+  - **Windows reports at most what its watch buffer holds:** a burst larger than that is dropped by the system without a word, and nothing rescans then (`notify` reports no overflow; a code fact the user study confirmed, with no loss observed). Excluding folders makes the bursts that reach AtomaCode smaller, not the system's.
 - **The bottom panel has its four tabs:** Output, Problems (M6), Terminal (M8) and Debug (ADR 0021 decision 7). The agents left the right dock for a window of their own (ADR 0022).
 
 ## AtomaCode debugger (ADR 0021 decision 7)
@@ -212,7 +220,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Hunks can be staged and discarded, but not unstaged.** Unstage the whole file from Source control instead.
 - **Blame reads the file as it is on disk,** so a line in an unsaved buffer can point at the wrong commit until you save.
 - **The Windows installer's git notice** only looks for `git.exe` on PATH; it doesn't check the version. AtomaCode checks for 2.25 when a folder opens.
-- **Folders in the Files tree aren't marked** when files under them changed. The tree also shows the `.git` folder.
+- **Folders in the Files tree aren't marked** when files under them changed. The `.git` folder is left out by `[files] exclude` since 2026-11-16 (user study item B5); with it shown, it is dimmed, as `node_modules` is. Other gitignored files are not dimmed.
 - **Every status refresh drops the index text cache,** so the active file's gutter asks git for it again (`git show :path`) after each change on disk.
 - **A folder inside a repository** shows the whole repository's changes in Source control, but marks in the tree only the files inside the folder.
 

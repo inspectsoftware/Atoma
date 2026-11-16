@@ -58,6 +58,7 @@
    | Appearance | light or dark (applied at once since 2026-11-15, ADR 0015); zoom; code size; the colour theme of the code, from the installed extensions (ADR 0020 decision 8) |
    | Editor | line numbers; the caret's line; bracket pairs; indentation of a new file |
    | Saving | auto-save and its pause; hot exit; trim line ends; final line break; format on save |
+   | Files | (added 2026-11-16, user study item B5; ADR 0007 decision 1, amended) what the Files tree, Go to file and Search leave out (`files.exclude`); what changes on disk aren't followed (`files.watcher_exclude`) |
    | Languages | StyLua's program; the largest file for a language server; every language server with a switch (`[lsp.<name>] enabled`), its command line, its file endings, and `not installed` when its program is not on `PATH` |
    | Terminal | the shell's program |
    | Agents | the wire log; the agents with their command lines (changed in the file) |

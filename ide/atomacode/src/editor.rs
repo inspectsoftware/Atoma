@@ -625,6 +625,11 @@ impl Editors {
     /// missing files get `DiskState::Deleted`. Our own saves are ignored.
     pub fn on_disk_changed(&mut self, paths: &[PathBuf]) -> Vec<Status> {
         let mut out = Vec::new();
+        if self.bufs.is_empty() {
+            return out;
+        }
+        // One lookup per buffer, not a scan of the batch (B5: 2,000 paths a frame in a burst).
+        let paths: std::collections::HashSet<&PathBuf> = paths.iter().collect();
         for b in &mut self.bufs {
             if !paths.contains(&b.path) {
                 continue;

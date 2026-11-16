@@ -36,7 +36,7 @@ A native egui 0.37 app (eframe, wgpu). It edits Luau today, for rustudio project
 ### Threads
 
 - **UI thread:** egui. It owns all state.
-- **Watcher thread** (`notify`): reports changed paths over a channel.
+- **Watcher thread** (`notify`): reports changed paths over a channel to a thread of the watcher's own, which drops repeats, stats each path and sorts it by the folder's ignore files and `[files]` settings (`files::Rules`). The UI thread takes at most 1,000 changes a frame.
 - **Link thread:** listens on `127.0.0.1:47801`, decodes lines, and sends events over a channel.
 
 Both background threads wake the UI with `request_repaint_after(50 ms)`. An idle window repaints nothing.

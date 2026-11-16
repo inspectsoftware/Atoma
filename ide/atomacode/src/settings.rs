@@ -40,6 +40,10 @@ pub const SETTINGS_TEMPLATE: &str = "\
 # zoom = 1.0                 # the size of everything, 0.5 to 3.0
 # font = \"\"                  # the window's font: a font installed on this system, or a file
 
+# [files]                    # comma-separated globs, written as in .gitignore
+# exclude = \"**/.git\"                                # left out of the Files tree, Go to file and Search
+# watcher_exclude = \"**/node_modules/**, **/target/**\" # changes there aren't followed
+
 # [format]
 # on_save = false            # StyLua before each Ctrl+S on .lua and .luau files
 # stylua = \"stylua\"          # the StyLua program: a name on PATH or a path
@@ -146,6 +150,12 @@ impl IndentSetting {
     }
 }
 
+/// `[files] exclude` by default: the repository's own folder.
+pub const FILES_EXCLUDE: &str = "**/.git";
+/// `[files] watcher_exclude` by default: what package managers and builds write by the
+/// thousand and nobody edits by hand. A tab open on a file in them doesn't reload by itself.
+pub const WATCHER_EXCLUDE: &str = "**/node_modules/**, **/target/**";
+
 /// What `[window] zoom` may be.
 pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
@@ -179,6 +189,11 @@ pub struct Settings {
     /// AtomaCode's own.
     pub code_font: String,
     pub ui_font: String,
+    /// `[files] exclude`: comma-separated globs in `.gitignore` syntax that the Files tree, Go
+    /// to file and Search leave out. `watcher_exclude`: globs whose changes on disk are not
+    /// followed (ADR 0007, amended 2026-11-16).
+    pub files_exclude: String,
+    pub watcher_exclude: String,
     /// Sections that run programs, reserved for the LSP client (M6), agents (M5) and the
     /// terminal (M8). From a workspace file only once the folder is trusted.
     pub lsp: Option<toml::Table>,
@@ -207,6 +222,8 @@ impl Default for Settings {
             final_newline: false,
             code_font: String::new(),
             ui_font: String::new(),
+            files_exclude: FILES_EXCLUDE.to_owned(),
+            watcher_exclude: WATCHER_EXCLUDE.to_owned(),
             lsp: None,
             format: None,
             agents: None,
@@ -233,6 +250,8 @@ struct Layer {
     editor: EditorLayer,
     #[serde(default)]
     window: WindowLayer,
+    #[serde(default)]
+    files: FilesLayer,
     lsp: Option<toml::Table>,
     format: Option<toml::Table>,
     agents: Option<toml::Table>,
@@ -263,6 +282,13 @@ struct EditorLayer {
 struct WindowLayer {
     zoom: Option<f32>,
     font: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct FilesLayer {
+    exclude: Option<String>,
+    watcher_exclude: Option<String>,
 }
 
 /// The 1-based line holding byte `offset` of `text`.
@@ -354,6 +380,26 @@ pub fn load(
             .trim_trailing_whitespace
             .unwrap_or(s.trim_trailing_whitespace);
         s.final_newline = e.final_newline.unwrap_or(s.final_newline);
+        // Globs, not programs: a folder's own apply untrusted. A bad one keeps the value before.
+        for (key, value, slot) in [
+            ("exclude", layer.files.exclude, &mut s.files_exclude),
+            (
+                "watcher_exclude",
+                layer.files.watcher_exclude,
+                &mut s.watcher_exclude,
+            ),
+        ] {
+            let Some(v) = value else { continue };
+            match crate::index::overrides(Path::new(""), "", &v) {
+                Ok(_) => *slot = v,
+                Err(e) => problems.push(Problem {
+                    file: path.to_path_buf(),
+                    line: line_of(&text, text.find("[files]").unwrap_or(0)),
+                    message: format!("[files] {key}: {e}"),
+                    error: true,
+                }),
+            }
+        }
         // A font may be a file's path, and opening a path can reach another computer: a
         // folder's own fonts wait for trust (owner, 2026-11-15).
         for (table, font, slot) in [
@@ -659,6 +705,28 @@ mod tests {
         let (s, _) = load(None, Some(&d.0.join("missing.toml")), false);
         assert_eq!(s, Settings::default(), "missing files are fine");
         assert!(s.hot_exit, "hot exit is on by default");
+    }
+
+    /// `[files]` applies from an untrusted folder's file; a bad glob is reported and the
+    /// value before it stays (user study item B5).
+    #[test]
+    fn file_excludes_load_and_a_bad_glob_is_reported() {
+        let d = temp("files");
+        let (user, ws) = (d.0.join("user.toml"), d.0.join("ws.toml"));
+        fs::write(&user, "[files]\nexclude = \"**/.git, dist\"\n").unwrap();
+        fs::write(&ws, "# x\n[files]\nwatcher_exclude = \"out/**\"\n").unwrap();
+        let (s, p) = load(Some(&user), Some(&ws), false);
+        assert!(p.is_empty(), "{p:?}");
+        assert_eq!(
+            (s.files_exclude.as_str(), s.watcher_exclude.as_str()),
+            ("**/.git, dist", "out/**")
+        );
+        fs::write(&ws, "# x\n[files]\nexclude = \"[\"\n").unwrap();
+        let (s, p) = load(Some(&user), Some(&ws), false);
+        assert_eq!(s.files_exclude, "**/.git, dist", "the user's value stays");
+        assert_eq!(s.watcher_exclude, WATCHER_EXCLUDE);
+        assert_eq!((p.len(), p[0].line, p[0].error), (1, 2, true), "{p:?}");
+        assert!(p[0].message.starts_with("[files] exclude:"), "{p:?}");
     }
 
     #[test]

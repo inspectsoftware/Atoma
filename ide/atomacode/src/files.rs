@@ -4,8 +4,12 @@
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
+
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::overrides::Override;
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
@@ -17,28 +21,238 @@ use notify::{EventKind, RecursiveMode, Watcher as _};
 use crate::paint::{self, ClassGlyph, FileGlyph, Icon};
 use crate::theme;
 
-/// Watches the open folder recursively (`notify`) on its own thread.
+/// The most changes the UI thread takes from a watcher in one frame; the rest wait for the
+/// next frames (user study item B5). With 250,000 files in Go to file, 1,000 took at most
+/// 4 ms a frame in the benchmark `bench_watcher_burst_250k_index` (2,000 took 5.5 ms).
+pub const CHANGES_PER_FRAME: usize = 1_000;
+
+/// What a changed path was when the watcher's thread looked at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Folder,
+    Gone,
+}
+
+/// Which of the folder's rules a changed path falls under (ADR 0007, amended 2026-11-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// Go to file lists it.
+    Listed,
+    /// `[files] exclude` hides it; git still sees it.
+    Hidden,
+    /// `.gitignore`, `.ignore`, `.git/info/exclude` or the global excludes file leave it out.
+    Ignored,
+    /// The repository's own files `git status` reads: `.git/HEAD`, `.git/index` and the
+    /// rest at the top of `.git`, `.git/refs/…` and `.git/info/exclude`.
+    Git,
+}
+
+/// One changed path, as the watcher's thread sorted it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub class: Class,
+}
+
+/// What the folder watcher drops, and how it sorts the rest: its rules, the folder's ignore
+/// files (each folder's `.gitignore` and `.ignore`, read the first time a change below it
+/// needs them and again when it changes) and `[files] exclude` and `watcher_exclude`.
+pub struct Rules {
+    root: PathBuf,
+    /// `[files] watcher_exclude`: dropped.
+    unwatched: Override,
+    /// `[files] exclude`: [`Class::Hidden`].
+    hidden: Override,
+    dirs: HashMap<PathBuf, Option<Arc<Gitignore>>>,
+    /// `.git/info/exclude`, then the global excludes file.
+    repo: [Gitignore; 2],
+}
+
+impl Rules {
+    /// `exclude` and `watcher_exclude` are comma-separated globs in `.gitignore` syntax; a bad
+    /// glob is an `Err`.
+    pub fn new(root: &Path, exclude: &str, watcher_exclude: &str) -> Result<Rules, String> {
+        Ok(Rules {
+            root: root.to_path_buf(),
+            unwatched: crate::index::overrides(root, "", watcher_exclude)?,
+            hidden: crate::index::overrides(root, "", exclude)?,
+            dirs: HashMap::new(),
+            repo: Self::repo(root),
+        })
+    }
+
+    fn repo(root: &Path) -> [Gitignore; 2] {
+        let mut info = GitignoreBuilder::new(root);
+        info.add(root.join(".git").join("info").join("exclude"));
+        [
+            info.build().unwrap_or_else(|_| Gitignore::empty()),
+            GitignoreBuilder::new(root).build_global().0,
+        ]
+    }
+
+    /// The class of a change to `path`, or `None` when it is not watched: inside
+    /// `watcher_exclude`, or inside `.git` but not one of [`Class::Git`]'s files.
+    pub fn class(&mut self, path: &Path, kind: Kind) -> Option<Class> {
+        let rel = path.strip_prefix(&self.root).ok()?;
+        let parts: Vec<&std::ffi::OsStr> = rel.iter().collect();
+        match parts.as_slice() {
+            [] => return Some(Class::Ignored),
+            [git, rest @ ..] if *git == ".git" => {
+                return match rest {
+                    [info, exclude] if *info == "info" && *exclude == "exclude" => {
+                        self.repo = Self::repo(&self.root);
+                        Some(Class::Git)
+                    }
+                    [] | [_] => Some(Class::Git),
+                    [refs, ..] if *refs == "refs" => Some(Class::Git),
+                    _ => None,
+                };
+            }
+            // Another repository's own files, inside this one.
+            _ if parts.contains(&std::ffi::OsStr::new(".git")) => return None,
+            _ => {}
+        }
+        let is_dir = kind == Kind::Folder;
+        if crate::index::excluded(&self.unwatched, &self.root, path, is_dir) {
+            return None;
+        }
+        if let Some(name) = path.file_name()
+            && (name == ".gitignore" || name == ".ignore")
+            && let Some(dir) = path.parent()
+        {
+            self.dirs.remove(dir);
+        }
+        if self.ignored(&parts, is_dir) {
+            Some(Class::Ignored)
+        } else if crate::index::excluded(&self.hidden, &self.root, path, is_dir) {
+            Some(Class::Hidden)
+        } else {
+            Some(Class::Listed)
+        }
+    }
+
+    /// Whether the ignore files leave out the path made of `parts` below the root. As in git,
+    /// nothing inside an ignored folder comes back, so this stops at the first one, and the
+    /// ignore files of folders below it are never read. A deeper file's rule wins, and in a
+    /// folder `.ignore` wins over `.gitignore`.
+    /// shortcut: ripgrep lets any `.ignore` win over every `.gitignore`; here the deeper
+    /// folder's file wins, whichever it is. Worth matching if a folder mixes them that way.
+    fn ignored(&mut self, parts: &[&std::ffi::OsStr], is_dir: bool) -> bool {
+        let mut at = self.root.clone();
+        let mut levels: Vec<Arc<Gitignore>> = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let level = self
+                .dirs
+                .entry(at.clone())
+                .or_insert_with(|| {
+                    let mut b = GitignoreBuilder::new(&at);
+                    b.add(at.join(".gitignore"));
+                    b.add(at.join(".ignore"));
+                    b.build().ok().filter(|g| !g.is_empty()).map(Arc::new)
+                })
+                .clone();
+            levels.extend(level);
+            at.push(part);
+            let dir = is_dir || i + 1 < parts.len();
+            let rules = levels.iter().rev().map(|g| &**g).chain(&self.repo);
+            if let Some(m) = rules.map(|g| g.matched(&at, dir)).find(|m| !m.is_none())
+                && m.is_ignore()
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// What the watcher's thread does with one changed path: a stat, then `rules`. A path that
+/// `watcher_exclude` drops as a file is dropped before the stat.
+pub fn sort_path(rules: Option<&mut Rules>, path: PathBuf) -> Option<Change> {
+    if let Some(r) = &rules
+        && crate::index::excluded(&r.unwatched, &r.root, &path, false)
+    {
+        return None;
+    }
+    let kind = match std::fs::metadata(&path) {
+        Ok(m) if m.is_dir() => Kind::Folder,
+        Ok(_) => Kind::File,
+        Err(_) => Kind::Gone,
+    };
+    let class = match rules {
+        Some(r) => r.class(&path, kind)?,
+        None => Class::Listed,
+    };
+    Some(Change { path, kind, class })
+}
+
+/// Watches a folder recursively (`notify`). The events go to a thread of the watcher's own,
+/// which drops repeats, looks at each path once and sorts it by [`Rules`], so the UI thread
+/// gets [`Change`]s ready to use and never touches the disk for them.
 pub struct Watcher {
     _watcher: notify::RecommendedWatcher,
-    rx: Receiver<PathBuf>,
+    rx: Receiver<Change>,
 }
 
 impl Watcher {
-    /// Starts watching `root`. Each batch of events calls `ctx.request_repaint_after(50 ms)`
-    /// (never a continuous repaint).
+    /// Starts watching `root` with no rules: every change is [`Class::Listed`] (the config
+    /// folder). Each batch of events calls `ctx.request_repaint_after(50 ms)` (never a
+    /// continuous repaint).
     pub fn start(root: &Path, ctx: egui::Context) -> Result<Self, String> {
+        Self::start_with(root, None, ctx)
+    }
+
+    /// Starts watching the open folder `root` under `rules`.
+    pub fn start_folder(root: &Path, rules: Rules, ctx: egui::Context) -> Result<Self, String> {
+        Self::start_with(root, Some(rules), ctx)
+    }
+
+    fn start_with(
+        root: &Path,
+        mut rules: Option<Rules>,
+        ctx: egui::Context,
+    ) -> Result<Self, String> {
+        let (raw, raw_rx) = channel::<Vec<PathBuf>>();
         let (tx, rx) = channel();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let Ok(ev) = res else { return };
-            if matches!(ev.kind, EventKind::Access(_)) {
-                return;
+            if let Ok(ev) = res
+                && !matches!(ev.kind, EventKind::Access(_))
+            {
+                let _ = raw.send(ev.paths);
             }
-            for p in ev.paths {
-                let _ = tx.send(p);
-            }
-            ctx.request_repaint_after(Duration::from_millis(50));
         })
         .map_err(|e| e.to_string())?;
+        // It ends when the watcher, and with it `raw`, is dropped.
+        std::thread::Builder::new()
+            .name("watch".into())
+            .spawn(move || {
+                while let Ok(first) = raw_rx.recv() {
+                    let mut batch = first;
+                    for more in raw_rx.try_iter() {
+                        batch.extend(more);
+                        if batch.len() >= 4096 {
+                            break;
+                        }
+                    }
+                    let mut seen = HashSet::new();
+                    batch.retain(|p| seen.insert(p.clone()));
+                    // A changed ignore file applies to the rest of its batch.
+                    batch.sort_by_key(|p| {
+                        !p.file_name()
+                            .is_some_and(|n| n == ".gitignore" || n == ".ignore")
+                    });
+                    for path in batch {
+                        if let Some(c) = sort_path(rules.as_mut(), path)
+                            && tx.send(c).is_err()
+                        {
+                            return;
+                        }
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            })
+            .map_err(|e| e.to_string())?;
         watcher
             .watch(root, RecursiveMode::Recursive)
             .map_err(|e| e.to_string())?;
@@ -48,13 +262,10 @@ impl Watcher {
         })
     }
 
-    /// Paths created, modified, removed or renamed (both names) since the last call,
-    /// deduplicated. Never blocks.
-    pub fn drain(&self) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = self.rx.try_iter().collect();
-        paths.sort();
-        paths.dedup();
-        paths
+    /// At most `max` changes (created, modified, removed, or either name of a rename) since
+    /// the last call, oldest first. Never blocks.
+    pub fn drain(&self, max: usize) -> Vec<Change> {
+        self.rx.try_iter().take(max).collect()
     }
 }
 
@@ -489,20 +700,31 @@ struct Entry {
     path: PathBuf,
     name: String,
     is_dir: bool,
+    /// `.git` or `node_modules`, or inside one: drawn in text.muted.
+    dim: bool,
 }
 
 /// A directory's entries, or the OS error that stopped reading it.
 type Listing = Result<Vec<Entry>, String>;
 
-fn read_dir(path: &Path) -> Listing {
+/// The entries of `path`, a folder below `root`, without those `hidden` excludes.
+fn read_dir(path: &Path, root: &Path, hidden: &Override) -> Listing {
+    let dim_dir = path
+        .strip_prefix(root)
+        .is_ok_and(|rel| rel.iter().any(|p| p == ".git" || p == "node_modules"));
     let mut out: Vec<Entry> = std::fs::read_dir(path)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
-        .map(|e| Entry {
-            name: e.file_name().to_string_lossy().into_owned(),
-            is_dir: e.file_type().is_ok_and(|t| t.is_dir()),
-            path: e.path(),
+        .map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            Entry {
+                dim: dim_dir || name == ".git" || name == "node_modules",
+                name,
+                is_dir: e.file_type().is_ok_and(|t| t.is_dir()),
+                path: e.path(),
+            }
         })
+        .filter(|e| !hidden.matched(&e.path, e.is_dir).is_ignore())
         .collect();
     out.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
     Ok(out)
@@ -533,6 +755,8 @@ pub struct FileTree {
     clip: Option<(PathBuf, bool)>,
     /// Scroll the cursor's row into view once it is listed (reveal, a new file).
     reveal: bool,
+    /// `[files] exclude`: rows not listed.
+    hidden: Arc<Override>,
 }
 
 /// A finished directory read.
@@ -623,7 +847,15 @@ impl FileTree {
             naming: None,
             clip: None,
             reveal: false,
+            hidden: Arc::new(Override::empty()),
         }
+    }
+
+    /// Lists no row `hidden` excludes (`[files] exclude`, `index::overrides`), from the next
+    /// reads on; every listed folder is read again.
+    pub fn set_hidden(&mut self, hidden: Override) {
+        self.hidden = Arc::new(hidden);
+        self.refresh();
     }
 
     /// The folder a new file goes in: the cursor's folder, or the folder the cursor's file
@@ -751,10 +983,11 @@ impl FileTree {
                 self.stale.remove(&dir);
                 self.pending.insert(dir.clone(), Instant::now());
                 let (tx, ctx, d) = (self.reads.0.clone(), ctx.clone(), dir.clone());
+                let (root, hidden) = (self.root.clone(), self.hidden.clone());
                 let spawned = std::thread::Builder::new()
                     .name("read folder".into())
                     .spawn(move || {
-                        let listing = read_dir(&d);
+                        let listing = read_dir(&d, &root, &hidden);
                         let _ = tx.send((d, listing));
                         ctx.request_repaint();
                     });
@@ -914,10 +1147,12 @@ impl FileTree {
                 Flat::Entry(depth, e) => TreeRow {
                     depth: *depth,
                     label: &e.name,
-                    colour: if e.is_dir {
-                        theme::TEXT_CODE()
-                    } else if active == Some(e.path.as_path()) {
+                    colour: if active == Some(e.path.as_path()) {
                         theme::TEXT_PRIMARY()
+                    } else if e.dim {
+                        theme::TEXT_MUTED()
+                    } else if e.is_dir {
+                        theme::TEXT_CODE()
                     } else {
                         theme::TEXT_SECONDARY()
                     },
@@ -1516,16 +1751,116 @@ mod tests {
         let d = temp("watch");
         // Canonical, as the app opens folders: macOS reports /private/var for /var.
         let root = fs::canonicalize(&d.0).unwrap();
-        let w = Watcher::start(&root, egui::Context::default()).unwrap();
+        fs::create_dir_all(root.join(".git/objects")).unwrap();
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join("out")).unwrap();
+        fs::write(root.join(".gitignore"), "out/\n").unwrap();
+        let rules = Rules::new(&root, "**/.git", "**/node_modules/**").unwrap();
+        let w = Watcher::start_folder(&root, rules, egui::Context::default()).unwrap();
+        fs::write(root.join("node_modules/pkg/i.js"), "1").unwrap();
+        fs::write(root.join(".git/objects/ab"), "1").unwrap();
+        fs::write(root.join(".git/HEAD"), "1").unwrap();
+        fs::write(root.join("out/gen.js"), "1").unwrap();
         let f = root.join("x.luau");
         fs::write(&f, "1").unwrap();
         let start = std::time::Instant::now();
         let mut seen = Vec::new();
-        while start.elapsed() < Duration::from_secs(3) && !seen.contains(&f) {
-            seen.extend(w.drain());
+        while start.elapsed() < Duration::from_secs(3) && !seen.iter().any(|c: &Change| c.path == f)
+        {
+            seen.extend(w.drain(CHANGES_PER_FRAME));
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(seen.contains(&f), "{seen:?}");
+        let class = |rel: &str| {
+            let p = root.join(rel);
+            seen.iter().find(|c| c.path == p).map(|c| (c.kind, c.class))
+        };
+        assert_eq!(
+            class("x.luau"),
+            Some((Kind::File, Class::Listed)),
+            "{seen:?}"
+        );
+        assert_eq!(class("out/gen.js"), Some((Kind::File, Class::Ignored)));
+        assert_eq!(class(".git/HEAD"), Some((Kind::File, Class::Git)));
+        // The events came before x.luau's: dropped, not late.
+        assert_eq!(class("node_modules/pkg/i.js"), None);
+        assert_eq!(class(".git/objects/ab"), None);
+    }
+
+    /// `[files] exclude` rows are not listed; `.git` and `node_modules` are dimmed, with
+    /// everything in them (B5).
+    #[test]
+    fn the_tree_leaves_out_hidden_rows_and_dims_git_and_node_modules() {
+        let d = temp("hidden");
+        let root = fs::canonicalize(&d.0).unwrap();
+        for dir in [".git", "node_modules/pkg", "src", "docs"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let rows = |dir: &Path, hidden: &Override| -> Vec<(String, bool)> {
+            read_dir(dir, &root, hidden)
+                .unwrap()
+                .into_iter()
+                .map(|e| (e.name, e.dim))
+                .collect()
+        };
+        let hidden = crate::index::overrides(&root, "", "**/.git, docs").unwrap();
+        let row = |n: &str, dim| (n.to_owned(), dim);
+        assert_eq!(
+            rows(&root, &hidden),
+            [row("node_modules", true), row("src", false)]
+        );
+        assert_eq!(
+            rows(&root.join("node_modules"), &hidden),
+            [row("pkg", true)]
+        );
+        assert_eq!(rows(&root, &Override::empty())[0], row(".git", true));
+    }
+
+    /// How the watcher's thread sorts a path (user study item B5).
+    #[test]
+    fn watcher_rules_sort_each_path() {
+        let d = temp("rules");
+        let root = fs::canonicalize(&d.0).unwrap();
+        fs::create_dir_all(root.join("pkg/build")).unwrap();
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".gitignore"), "dist/\n*.log\n").unwrap();
+        fs::write(root.join("pkg/.gitignore"), "!keep.log\nbuild\n").unwrap();
+        let mut r = Rules::new(&root, "**/.git, docs", "**/node_modules/**, vendor").unwrap();
+        let mut class = |rel: &str, kind: Kind| r.class(&root.join(rel), kind);
+        use {Class::*, Kind::*};
+        assert_eq!(class("src/a.rs", File), Some(Listed));
+        assert_eq!(class("src/a.rs", Gone), Some(Listed));
+        // watcher_exclude: inside the glob's folders, or under a folder a glob names.
+        assert_eq!(class("node_modules/a/b.js", File), None);
+        assert_eq!(class("web/node_modules/a.js", Gone), None);
+        assert_eq!(class("vendor/x/y.c", File), None);
+        assert_eq!(
+            class("node_modules", Folder),
+            Some(Listed),
+            "the folder itself"
+        );
+        // .git: what git status reads, and nothing else; another repository's not at all.
+        assert_eq!(class(".git/index", File), Some(Git));
+        assert_eq!(class(".git/refs/heads/main", File), Some(Git));
+        assert_eq!(class(".git/info/exclude", File), Some(Git));
+        assert_eq!(class(".git/objects/ab/cdef", File), None);
+        assert_eq!(class(".git/logs/HEAD", File), None);
+        assert_eq!(class("lib/sub/.git/index", File), None);
+        // Ignore files, deeper ones winning; nothing inside an ignored folder comes back.
+        assert_eq!(class("dist/app.js", File), Some(Ignored));
+        assert_eq!(class("x.log", File), Some(Ignored));
+        assert_eq!(class("pkg/keep.log", File), Some(Listed));
+        assert_eq!(class("pkg/build/o.js", File), Some(Ignored));
+        assert_eq!(class("pkg/build", Folder), Some(Ignored));
+        // exclude: hidden, not ignored.
+        assert_eq!(class("docs/a.md", File), Some(Hidden));
+        // A changed ignore file applies from its own change on.
+        fs::write(root.join("pkg/.gitignore"), "").unwrap();
+        assert_eq!(r.class(&root.join("pkg/.gitignore"), File), Some(Listed));
+        assert_eq!(r.class(&root.join("pkg/build/o.js"), File), Some(Listed));
+        fs::write(root.join(".git/info/exclude"), "*.tmp\n").unwrap();
+        r.class(&root.join(".git/info/exclude"), File);
+        assert_eq!(r.class(&root.join("a.tmp"), File), Some(Ignored));
+        assert!(Rules::new(&root, "[", "").is_err(), "a bad glob");
     }
 
     #[test]

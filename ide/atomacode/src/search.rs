@@ -325,6 +325,8 @@ pub struct SearchView {
     pub replacement: String,
     include: String,
     exclude: String,
+    /// `[files] exclude`, left out of every search besides `exclude`.
+    pub hidden: String,
     replace_open: bool,
     globs_open: bool,
     results: Vec<Shown>,
@@ -378,7 +380,11 @@ impl SearchView {
 
     /// The watcher saw these paths change.
     pub fn on_changed(&mut self, paths: &[PathBuf]) {
-        self.stale |= self.results.iter().any(|s| paths.contains(&s.file.path));
+        if self.stale || self.results.is_empty() {
+            return;
+        }
+        let paths: HashSet<&PathBuf> = paths.iter().collect();
+        self.stale = self.results.iter().any(|s| paths.contains(&s.file.path));
     }
 
     /// For Replace all: the matcher, the files in the results, the match count, and whether
@@ -406,7 +412,12 @@ impl SearchView {
             self.include.clone(),
             self.exclude.clone(),
         ));
-        match start(root, &self.query, &self.include, &self.exclude, dirty, ctx) {
+        let exclude = match (self.exclude.trim(), self.hidden.trim()) {
+            ("", h) => h.to_owned(),
+            (e, "") => e.to_owned(),
+            (e, h) => format!("{e},{h}"),
+        };
+        match start(root, &self.query, &self.include, &exclude, dirty, ctx) {
             Ok(r) => self.running = r,
             Err(e) => self.error = Some(e),
         }

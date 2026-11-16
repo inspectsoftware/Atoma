@@ -1,20 +1,38 @@
 //! The open folder's file list for Go to file (Ctrl+P, docs/ATOMACODE_DESIGN.md §4.24), and
 //! the ignore-aware walk it shares with project search (§4.23).
 
+// The entries are boxed so a watcher batch's pass over them moves 8 bytes each, not 80
+// (user study item B5, `bench_watcher_burst_250k_index`).
+#![allow(clippy::vec_box)]
+
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 use ignore::WalkBuilder;
-use ignore::overrides::OverrideBuilder;
+use ignore::overrides::{Override, OverrideBuilder};
 
 use crate::commands::{fold, fold_query, fuzzy_chars};
+use crate::files::{Change, Class, Kind};
 
 /// A walk of `root` that skips what `.gitignore`, `.ignore` and `.git/info/exclude` exclude
 /// (in a git repository or not) and the `.git` folder, but not other hidden files.
 /// `include` and `exclude` are comma-separated globs (§4.23); a bad glob is an `Err`.
 pub fn walker(root: &Path, include: &str, exclude: &str) -> Result<WalkBuilder, String> {
+    let globs = overrides(root, include, exclude)?;
+    let mut w = WalkBuilder::new(root);
+    w.hidden(false)
+        .require_git(false)
+        .overrides(globs)
+        .filter_entry(|e| e.file_name() != ".git");
+    Ok(w)
+}
+
+/// `include` and `exclude`, comma-separated globs in `.gitignore` syntax, as one matcher
+/// relative to `root`: an `exclude` glob's match is `Match::Ignore`.
+pub fn overrides(root: &Path, include: &str, exclude: &str) -> Result<Override, String> {
     let mut globs = OverrideBuilder::new(root);
     let split = |s: &str| {
         s.split(',')
@@ -29,13 +47,16 @@ pub fn walker(root: &Path, include: &str, exclude: &str) -> Result<WalkBuilder, 
     for g in split(exclude) {
         globs.add(&format!("!{g}")).map_err(|e| e.to_string())?;
     }
-    let globs = globs.build().map_err(|e| e.to_string())?;
-    let mut w = WalkBuilder::new(root);
-    w.hidden(false)
-        .require_git(false)
-        .overrides(globs)
-        .filter_entry(|e| e.file_name() != ".git");
-    Ok(w)
+    globs.build().map_err(|e| e.to_string())
+}
+
+/// Whether an exclude glob of `globs` matches `path` or a folder it is in, below `root`, as
+/// excluding a folder excludes what it holds. `is_dir` is `path`'s own kind.
+pub fn excluded(globs: &Override, root: &Path, path: &Path, is_dir: bool) -> bool {
+    path.ancestors()
+        .take_while(|a| *a != root && a.starts_with(root))
+        .enumerate()
+        .any(|(i, a)| globs.matched(a, is_dir || i > 0).is_ignore())
 }
 
 /// One file in the index.
@@ -69,7 +90,7 @@ impl Entry {
 /// The files whose path ends with `tail`, a path as a tool printed it (ADR 0021 decision 5):
 /// `src/main.rs` finds `crates/app/src/main.rs`. Whole path parts only. Leading `.` and `..`
 /// parts are dropped. `\` and `/` are the same, and so is letter case on Windows.
-pub fn ending_with<'a>(entries: &'a [Entry], tail: &str) -> Vec<&'a Entry> {
+pub fn ending_with<'a>(entries: &'a [Box<Entry>], tail: &str) -> Vec<&'a Entry> {
     let norm = |s: &str| {
         let s = s.replace('\\', "/");
         if cfg!(windows) { s.to_lowercase() } else { s }
@@ -86,6 +107,7 @@ pub fn ending_with<'a>(entries: &'a [Entry], tail: &str) -> Vec<&'a Entry> {
     let inner = format!("/{tail}");
     entries
         .iter()
+        .map(|e| &**e)
         .filter(|e| {
             let rel = norm(&e.rel);
             rel == tail || rel.ends_with(&inner)
@@ -93,8 +115,10 @@ pub fn ending_with<'a>(entries: &'a [Entry], tail: &str) -> Vec<&'a Entry> {
         .collect()
 }
 
-fn build(root: &Path, seen: &AtomicUsize) -> Vec<Entry> {
-    let Ok(w) = walker(root, "", "") else {
+type Walk = Receiver<Vec<Box<Entry>>>;
+
+fn build(root: &Path, exclude: &str, seen: &AtomicUsize) -> Vec<Box<Entry>> {
+    let Ok(w) = walker(root, "", exclude) else {
         return Vec::new();
     };
     let mut out: Vec<Entry> = w
@@ -107,51 +131,73 @@ fn build(root: &Path, seen: &AtomicUsize) -> Vec<Entry> {
         })
         .collect();
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    out
+    // Boxed in order, so Go to file's pass over them reads memory in order.
+    out.into_iter().map(Box::new).collect()
 }
 
-/// The files of the open folder, walked on a background thread when the folder opens and
-/// kept current from watcher events: a removed path drops out at once, a new one starts a
-/// fresh walk (so ignore rules apply to it).
+/// The files of the open folder, walked on a background thread once the folder's
+/// `[files] exclude` is known ([`FileIndex::set_exclude`]) and kept current from watcher
+/// events, which the watcher has already sorted by the ignore rules (`files::Rules`). Entries
+/// stay sorted by `rel`, so each changed path costs a binary search; a batch that removes or
+/// adds any costs one pass over the entries, boxed so that pass moves a pointer each (user
+/// study item B5).
 pub struct FileIndex {
     root: PathBuf,
-    entries: Vec<Entry>,
-    building: Option<(Receiver<Vec<Entry>>, Arc<AtomicUsize>)>,
+    entries: Vec<Box<Entry>>,
+    /// A walk's result to come, and how many files it has seen.
+    building: Option<(Walk, Arc<AtomicUsize>)>,
+    /// `[files] exclude`, which the walk leaves out.
+    exclude: String,
+    /// A listed path changed while a walk ran: walk again once it lands.
+    stale: bool,
     /// Changes whenever `entries` does, so cached rankings know to redo.
     pub generation: u64,
 }
 
 impl FileIndex {
-    pub fn new(root: PathBuf, ctx: &egui::Context) -> Self {
-        let mut index = FileIndex {
+    /// An empty index; [`FileIndex::set_exclude`] starts the first walk.
+    pub fn new(root: PathBuf) -> Self {
+        FileIndex {
             root,
             entries: Vec::new(),
             building: None,
+            exclude: String::new(),
+            stale: false,
             generation: 0,
-        };
-        index.rebuild(ctx);
-        index
+        }
+    }
+
+    /// Walks the folder again, leaving out `exclude` (comma-separated globs).
+    pub fn set_exclude(&mut self, exclude: &str, ctx: &egui::Context) {
+        exclude.clone_into(&mut self.exclude);
+        self.rebuild(ctx);
     }
 
     fn rebuild(&mut self, ctx: &egui::Context) {
         let (tx, rx) = channel();
         let seen = Arc::new(AtomicUsize::new(0));
         let (root, counter, ctx) = (self.root.clone(), seen.clone(), ctx.clone());
+        let exclude = self.exclude.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(build(&root, &counter));
+            let _ = tx.send(build(&root, &exclude, &counter));
             ctx.request_repaint();
         });
         self.building = Some((rx, seen));
+        self.stale = false;
     }
 
-    /// Takes a finished walk. Call once per frame.
-    pub fn poll(&mut self) {
+    /// Takes a finished walk, and starts another if the folder changed meanwhile. Call once
+    /// per frame.
+    pub fn poll(&mut self, ctx: &egui::Context) {
         if let Some((rx, _)) = &self.building
             && let Ok(entries) = rx.try_recv()
         {
             self.entries = entries;
             self.building = None;
             self.generation += 1;
+            if self.stale {
+                self.rebuild(ctx);
+            }
         }
     }
 
@@ -162,28 +208,102 @@ impl FileIndex {
             .map(|(_, n)| n.load(Ordering::Relaxed))
     }
 
-    pub fn entries(&self) -> &[Entry] {
+    pub fn entries(&self) -> &[Box<Entry>] {
         &self.entries
     }
 
-    /// The watcher saw these paths change.
-    pub fn on_changed(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
-        let mut new_file = false;
-        let before = self.entries.len();
-        for p in paths {
-            if p.exists() {
-                new_file |= p.is_file() && !self.entries.iter().any(|e| &e.path == p);
-            } else {
-                // A removed file, or a removed folder and everything in it.
-                self.entries.retain(|e| !e.path.starts_with(p));
+    /// The watcher saw these paths change. Only [`Class::Listed`] ones concern the index: a
+    /// new file goes in, a removed file or folder comes out with what it held. A changed
+    /// ignore file, or a new folder with nothing listed under it (one moved in), walks again.
+    pub fn on_changed(&mut self, changes: &[Change], ctx: &egui::Context) {
+        let rules_file = |c: &Change| {
+            c.path
+                .file_name()
+                .is_some_and(|n| n == ".gitignore" || n == ".ignore")
+                || c.path.strip_prefix(&self.root).ok() == Some(Path::new(".git/info/exclude"))
+        };
+        if self.building.is_some() {
+            // The walk may have passed them already.
+            self.stale |= changes
+                .iter()
+                .any(|c| c.class == Class::Listed || rules_file(c));
+            return;
+        }
+        let mut gone: Vec<Range<usize>> = Vec::new();
+        let mut added = Vec::new();
+        for c in changes {
+            if rules_file(c) {
+                self.rebuild(ctx);
+                return;
+            }
+            if c.class != Class::Listed {
+                continue;
+            }
+            let Ok(rel) = c.path.strip_prefix(&self.root) else {
+                continue;
+            };
+            // With the separators the walk's paths have, as `rel` is compared as text.
+            let rel_path: PathBuf = rel.iter().collect();
+            let rel = rel_path.to_string_lossy();
+            let at = self.entries.binary_search_by(|e| e.rel.as_str().cmp(&rel));
+            match c.kind {
+                Kind::File => {
+                    if at.is_err()
+                        && let Some(e) = Entry::new(&self.root, self.root.join(&rel_path))
+                    {
+                        added.push(Box::new(e));
+                    }
+                }
+                Kind::Folder => {
+                    if self.under(&rel).is_empty() {
+                        self.rebuild(ctx);
+                        return;
+                    }
+                }
+                Kind::Gone => {
+                    if let Ok(i) = at {
+                        gone.push(i..i + 1);
+                    }
+                    gone.push(self.under(&rel));
+                }
             }
         }
-        if self.entries.len() != before {
-            self.generation += 1;
+        if added.is_empty() && gone.iter().all(Range::is_empty) {
+            return;
         }
-        if new_file && self.building.is_none() {
-            self.rebuild(ctx);
+        // Where each new entry goes among the entries as they are: one pass then takes the
+        // removals out and puts these in, with no string compared.
+        let mut added: Vec<(usize, Box<Entry>)> = added
+            .into_iter()
+            .map(|e| (self.entries.partition_point(|x| x.rel < e.rel), e))
+            .collect();
+        added.sort_by(|a, b| a.1.rel.cmp(&b.1.rel));
+        added.dedup_by(|a, b| a.1.rel == b.1.rel);
+        let mut doomed = vec![false; self.entries.len()];
+        for r in gone {
+            doomed[r].fill(true);
         }
+        let old = std::mem::take(&mut self.entries);
+        self.entries.reserve(old.len() + added.len());
+        let mut added = added.into_iter().peekable();
+        for (i, (e, doomed)) in old.into_iter().zip(doomed).enumerate() {
+            while let Some((_, a)) = added.next_if(|(at, _)| *at <= i) {
+                self.entries.push(a);
+            }
+            if !doomed {
+                self.entries.push(e);
+            }
+        }
+        self.entries.extend(added.map(|(_, a)| a));
+        self.generation += 1;
+    }
+
+    /// The entries inside the folder `rel`: one run, since they sort together.
+    fn under(&self, rel: &str) -> Range<usize> {
+        let prefix = format!("{rel}{}", std::path::MAIN_SEPARATOR);
+        let lo = self.entries.partition_point(|e| e.rel < prefix);
+        let n = self.entries[lo..].partition_point(|e| e.rel.starts_with(&prefix));
+        lo..lo + n
     }
 }
 
@@ -200,7 +320,7 @@ pub fn line_suffix(query: &str) -> (&str, Option<usize>) {
 /// The best `limit` entries for `query`, best first, each with the matched char positions in
 /// its `rel`. A match inside the file name ranks above one that needs the folders; ties go to
 /// the shorter path, then the path in order.
-pub fn rank(entries: &[Entry], query: &str, limit: usize) -> Vec<(usize, Vec<usize>)> {
+pub fn rank(entries: &[Box<Entry>], query: &str, limit: usize) -> Vec<(usize, Vec<usize>)> {
     const NAME_BONUS: i32 = 1000;
     let q = fold_query(query);
     let mut pos = Vec::new();
@@ -241,10 +361,13 @@ mod tests {
     use std::fs;
     use std::time::{Duration, Instant};
 
-    fn entries(root: &Path, rels: &[&str]) -> Vec<Entry> {
-        rels.iter()
+    /// Boxed after they are all made, as `build` does.
+    fn entries(root: &Path, rels: &[&str]) -> Vec<Box<Entry>> {
+        let made: Vec<Entry> = rels
+            .iter()
             .filter_map(|r| Entry::new(root, root.join(r)))
-            .collect()
+            .collect();
+        made.into_iter().map(Box::new).collect()
     }
 
     /// Roadmap M2b gate: Go to file under 8 ms per keystroke on 50,000 paths. Each keystroke
@@ -300,6 +423,154 @@ mod tests {
         assert!(ms[ms.len() - 1] < 8.0, "the 8 ms gate");
     }
 
+    /// User study item B5: a burst of 100,000 watcher changes (half under an ignored
+    /// `node_modules`, the rest edits, new files and removals of indexed files) reaching the
+    /// UI thread with 250,000 files in Go to file and 40 open tabs. Prints the UI thread's time
+    /// per frame, the watcher thread's time to sort the burst, and the old UI-thread path
+    /// (copied below) on the first 400 changes; it took a whole burst in one frame.
+    /// `cargo test --release -p atomacode bench_watcher_burst -- --ignored --nocapture
+    /// --test-threads=1`
+    #[test]
+    #[ignore]
+    fn bench_watcher_burst_250k_index() {
+        use crate::files::{CHANGES_PER_FRAME, Rules};
+        use std::hint::black_box;
+        let d = std::env::temp_dir().join(format!("atomacode-burst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("open")).unwrap();
+        fs::write(d.join(".gitignore"), "node_modules/\n").unwrap();
+        let ctx = egui::Context::default();
+        let rel = |i: usize| {
+            format!(
+                "packages/pkg-{:03}/src/m{}/file{i}.ts",
+                i / 1000,
+                i / 100 % 10
+            )
+        };
+        let mut index = FileIndex::new(d.clone());
+        index.entries = (0..250_000)
+            .filter_map(|i| Entry::new(&d, d.join(rel(i))).map(Box::new))
+            .collect();
+        index.entries.sort_by(|a, b| a.rel.cmp(&b.rel));
+        let mut editors = crate::editor::Editors::new();
+        for i in 0..40 {
+            let p = d.join("open").join(format!("t{i}.ts"));
+            fs::write(&p, "x").unwrap();
+            editors.open(&p).unwrap();
+        }
+        let mut tree = crate::files::FileTree::new(d.clone());
+        let mut search = crate::search::SearchView::default();
+        let change = |path: PathBuf, kind, class| Change { path, kind, class };
+        let changes: Vec<Change> = (0..100_000)
+            .map(|i| match i % 10 {
+                0..=4 => change(
+                    d.join(format!("node_modules/.pnpm/p{}/index{i}.js", i / 50)),
+                    Kind::File,
+                    Class::Ignored,
+                ),
+                5..=7 => change(d.join(rel(i * 2 % 250_000)), Kind::File, Class::Listed),
+                8 => change(
+                    d.join(format!("packages/new/f{i}.ts")),
+                    Kind::File,
+                    Class::Listed,
+                ),
+                _ => change(d.join(rel(i * 7 % 250_000)), Kind::Gone, Class::Listed),
+            })
+            .collect();
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+
+        // The watcher's thread: a stat and the rules for each path, node_modules sorted by
+        // .gitignore (no watcher_exclude), then dropped by the default watcher_exclude.
+        for unwatched in ["", crate::settings::WATCHER_EXCLUDE] {
+            let mut rules = Rules::new(&d, "**/.git", unwatched).unwrap();
+            let t = Instant::now();
+            for c in &changes {
+                black_box(crate::files::sort_path(Some(&mut rules), c.path.clone()));
+            }
+            println!(
+                "watcher thread, watcher_exclude {unwatched:?}: {:.0} ms for 100,000 paths",
+                ms(t)
+            );
+        }
+
+        // The UI thread now: at most CHANGES_PER_FRAME a frame, as `App::poll_watcher` takes
+        // them (the language servers, git and Instances are left out: no server runs here,
+        // git only notes the time, Instances compares two paths).
+        let (tx, rx) = channel();
+        for c in changes.iter().cloned() {
+            tx.send(c).unwrap();
+        }
+        let mut frames = Vec::new();
+        let mut in_index = 0.0;
+        loop {
+            let t = Instant::now();
+            let batch: Vec<Change> = rx.try_iter().take(CHANGES_PER_FRAME).collect();
+            if batch.is_empty() {
+                break;
+            }
+            let i = Instant::now();
+            index.on_changed(&batch, &ctx);
+            in_index += ms(i);
+            let paths: Vec<PathBuf> = batch.into_iter().map(|c| c.path).collect();
+            tree.on_changed(&paths);
+            search.on_changed(&paths);
+            black_box(editors.on_disk_changed(&paths));
+            frames.push(ms(t));
+        }
+        let total: f64 = frames.iter().sum();
+        let mut sorted = frames.clone();
+        sorted.sort_by(f64::total_cmp);
+        println!(
+            "UI thread now: {} frames of {CHANGES_PER_FRAME}, median {:.2} ms, max {:.2} ms, \
+             total {total:.0} ms ({in_index:.0} ms in the index); {} files in the index after",
+            frames.len(),
+            sorted[sorted.len() / 2],
+            sorted[sorted.len() - 1],
+            index.entries.len()
+        );
+        assert!(index.building().is_none(), "no walk");
+
+        // Before: the old UI-thread path (Watcher::drain, FileIndex::on_changed and
+        // Editors::on_disk_changed as they were), on the first 400 changes, with their
+        // files on disk as the stats need. It took a whole burst in one frame.
+        let sample = &changes[..400];
+        for c in sample.iter().filter(|c| c.kind == Kind::File) {
+            fs::create_dir_all(c.path.parent().unwrap()).unwrap();
+            fs::write(&c.path, "").unwrap();
+        }
+        let t = Instant::now();
+        let mut paths: Vec<PathBuf> = sample.iter().map(|c| c.path.clone()).collect();
+        paths.sort();
+        paths.dedup();
+        let entries = &mut index.entries;
+        let mut new_file = false;
+        for p in &paths {
+            if p.exists() {
+                new_file |= p.is_file() && !entries.iter().any(|e| &e.path == p);
+            } else {
+                entries.retain(|e| !e.path.starts_with(p));
+            }
+        }
+        tree.on_changed(&paths);
+        search.on_changed(&paths);
+        black_box(
+            editors
+                .bufs
+                .iter()
+                .filter(|b| paths.contains(&b.path))
+                .count(),
+        );
+        let before = ms(t);
+        println!(
+            "UI thread before: {before:.0} ms for 400 changes in one frame, so about {:.0} s \
+             for the 100,000 (linear: each path scanned the whole index) [extrapolated]",
+            before * 250.0 / 1000.0
+        );
+        black_box(new_file);
+        let _ = fs::remove_dir_all(&d);
+        assert!(sorted[sorted.len() - 1] < 8.0, "half a frame at 60 Hz");
+    }
+
     #[test]
     fn ranks_file_names_first_then_shorter_paths() {
         let root = Path::new("/p");
@@ -336,14 +607,14 @@ mod tests {
     #[test]
     fn a_printed_path_finds_the_file_it_ends() {
         let root = Path::new("/p");
-        let entries: Vec<Entry> = [
+        let entries: Vec<Box<Entry>> = [
             "src/main.rs",
             "crates/app/src/main.rs",
             "crates/app/src/lib.rs",
             "crates/app/src/domain.rs",
         ]
         .iter()
-        .map(|r| Entry::new(root, root.join(r)).unwrap())
+        .map(|r| Box::new(Entry::new(root, root.join(r)).unwrap()))
         .collect();
         let found = |tail: &str| -> Vec<String> {
             ending_with(&entries, tail)
@@ -383,15 +654,17 @@ mod tests {
         fs::write(d.join("out/gen.luau"), "").unwrap();
         fs::write(d.join(".git/HEAD"), "").unwrap();
         fs::write(d.join(".hidden.toml"), "").unwrap();
+        fs::write(d.join("secret.env"), "").unwrap();
         let ctx = egui::Context::default();
-        let mut index = FileIndex::new(d.clone(), &ctx);
+        let mut index = FileIndex::new(d.clone());
         let wait = |index: &mut FileIndex| {
             let t = Instant::now();
             while index.building().is_some() && t.elapsed() < Duration::from_secs(10) {
-                index.poll();
+                index.poll(&ctx);
                 std::thread::sleep(Duration::from_millis(5));
             }
         };
+        index.set_exclude("*.env", &ctx);
         wait(&mut index);
         let rels = |index: &FileIndex| -> Vec<String> {
             index
@@ -401,14 +674,53 @@ mod tests {
                 .collect()
         };
         assert_eq!(rels(&index), [".gitignore", ".hidden.toml", "src/a.luau"]);
+        let change = |rel: &str, kind: Kind| Change {
+            path: d.join(rel),
+            kind,
+            class: Class::Listed,
+        };
         let g = index.generation;
-        fs::remove_file(d.join("src/a.luau")).unwrap();
-        index.on_changed(&[d.join("src/a.luau")], &ctx);
+        index.on_changed(&[change("src/a.luau", Kind::Gone)], &ctx);
         assert!(index.generation > g && !rels(&index).contains(&"src/a.luau".into()));
-        fs::write(d.join("src/b.luau"), "").unwrap();
-        index.on_changed(&[d.join("src/b.luau")], &ctx);
+        // A new file goes in at once, in order, with no walk.
+        index.on_changed(&[change("src/b.luau", Kind::File)], &ctx);
+        assert!(index.building().is_none());
+        assert_eq!(rels(&index), [".gitignore", ".hidden.toml", "src/b.luau"]);
+        // Paths the watcher found ignored or hidden stay out.
+        let ignored = Change {
+            class: Class::Ignored,
+            ..change("out/new.luau", Kind::File)
+        };
+        index.on_changed(&[ignored], &ctx);
+        assert_eq!(rels(&index).len(), 3);
+        // A removed folder takes its files, not those of a folder whose name starts alike.
+        index.on_changed(
+            &[
+                change("src/c.luau", Kind::File),
+                change("src2/d.luau", Kind::File),
+                change("src 3.luau", Kind::File),
+            ],
+            &ctx,
+        );
+        index.on_changed(&[change("src", Kind::Gone)], &ctx);
+        assert_eq!(
+            rels(&index),
+            [".gitignore", ".hidden.toml", "src 3.luau", "src2/d.luau"]
+        );
+        // A folder moved in with nothing listed under it walks again.
+        fs::create_dir_all(d.join("moved")).unwrap();
+        fs::write(d.join("moved/e.luau"), "").unwrap();
+        index.on_changed(&[change("moved", Kind::Folder)], &ctx);
         wait(&mut index);
-        assert!(rels(&index).contains(&"src/b.luau".into()));
+        assert!(rels(&index).contains(&"moved/e.luau".into()));
+        // So does a changed ignore file; a change during the walk walks once more after it.
+        fs::write(d.join(".gitignore"), "out/\nmoved/\n").unwrap();
+        index.on_changed(&[change(".gitignore", Kind::File)], &ctx);
+        assert!(index.building().is_some());
+        index.on_changed(&[change("late.luau", Kind::File)], &ctx);
+        assert!(index.stale);
+        wait(&mut index);
+        assert!(!index.stale && !rels(&index).contains(&"moved/e.luau".into()));
         let _ = fs::remove_dir_all(&d);
     }
 }

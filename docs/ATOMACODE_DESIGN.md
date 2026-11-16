@@ -599,7 +599,9 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 - Folders: text.code.
 - Files: text.secondary.
 - The file shown in the active tab: text.primary.
+- `.git` and `node_modules`, and every row inside them: text.muted (amended 2026-11-16, user study item B5), unless the row is the active tab's file.
 - Long names are cut at the end with `…`. The tooltip shows the relative path.
+- **Left out:** rows that `[files] exclude` matches (default `**/.git`; Settings › Files, §4.36) are not listed.
 
 **Row states.**
 - Hover: bg.raised, inset 4px left and right, radius 6.
@@ -1043,7 +1045,7 @@ Project search in the side panel (§2, Layout v2). Ctrl+Shift+F shows the view a
 **Behaviour.**
 - **Searching:**
   - The search runs as you type, 150 ms after the last keystroke, on a background thread. Results stream in, and a new query cancels the running one.
-  - It searches the open folder. It skips what `.gitignore`, `.ignore` and `.git/info/exclude` exclude, the `.git` folder itself, and binary files (a NUL byte in the first 8 KiB).
+  - It searches the open folder. It skips what `.gitignore`, `.ignore` and `.git/info/exclude` exclude, the `.git` folder itself, what `[files] exclude` leaves out (since 2026-11-16), and binary files (a NUL byte in the first 8 KiB).
   - A buffer with unsaved edits is searched from its text, not from disk.
   - Results are sorted by path, and stop at 10,000.
 - **Opening:** a click or Enter on a match row opens the file, selects the match, scrolls it into view and focuses the editor. There is no band. Down from the query field moves into the results; Up and Down move between rows; Left, Right and Space collapse and expand files (§7 tree keys). Enter in the query searches at once.
@@ -1064,7 +1066,8 @@ Ctrl+P. It reuses the palette (§4.20): the same modal, sizes and keys.
 - **Matching:** the palette's fuzzy match against the path relative to the root. Matches in the file name rank above matches in the folders.
 - **With an empty query:** the files opened most recently in this folder, newest first (kept in the session), then nothing else.
 - **A `:line` suffix:** `init.luau:12` opens the file at line 12 as a jump (§5).
-- **The file list** comes from the same ignore-aware walk as Search, made when the folder opens and kept current from watcher events. While the walk runs, the first row reads `Indexing… {n} files` in text.muted (the orb is not drawn yet, KNOWN_ISSUES).
+- **The file list** comes from the same ignore-aware walk as Search (with `[files] exclude` left out), made when the folder opens and kept current from watcher events. While the walk runs, the first row reads `Indexing… {n} files` in text.muted (the orb is not drawn yet, KNOWN_ISSUES).
+- **Changes on disk** (user study item B5, 2026-11-16): the watcher's thread sorts each changed path by the ignore rules and `[files]`; the UI thread takes at most 1,000 changes a frame, so a burst of thousands never stalls a frame. A new file goes in, a removed file or folder comes out, without a walk; a changed ignore file or a folder moved in walks again.
 - **Performance target** (roadmap M2b): under 8 ms per keystroke on 50,000 paths.
 
 ### 4.25 Go to line (M2b)
@@ -1736,12 +1739,13 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 | | Appearance   | Light or dark                                (13px semibold) |
 |   Editor       | AtomaCode's own look. It changes at once. (12px secondary) |
 |   Saving       | [AS THE SYSTEM] [LIGHT] [DARK]                               |
-|   Languages    |--------------------------------------------------------------|
-|   Terminal     | Zoom                                                         |
-|   Agents       | The size of everything in the window.                        |
-|   Keyboard     | [−] 1.0 × [+]                                                |
-|   Trust        |--------------------------------------------------------------|
-|   About        | …                                                            |
+|   Files        |--------------------------------------------------------------|
+|   Languages    | Zoom                                                         |
+|   Terminal     | The size of everything in the window.                        |
+|   Agents       | [−] 1.0 × [+]                                                |
+|   Keyboard     |--------------------------------------------------------------|
+|   Trust        | …                                                            |
+|   About        |                                                              |
 +----------------+--------------------------------------------------------------+
 | A change is saved at once, to settings.toml.                                  |  24
 +--------------------------------------------------------------------------------+
@@ -1750,7 +1754,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 **Page column** (left; 190px; bg.panel; 12px padding).
 - **Search field** at the top, hint `Search settings`.
 - **A row per page,** 26px: the name in 13px at x 10. The chosen page has a bg.pill fill, a 2px accent bar at its left edge and text.primary; the others are text.secondary, with bg.raised on hover. A click chooses the page and empties the search.
-- Pages, in order: `Appearance`, `Editor`, `Saving`, `Languages`, `Terminal`, `Agents`, `Keyboard`, `Trust`, `About`.
+- Pages, in order: `Appearance`, `Editor`, `Saving`, `Files`, `Languages`, `Terminal`, `Agents`, `Keyboard`, `Trust`, `About`. (`Files` added 2026-11-16, user study item B5.)
 
 **The page** (right; bg.surface; it scrolls).
 - **Title:** the page's name in 17px semibold, padding 20 × 10.
@@ -1766,6 +1770,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 **What each page adds below its settings.**
 - **Appearance:** `Colour theme of the code`: a row per theme of the installed extensions, with the pill `USE` (or a disabled `IN USE`), the theme's name and its extension's; first `AtomaCode's colours`. With no theme installed: `No installed extension has a colour theme. The Extensions view finds them.`
 - **Languages:** `Language servers`: a block per server: its switch, its name in 13px semibold, `not installed` in 12px warn when its program is not on `PATH`; then its command line in 12px mono text.secondary and its file endings in 12px text.muted.
+- **Files:** two text fields, `Leave out` (`files.exclude`, hint `**/.git`) and `Don't follow changes in` (`files.watcher_exclude`, hint `**/node_modules/**, **/target/**`), then a note: `What .gitignore or .ignore leaves out is left out of Go to file and Search too; the Files tree shows it. Inside .git, only what Source control needs is followed.`
 - **Terminal:** a note that the shell's arguments are `args` under `[terminal]` in the file.
 - **Agents:** each agent's name, with `not installed` when so, and its command line in 12px mono; then the pill `OPEN SETTINGS.TOML`.
 - **Keyboard:** a filter field (`Filter commands`), a sentence on what `Change` does, the pill `OPEN KEYMAP.TOML`, then a 38px row per command: its title at the left; at the right its keys in 12px mono (`—` for none), a ghost `RESET` when `keymap.toml` changed them, and the outlined pill `CHANGE`.

@@ -17,7 +17,7 @@ use crate::agent_ui::{AgentPanel, PanelEvent};
 use crate::commands::{Command, Keymap, Mode, Palette, Pick, Sources, When};
 use crate::editor::{Editors, Status, TabMenu};
 use crate::fileops;
-use crate::files::{FileAction, FileTree, Watcher};
+use crate::files::{Class, FileAction, FileTree, Watcher};
 use crate::index::FileIndex;
 use crate::intel::{Intel, IntelEvent};
 use crate::link::{Level, Link, LinkEvent};
@@ -42,6 +42,9 @@ struct Folder {
     git: crate::git::Git,
     scm: crate::scm::ScmView,
     watcher: Option<Watcher>,
+    /// `[files] exclude` and `watcher_exclude` as the watcher, the tree, the index and Search
+    /// were last set up with; `None` until the first frame after the folder opens.
+    excludes: Option<(String, String)>,
     /// The file list for Go to file (§4.24).
     index: FileIndex,
     /// The Search view (§4.23).
@@ -1657,16 +1660,6 @@ impl App {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
-        let watcher = match Watcher::start(&root, ctx.clone()) {
-            Ok(w) => Some(w),
-            Err(e) => {
-                self.set_status(
-                    format!("Can't watch {name}: {e}. Changes made outside AtomaCode won't show."),
-                    true,
-                );
-                None
-            }
-        };
         self.editors.root = Some(root.clone());
         let ev = self
             .agent
@@ -1679,9 +1672,11 @@ impl App {
             // Off until `reload_settings` below knows the folder is trusted.
             git: crate::git::Git::open(&root, Some(ctx.clone()), false),
             scm: Default::default(),
-            watcher,
+            // Started by `poll_watcher` once the folder's settings are read.
+            watcher: None,
+            excludes: None,
             name,
-            index: FileIndex::new(root.clone(), ctx),
+            index: FileIndex::new(root.clone()),
             search: SearchView::default(),
             root: root.clone(),
         });
@@ -1708,6 +1703,45 @@ impl App {
 
     // ------------------------------------------------------------------ background events
 
+    /// Sets up the open folder's watcher, Files tree, Go to file and Search for `[files]
+    /// exclude` and `watcher_exclude` (ADR 0007, amended 2026-11-16) when they differ from
+    /// what they were set up with: as the folder opens, and when a settings file changes them.
+    fn apply_excludes(&mut self, ctx: &egui::Context) {
+        let s = &self.settings;
+        let Some(f) = self.folder.as_mut().filter(|f| {
+            f.excludes
+                .as_ref()
+                .is_none_or(|(a, b)| *a != s.files_exclude || *b != s.watcher_exclude)
+        }) else {
+            return;
+        };
+        let (exclude, unwatched) = (s.files_exclude.clone(), s.watcher_exclude.clone());
+        // The old watcher goes first: its events would be sorted by the old rules.
+        f.watcher = None;
+        let started = crate::files::Rules::new(&f.root, &exclude, &unwatched)
+            .and_then(|rules| Watcher::start_folder(&f.root, rules, ctx.clone()));
+        let error = match started {
+            Ok(w) => {
+                f.watcher = Some(w);
+                None
+            }
+            Err(e) => Some(format!(
+                "Can't watch {}: {e}. Changes made outside AtomaCode won't show.",
+                f.name
+            )),
+        };
+        f.index.set_exclude(&exclude, ctx);
+        f.files.set_hidden(
+            crate::index::overrides(&f.root, "", &exclude)
+                .unwrap_or_else(|_| ignore::overrides::Override::empty()),
+        );
+        f.search.hidden.clone_from(&exclude);
+        f.excludes = Some((exclude, unwatched));
+        if let Some(e) = error {
+            self.set_status(e, true);
+        }
+    }
+
     fn poll_watcher(&mut self, ctx: &egui::Context) {
         // A grammar that failed when a file of its language opened (ADR 0020).
         for p in self.editors.grammar_problems() {
@@ -1717,10 +1751,10 @@ impl App {
         let config_changed = self
             .config_watcher
             .as_ref()
-            .map(Watcher::drain)
+            .map(|w| w.drain(usize::MAX))
             .unwrap_or_default();
-        let mut reload = config_changed.iter().any(|p| {
-            p.file_name().is_some_and(|n| {
+        let mut reload = config_changed.iter().any(|c| {
+            c.path.file_name().is_some_and(|n| {
                 [
                     settings::SETTINGS_FILE,
                     settings::KEYMAP_FILE,
@@ -1731,25 +1765,33 @@ impl App {
                 .any(|f| n == *f)
             })
         });
-        let mut changed = config_changed;
+        let mut changed: Vec<PathBuf> = config_changed.into_iter().map(|c| c.path).collect();
+        self.apply_excludes(ctx);
         if let Some(folder) = self.folder.as_mut()
             && let Some(w) = folder.watcher.as_ref()
         {
-            let in_folder = w.drain();
+            // A burst (a package install, a branch switch) spreads over frames (B5).
+            let in_folder = w.drain(crate::files::CHANGES_PER_FRAME);
+            if in_folder.len() == crate::files::CHANGES_PER_FRAME {
+                ctx.request_repaint();
+            }
             if !in_folder.is_empty() {
-                folder.files.on_changed(&in_folder);
-                folder.instances.on_changed(&in_folder);
                 folder.index.on_changed(&in_folder, ctx);
-                folder.search.on_changed(&in_folder);
-                folder.git.touch();
-                reload |= in_folder.contains(&settings::workspace_file(&folder.root));
                 // Above all the sourcemap: luau-lsp never re-reads it otherwise (ADR 0012).
                 self.lsp.files_changed(&in_folder);
-                changed.extend(in_folder);
+                if in_folder.iter().any(|c| c.class != Class::Ignored) {
+                    folder.git.touch();
+                }
+                let paths: Vec<PathBuf> = in_folder.into_iter().map(|c| c.path).collect();
+                folder.files.on_changed(&paths);
+                folder.instances.on_changed(&paths);
+                folder.search.on_changed(&paths);
+                reload |= paths.contains(&settings::workspace_file(&folder.root));
+                changed.extend(paths);
             }
         }
         if let Some(folder) = self.folder.as_mut() {
-            folder.index.poll();
+            folder.index.poll(ctx);
             folder.instances.poll();
         }
         if !changed.is_empty() {
