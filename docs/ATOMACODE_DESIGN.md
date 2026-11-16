@@ -1067,7 +1067,7 @@ Ctrl+P. It reuses the palette (§4.20): the same modal, sizes and keys.
 - **With an empty query:** the files opened most recently in this folder, newest first (kept in the session), then nothing else.
 - **A `:line` suffix:** `init.luau:12` opens the file at line 12 as a jump (§5).
 - **The file list** comes from the same ignore-aware walk as Search (with `[files] exclude` left out), made when the folder opens and kept current from watcher events. While the walk runs, the first row reads `Indexing… {n} files` in text.muted (the orb is not drawn yet, KNOWN_ISSUES).
-- **Changes on disk** (user study item B5, 2026-11-16): the watcher's thread sorts each changed path by the ignore rules and `[files]`; the UI thread takes at most 1,000 changes a frame, so a burst of thousands never stalls a frame. A new file goes in, a removed file or folder comes out, without a walk; a changed ignore file or a folder moved in walks again.
+- **Changes on disk** (user study item B5, 2026-11-16): the watcher's thread sorts each changed path by the ignore rules (the folder's own and those of the folders above it, as the walk reads them) and `[files]`; the UI thread takes at most 1,000 changes a frame, so a burst of thousands never stalls a frame. A new file goes in, a removed file or folder comes out, without a walk; a changed ignore file or a folder moved in walks again.
 - **Performance target** (roadmap M2b): under 8 ms per keystroke on 50,000 paths.
 
 ### 4.25 Go to line (M2b)

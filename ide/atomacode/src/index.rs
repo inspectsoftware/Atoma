@@ -5,6 +5,7 @@
 // (user study item B5, `bench_watcher_burst_250k_index`).
 #![allow(clippy::vec_box)]
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -229,8 +230,12 @@ impl FileIndex {
                 .any(|c| c.class == Class::Listed || rules_file(c));
             return;
         }
-        let mut gone: Vec<Range<usize>> = Vec::new();
-        let mut added = Vec::new();
+        // Applied in order, so a path's last change wins, whatever came before it in the
+        // batch: a staged save's temp file made and renamed away stays out, and a file
+        // removed and written again stays in. `added` holds new entries by `rel`, so a later
+        // removal takes them out again; `doomed` marks old entries, so a later write keeps one.
+        let mut doomed: Vec<bool> = Vec::new();
+        let mut added: BTreeMap<String, Box<Entry>> = BTreeMap::new();
         for c in changes {
             if rules_file(c) {
                 self.rebuild(ctx);
@@ -247,42 +252,63 @@ impl FileIndex {
             let rel = rel_path.to_string_lossy();
             let at = self.entries.binary_search_by(|e| e.rel.as_str().cmp(&rel));
             match c.kind {
-                Kind::File => {
-                    if at.is_err()
-                        && let Some(e) = Entry::new(&self.root, self.root.join(&rel_path))
-                    {
-                        added.push(Box::new(e));
+                Kind::File => match at {
+                    Ok(i) => {
+                        if let Some(d) = doomed.get_mut(i) {
+                            *d = false;
+                        }
                     }
-                }
+                    Err(_) => {
+                        if let Some(e) = Entry::new(&self.root, self.root.join(&rel_path)) {
+                            added.insert(e.rel.clone(), Box::new(e));
+                        }
+                    }
+                },
                 Kind::Folder => {
-                    if self.under(&rel).is_empty() {
+                    // Nothing listed under it, or what was is going: walk to see what it holds.
+                    let under = self.under(&rel);
+                    if under.is_empty() || doomed.get(under).is_some_and(|d| d.contains(&true)) {
                         self.rebuild(ctx);
                         return;
                     }
                 }
                 Kind::Gone => {
+                    let mut under = self.under(&rel);
                     if let Ok(i) = at {
-                        gone.push(i..i + 1);
+                        under = i..i + 1;
                     }
-                    gone.push(self.under(&rel));
+                    if !under.is_empty() {
+                        if doomed.is_empty() {
+                            doomed = vec![false; self.entries.len()];
+                        }
+                        doomed[under].fill(true);
+                    }
+                    if added.remove(&*rel).is_none() && !added.is_empty() {
+                        let prefix = format!("{rel}{}", std::path::MAIN_SEPARATOR);
+                        let inside: Vec<String> = added
+                            .range(prefix.clone()..)
+                            .take_while(|(k, _)| k.starts_with(&prefix))
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        for k in inside {
+                            added.remove(&k);
+                        }
+                    }
                 }
             }
         }
-        if added.is_empty() && gone.iter().all(Range::is_empty) {
+        if added.is_empty() && !doomed.contains(&true) {
             return;
         }
+        if doomed.is_empty() {
+            doomed = vec![false; self.entries.len()];
+        }
         // Where each new entry goes among the entries as they are: one pass then takes the
-        // removals out and puts these in, with no string compared.
-        let mut added: Vec<(usize, Box<Entry>)> = added
-            .into_iter()
+        // removals out and puts these in, with no string compared. `added` is in order.
+        let added: Vec<(usize, Box<Entry>)> = added
+            .into_values()
             .map(|e| (self.entries.partition_point(|x| x.rel < e.rel), e))
             .collect();
-        added.sort_by(|a, b| a.1.rel.cmp(&b.1.rel));
-        added.dedup_by(|a, b| a.1.rel == b.1.rel);
-        let mut doomed = vec![false; self.entries.len()];
-        for r in gone {
-            doomed[r].fill(true);
-        }
         let old = std::mem::take(&mut self.entries);
         self.entries.reserve(old.len() + added.len());
         let mut added = added.into_iter().peekable();
@@ -632,6 +658,62 @@ mod tests {
         assert_eq!(found("main.rs").len(), 2);
         assert!(found("ain.rs").is_empty());
         assert!(found("nope.rs").is_empty() && found("./").is_empty());
+    }
+
+    /// One UI batch can hold the same path twice (from several watcher batches): the last
+    /// change wins, also across a folder and what it holds (B5 review).
+    #[test]
+    fn a_paths_last_change_in_a_batch_wins() {
+        let root = Path::new("/p");
+        let sep = |r: &str| r.replace('/', std::path::MAIN_SEPARATOR_STR);
+        let ctx = egui::Context::default();
+        let mut index = FileIndex::new(root.to_path_buf());
+        let rels: Vec<String> = ["a.luau", "src/b.luau", "src/c.luau", "y.luau"]
+            .iter()
+            .map(|r| sep(r))
+            .collect();
+        index.entries = entries(root, &rels.iter().map(String::as_str).collect::<Vec<_>>());
+        let ch = |rel: &str, kind| Change {
+            path: root.join(sep(rel)),
+            kind,
+            class: Class::Listed,
+        };
+        let listed = |index: &FileIndex| -> Vec<String> {
+            index
+                .entries()
+                .iter()
+                .map(|e| e.rel.replace('\\', "/"))
+                .collect()
+        };
+        use Kind::*;
+        // A staged save: the temp file is made, then renamed over the target.
+        let tmp = ".y.luau.atomacode-tmp";
+        index.on_changed(&[ch(tmp, File), ch(tmp, Gone), ch("y.luau", File)], &ctx);
+        assert_eq!(
+            listed(&index),
+            ["a.luau", "src/b.luau", "src/c.luau", "y.luau"]
+        );
+        // Renamed away and written again: still there.
+        index.on_changed(&[ch("y.luau", Gone), ch("y.luau", File)], &ctx);
+        assert_eq!(listed(&index).len(), 4);
+        // A new file in a folder that then goes, and a folder that goes with one file written
+        // back into it.
+        index.on_changed(
+            &[
+                ch("src/new.luau", File),
+                ch("src", Gone),
+                ch("src/b.luau", File),
+                ch("z.luau", File),
+                ch("z.luau", Gone),
+                ch("z.luau", File),
+            ],
+            &ctx,
+        );
+        assert_eq!(listed(&index), ["a.luau", "src/b.luau", "y.luau", "z.luau"]);
+        assert!(index.building().is_none(), "no walk");
+        // A folder that went and came back in one batch: walked, as what it holds is unknown.
+        index.on_changed(&[ch("src", Gone), ch("src", Folder)], &ctx);
+        assert!(index.building().is_some());
     }
 
     #[test]

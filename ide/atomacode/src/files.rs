@@ -58,7 +58,8 @@ pub struct Change {
 
 /// What the folder watcher drops, and how it sorts the rest: its rules, the folder's ignore
 /// files (each folder's `.gitignore` and `.ignore`, read the first time a change below it
-/// needs them and again when it changes) and `[files] exclude` and `watcher_exclude`.
+/// needs them and again when it changes), those of the folders above it, read once, as the
+/// walk reads them, and `[files] exclude` and `watcher_exclude`.
 pub struct Rules {
     root: PathBuf,
     /// `[files] watcher_exclude`: dropped.
@@ -66,30 +67,58 @@ pub struct Rules {
     /// `[files] exclude`: [`Class::Hidden`].
     hidden: Override,
     dirs: HashMap<PathBuf, Option<Arc<Gitignore>>>,
-    /// `.git/info/exclude`, then the global excludes file.
-    repo: [Gitignore; 2],
+    /// The `.gitignore` and `.ignore` of the root's parent folders, the nearest last.
+    parents: Vec<Arc<Gitignore>>,
+    /// The `.git/info/exclude` of the root and of each parent folder holding a `.git`, the
+    /// nearest first, then the global excludes file.
+    repo: Vec<Gitignore>,
+}
+
+/// A folder's `.gitignore` and `.ignore` as one matcher, or `None` when they add no rule.
+fn ignore_level(dir: &Path) -> Option<Arc<Gitignore>> {
+    let mut b = GitignoreBuilder::new(dir);
+    b.add(dir.join(".gitignore"));
+    b.add(dir.join(".ignore"));
+    b.build().ok().filter(|g| !g.is_empty()).map(Arc::new)
 }
 
 impl Rules {
     /// `exclude` and `watcher_exclude` are comma-separated globs in `.gitignore` syntax; a bad
     /// glob is an `Err`.
     pub fn new(root: &Path, exclude: &str, watcher_exclude: &str) -> Result<Rules, String> {
+        // As `index::walker` (`WalkBuilder::parents` with `require_git(false)`): every
+        // parent folder's ignore files apply, a monorepo's root `.gitignore` among them.
+        let mut parents: Vec<Arc<Gitignore>> = Self::above(root).filter_map(ignore_level).collect();
+        parents.reverse();
         Ok(Rules {
             root: root.to_path_buf(),
             unwatched: crate::index::overrides(root, "", watcher_exclude)?,
             hidden: crate::index::overrides(root, "", exclude)?,
             dirs: HashMap::new(),
+            parents,
             repo: Self::repo(root),
         })
     }
 
-    fn repo(root: &Path) -> [Gitignore; 2] {
-        let mut info = GitignoreBuilder::new(root);
-        info.add(root.join(".git").join("info").join("exclude"));
-        [
-            info.build().unwrap_or_else(|_| Gitignore::empty()),
-            GitignoreBuilder::new(root).build_global().0,
-        ]
+    /// The root's parent folders, the nearest first.
+    fn above(root: &Path) -> impl Iterator<Item = &Path> {
+        root.ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+    }
+
+    fn repo(root: &Path) -> Vec<Gitignore> {
+        let info = |dir: &Path| {
+            let mut b = GitignoreBuilder::new(dir);
+            b.add(dir.join(".git").join("info").join("exclude"));
+            b.build().ok().filter(|g| !g.is_empty())
+        };
+        let mut repo: Vec<Gitignore> = std::iter::once(root)
+            .chain(Self::above(root).filter(|d| d.join(".git").exists()))
+            .filter_map(info)
+            .collect();
+        repo.push(GitignoreBuilder::new(root).build_global().0);
+        repo
     }
 
     /// The class of a change to `path`, or `None` when it is not watched: inside
@@ -141,17 +170,12 @@ impl Rules {
     /// folder's file wins, whichever it is. Worth matching if a folder mixes them that way.
     fn ignored(&mut self, parts: &[&std::ffi::OsStr], is_dir: bool) -> bool {
         let mut at = self.root.clone();
-        let mut levels: Vec<Arc<Gitignore>> = Vec::new();
+        let mut levels: Vec<Arc<Gitignore>> = self.parents.clone();
         for (i, part) in parts.iter().enumerate() {
             let level = self
                 .dirs
                 .entry(at.clone())
-                .or_insert_with(|| {
-                    let mut b = GitignoreBuilder::new(&at);
-                    b.add(at.join(".gitignore"));
-                    b.add(at.join(".ignore"));
-                    b.build().ok().filter(|g| !g.is_empty()).map(Arc::new)
-                })
+                .or_insert_with(|| ignore_level(&at))
                 .clone();
             levels.extend(level);
             at.push(part);
@@ -1861,6 +1885,55 @@ mod tests {
         r.class(&root.join(".git/info/exclude"), File);
         assert_eq!(r.class(&root.join("a.tmp"), File), Some(Ignored));
         assert!(Rules::new(&root, "[", "").is_err(), "a bad glob");
+    }
+
+    /// A folder opened inside a repository, one package of a monorepo: the repository's
+    /// ignore files above it apply, as they do to Go to file's walk.
+    #[test]
+    fn watcher_rules_read_the_ignore_files_above_the_folder() {
+        let d = temp("parents");
+        let repo = fs::canonicalize(&d.0).unwrap();
+        let root = repo.join("packages").join("web");
+        fs::create_dir_all(root.join("dist")).unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(repo.join(".git/info")).unwrap();
+        fs::write(repo.join(".gitignore"), "dist/\n*.log\n").unwrap();
+        fs::write(repo.join("packages/.ignore"), "coverage/\n").unwrap();
+        fs::write(repo.join(".git/info/exclude"), "*.tmp\n").unwrap();
+        fs::write(root.join(".gitignore"), "!keep.log\n").unwrap();
+        for f in ["dist/a.js", "src/a.ts", "x.log", "keep.log", "b.tmp"] {
+            fs::write(root.join(f), "").unwrap();
+        }
+        let mut r = Rules::new(&root, "", "").unwrap();
+        let mut class = |rel: &str, kind: Kind| r.class(&root.join(rel), kind);
+        use {Class::*, Kind::*};
+        assert_eq!(class("dist/a.js", File), Some(Ignored));
+        assert_eq!(class("dist", Folder), Some(Ignored));
+        assert_eq!(class("x.log", File), Some(Ignored));
+        assert_eq!(class("coverage/c.json", File), Some(Ignored));
+        assert_eq!(class("b.tmp", File), Some(Ignored));
+        assert_eq!(class("src/a.ts", File), Some(Listed));
+        assert_eq!(
+            class("keep.log", File),
+            Some(Listed),
+            "the folder's own file wins"
+        );
+        // The same as the walk.
+        let mut walked: Vec<String> = crate::index::walker(&root, "", "")
+            .unwrap()
+            .build()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+            .map(|e| {
+                e.path()
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        walked.sort();
+        assert_eq!(walked, [".gitignore", "keep.log", "src/a.ts"]);
     }
 
     #[test]

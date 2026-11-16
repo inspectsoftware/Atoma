@@ -21,6 +21,7 @@
      - They need no trust in a folder's own file: they run nothing. A bad glob is an error in Output, and the value from the layer before stays.
      - The watcher's thread sorts every path before the UI thread sees it: what `watcher_exclude` matches, and what is inside `.git` other than the files `git status` reads (`.git/HEAD`, `.git/index` and the rest at the top, `.git/refs/…`, `.git/info/exclude`), is dropped; the rest is listed, hidden by `exclude`, or ignored by the folder's ignore files. Only listed paths reach Go to file; ignored ones still reach open tabs, the Files tree and the language servers (a sourcemap is often in `.gitignore`). The UI thread takes at most 1,000 changes a frame.
      - The Settings window has a `Files` page for both (ADR 0023). The Files tree draws `.git` and `node_modules` muted when shown.
+     - **Amended 2026-11-16 (review of item B5):** the watcher's ignore rules include the `.gitignore` and `.ignore` of every folder above the open one and those folders' `.git/info/exclude`, as Go to file's walk does (a package of a monorepo follows the repository's root `.gitignore`); they are read once, when the watcher starts. Go to file applies the changes of one UI batch in order, so a path's last change wins.
 2. **Sections that run programs need workspace trust.**
    - These are `[lsp]`, `[agents]` and `[terminal]`: reserved now, used from M5, M6 and M8.
    - In workspace settings they apply only after the user runs **Trust this folder** for that folder. Until then they are ignored, and Output says so.
