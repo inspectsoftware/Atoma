@@ -34,8 +34,9 @@ const ROW_H: f32 = 22.0;
 #[derive(Default)]
 pub struct ScmView {
     message: String,
-    /// The `MERGE_HEAD` whose message was put in the box, so it is put there once.
-    filled: Option<String>,
+    /// The `MERGE_HEAD` whose message was put in the box, so it is put there once, and
+    /// that message, so it is taken out again if the merge ends some other way.
+    filled: Option<(String, String)>,
 }
 
 impl ScmView {
@@ -130,12 +131,17 @@ impl ScmView {
             action = banner(ui, p, branch, conflicts.is_empty(), git.busy > 0);
         }
         // A merge's message, once, into an empty box.
-        if let Some(Progress::Merging { head, message, .. }) = progress
-            && self.message.trim().is_empty()
-            && self.filled.as_ref() != Some(head)
+        if let Some(Progress::Merging { head, message, .. }) = progress {
+            if self.message.trim().is_empty() && self.filled.as_ref().is_none_or(|(h, _)| h != head)
+            {
+                self.message = message.clone();
+                self.filled = Some((head.clone(), message.clone()));
+            }
+        } else if let Some((_, put)) = self.filled.take()
+            && self.message == put
         {
-            self.message = message.clone();
-            self.filled = Some(head.clone());
+            // The merge was aborted (or committed elsewhere): its untouched message goes.
+            self.message.clear();
         }
         // A merge with every conflict resolved commits even with nothing new staged.
         let merged = matches!(progress, Some(Progress::Merging { .. })) && conflicts.is_empty();
@@ -528,9 +534,24 @@ mod tests {
         view.message.clear();
         frame(&mut view, &showing(status.clone()));
         assert!(view.message.is_empty());
+        // Another merge fills it; aborted, its untouched message goes, an edited one stays.
+        let Some(Progress::Merging { head, .. }) = &mut status.progress else {
+            unreachable!()
+        };
+        *head = "def".into();
+        frame(&mut view, &showing(status.clone()));
+        assert_eq!(view.message, "Merge branch 'feature/discount'\n");
+        let merge = status.progress.take();
+        frame(&mut view, &showing(status.clone()));
+        assert!(view.message.is_empty(), "{:?}", view.message);
+        status.progress = merge;
+        frame(&mut view, &showing(status.clone()));
+        view.message.push_str("\nKept ten off.");
+        status.progress = None;
+        frame(&mut view, &showing(status.clone()));
+        assert!(view.message.ends_with("Kept ten off."));
         // Outside a merge nothing staged still means no Commit.
         view.message = "x".into();
-        status.progress = None;
         let (buttons, _) = frame(&mut view, &showing(status.clone()));
         assert_eq!(has(&buttons, "Commit"), Some(false));
         assert_eq!(has(&buttons, "Abort"), None);

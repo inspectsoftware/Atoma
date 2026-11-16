@@ -1189,6 +1189,8 @@ impl App {
             .active
             .and_then(|i| self.editors.bufs.get_mut(i))
         else {
+            // A file reopened later is a new buffer at revision 0: its key could match.
+            self.gutter_for = None;
             return;
         };
         if !git.ready() {
@@ -1259,6 +1261,15 @@ impl App {
             .git
             .rel(&b.path)
             .ok_or("This file is outside the folder.")?;
+        if f.git
+            .change_at(&b.path)
+            .is_some_and(crate::git::Change::conflicted)
+        {
+            return Err(format!(
+                "{} is in conflict: resolve it, then mark it resolved with + in Source control.",
+                file_name(&b.path)
+            ));
+        }
         let index = match f.git.index_text(&b.path) {
             Some(Some(t)) => t.to_owned(),
             Some(None) => {
@@ -1357,6 +1368,8 @@ impl App {
             .active
             .and_then(|i| self.editors.bufs.get_mut(i))
         else {
+            // A file reopened later is a new buffer at revision 0: its key could match.
+            self.bands_for = None;
             return;
         };
         let git = self.folder.as_ref().map(|f| &f.git);

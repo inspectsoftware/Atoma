@@ -247,8 +247,8 @@ impl GitPaths {
         })
     }
 
-    /// The command that stopped, if any. `run` names a rebase's `onto` (one more git call,
-    /// only while rebasing).
+    /// The command that stopped, if any. `run` names a rebase's `onto`, and the remote a
+    /// `git pull` merges from (one more git call, only while rebasing or merging a pull).
     fn progress(&self, run: &GitIn<'_>) -> Option<Progress> {
         let read = |p: &Path| std::fs::read_to_string(p).ok();
         let short = |s: &str| s.trim().chars().take(7).collect::<String>();
@@ -264,11 +264,13 @@ impl GitPaths {
                 .unwrap_or(&branch)
                 .to_owned();
             let sha = file("onto").unwrap_or_default();
+            // `%(symref)` is set on a symbolic ref such as `refs/remotes/origin/HEAD`, whose
+            // short name `origin` would sort before `origin/main`: those are left out.
             let named = run(&[
                 "for-each-ref",
                 "--points-at",
                 &sha,
-                "--format=%(refname:short)",
+                "--format=%(refname:short)%00%(symref)",
                 "refs/heads",
                 "refs/remotes",
                 "refs/tags",
@@ -276,9 +278,11 @@ impl GitPaths {
             .ok()
             .and_then(|o| {
                 let o = String::from_utf8_lossy(&o).into_owned();
-                o.lines().next().map(str::to_owned)
-            })
-            .filter(|n| !n.is_empty());
+                o.lines()
+                    .filter_map(|l| l.strip_suffix('\0'))
+                    .find(|n| !n.is_empty())
+                    .map(str::to_owned)
+            });
             let num = |a: &str, b: &str| Some((file(a)?.parse().ok()?, file(b)?.parse().ok()?));
             return Some(Progress::Rebasing {
                 branch,
@@ -292,8 +296,17 @@ impl GitPaths {
             // shortcut: `#` is taken as the comment char; a repo with another
             // core.commentChar keeps its comment lines in the prefilled message.
             let message: Vec<&str> = msg.lines().filter(|l| !l.starts_with('#')).collect();
+            let remote_of = |url: &str| {
+                let out = run(&["config", "--get-regexp", r"^remote\..*\.url$"]).ok()?;
+                let out = String::from_utf8_lossy(&out).into_owned();
+                out.lines().find_map(|l| {
+                    let (key, u) = l.split_once(' ')?;
+                    let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+                    (bare_url(u) == bare_url(url)).then(|| name.to_owned())
+                })
+            };
             return Some(Progress::Merging {
-                other: merge_name(&msg).unwrap_or_else(|| short(&head)),
+                other: merge_name(&msg, &remote_of).unwrap_or_else(|| short(&head)),
                 message: format!("{}\n", message.join("\n").trim()),
                 head,
             });
@@ -306,12 +319,31 @@ impl GitPaths {
 }
 
 /// What a merge message's first line merges: `Merge branch 'x' into y` gives `x`, as do
-/// `Merge remote-tracking branch 'x'`, `Merge tag 'x'` and `Merge commit 'x'`.
-fn merge_name(msg: &str) -> Option<String> {
+/// `Merge remote-tracking branch 'x'`, `Merge tag 'x'` and `Merge commit 'x'`. A `git pull`
+/// writes `Merge branch 'x' of <url>`: that gives `x of <remote>`, the remote named by
+/// `remote_of(url)`, else the url's last part.
+fn merge_name(msg: &str, remote_of: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let first = msg.lines().next()?;
     let (_, rest) = first.split_once('\'')?;
-    let (name, _) = rest.split_once('\'')?;
-    (!name.is_empty()).then(|| name.to_owned())
+    let (name, rest) = rest.split_once('\'')?;
+    if name.is_empty() {
+        return None;
+    }
+    let Some(url) = rest.strip_prefix(" of ") else {
+        return Some(name.to_owned());
+    };
+    let url = url.rsplit_once(" into ").map_or(url, |(u, _)| u).trim();
+    let from = remote_of(url).unwrap_or_else(|| {
+        let tail = bare_url(url).rsplit(['/', '\\', ':']).next();
+        tail.filter(|t| !t.is_empty()).unwrap_or(url).to_owned()
+    });
+    Some(format!("{name} of {from}"))
+}
+
+/// A remote url as `git fetch` writes it in a merge message: no trailing `/` or `.git`.
+fn bare_url(url: &str) -> &str {
+    let u = url.trim().trim_end_matches(['/', '\\']);
+    u.strip_suffix(".git").unwrap_or(u)
 }
 
 /// One complete conflict block in a file (`<<<<<<<`, optional diff3 `|||||||`, `=======`,
@@ -415,7 +447,10 @@ pub fn accept(text: &str, c: &Conflict, take: Take) -> (Range<usize>, String) {
     };
     // The block ended the file with no line break: so does what replaces it.
     if !ls[c.end].ends_with('\n') {
-        let trimmed = kept.trim_end_matches('\n').trim_end_matches('\r').len();
+        let trimmed = kept
+            .strip_suffix('\n')
+            .map_or(kept.as_str(), |k| k.strip_suffix('\r').unwrap_or(k))
+            .len();
         kept.truncate(trimmed);
     }
     (start..end, kept)
@@ -1462,15 +1497,32 @@ mod tests {
             ),
             "Not committed yet"
         );
+        let none = |_: &str| None;
         assert_eq!(
-            merge_name("Merge branch 'feature/discount'\n\n# Conflicts:\n"),
+            merge_name("Merge branch 'feature/discount'\n\n# Conflicts:\n", &none),
             Some("feature/discount".to_owned())
         );
         assert_eq!(
-            merge_name("Merge remote-tracking branch 'origin/main' into main"),
+            merge_name(
+                "Merge remote-tracking branch 'origin/main' into main",
+                &none
+            ),
             Some("origin/main".to_owned())
         );
-        assert_eq!(merge_name("Merge abc"), None);
+        assert_eq!(merge_name("Merge abc", &none), None);
+        // A `git pull`'s merge: the remote's name when it is known, else the url's tail.
+        let pull = "Merge branch 'main' of https://github.com/ada/shop into dev\n";
+        let origin = |u: &str| (u == "https://github.com/ada/shop").then(|| "origin".to_owned());
+        assert_eq!(merge_name(pull, &origin), Some("main of origin".into()));
+        assert_eq!(merge_name(pull, &none), Some("main of shop".into()));
+        assert_eq!(
+            merge_name("Merge branch 'main' of git@host:ada/shop.git", &none),
+            Some("main of shop".into())
+        );
+        assert_eq!(
+            bare_url("https://github.com/ada/shop.git/"),
+            "https://github.com/ada/shop"
+        );
         assert!(needs_auth(
             "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
         ));
@@ -1701,6 +1753,11 @@ mod tests {
         );
         let eof = "x\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b";
         assert_eq!(resolved(eof, 0, Take::Incoming), "x\ntheirs");
+        // Only the last line break goes: a kept blank line stays, with LF or CRLF.
+        let blank = "<<<<<<< HEAD\na\n\n=======\nb\n>>>>>>> b";
+        assert_eq!(resolved(blank, 0, Take::Current), "a\n");
+        let blank = "<<<<<<< HEAD\r\na\r\n\r\n=======\r\nb\r\n>>>>>>> b";
+        assert_eq!(resolved(blank, 0, Take::Current), "a\r\n");
         // Non-ASCII before a block: char offsets, not bytes.
         let wide = "café ☕\n<<<<<<< HEAD\nä\n=======\nö\n>>>>>>> b\n";
         assert_eq!(resolved(wide, 0, Take::Incoming), "café ☕\nö\n");
@@ -1881,5 +1938,57 @@ mod tests {
         assert_eq!(subject.trim(), "five off");
         drop(git);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A conflicting `git pull` in a clone, which has the symbolic `origin/HEAD`: the rebase
+    /// banner names `origin/main`, and the merge one says where the branch came from.
+    #[test]
+    fn a_conflicting_pull_names_the_remote_branch() {
+        let origin = conflict_repo("pull-origin");
+        let dir = origin.with_file_name(format!("atomacode-pull-clone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let parent = dir.parent().unwrap();
+        let (o, d) = (origin.to_str().unwrap(), dir.to_str().unwrap());
+        run(parent, &["clone", "-q", o, d], None).unwrap();
+        let g = |args: &[&str]| run(&dir, args, None);
+        for (k, v) in [
+            ("user.name", "AtomaCode Test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgSign", "false"),
+        ] {
+            g(&["config", k, v]).unwrap();
+        }
+        std::fs::write(
+            origin.join("cart.js"),
+            "let total = 0;\nlet discount = 7;\n",
+        )
+        .unwrap();
+        run(&origin, &["commit", "-q", "-am", "seven off"], None).unwrap();
+        std::fs::write(dir.join("cart.js"), "let total = 0;\nlet discount = 9;\n").unwrap();
+        g(&["commit", "-q", "-am", "nine off"]).unwrap();
+        assert!(g(&["pull", "-q", "--rebase"]).is_err(), "it conflicts");
+        let mut git = Git::open(&dir, None, true);
+        wait_for(&mut git, &|g| g.status.progress.is_some());
+        let title = |git: &Git| {
+            git.status
+                .progress
+                .as_ref()
+                .unwrap()
+                .title(&git.status.branch)
+        };
+        assert_eq!(title(&git), "Rebasing main onto origin/main (step 1 of 1)");
+        g(&["rebase", "--abort"]).unwrap();
+        assert!(
+            g(&["pull", "-q", "--no-rebase", "--no-ff"]).is_err(),
+            "it conflicts"
+        );
+        git.touch();
+        wait_for(&mut git, &|g| {
+            matches!(g.status.progress, Some(Progress::Merging { .. }))
+        });
+        assert_eq!(title(&git), "Merging main of origin into main");
+        drop(git);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&origin);
     }
 }

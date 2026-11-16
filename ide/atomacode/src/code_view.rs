@@ -232,8 +232,8 @@ pub struct Decorations {
     /// stopped at (ADR 0021 decision 7).
     pub breakpoints: Vec<usize>,
     pub stopped: Option<usize>,
-    /// Lines tinted across the view, under the caret's band: a conflicted file's conflict
-    /// blocks (§4.31). 0-based line ranges, sorted, and their translucent colour.
+    /// Lines tinted across the view, over the caret's band, under the selection and text: a
+    /// conflicted file's conflict blocks (§4.31). 0-based line ranges, sorted, and their translucent colour.
     pub bands: Vec<(Range<usize>, egui::Color32)>,
 }
 

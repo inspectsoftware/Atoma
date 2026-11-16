@@ -244,6 +244,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **No three-way merge editor,** and the bands and accept commands work in the main window's editor only, not in the agent window's Code column.
   - **Conflict markers are git's default 7 characters.** A `conflict-marker-size` attribute isn't read, and a file with lone-CR line breaks shows no blocks (`git::conflict_blocks`, `shortcut:`).
   - **The prefilled merge message drops lines starting `#`,** whatever `core.commentChar` says.
+  - **A `git pull`'s merge names the remote only when the url in `MERGE_MSG` equals a `remote.*.url`** (trailing `/` and `.git` ignored). A url changed by `url.*.insteadOf`, or one git wrote without its credentials, shows its last part instead, such as `Merging main of shop into main` [reasoned from git's behaviour, not tried].
   - **The bands are found again on every edit of a conflicted file,** by reading its whole text on the UI thread: fine for source files, slow for a conflicted file of many megabytes [not measured].
   - **A binary file in conflict** can only be marked resolved as it is on disk, or kept or deleted; there is no way to pick a side from the UI. Mark resolved doesn't read a file over 64 MB to count its markers.
   - **When git refuses Continue or Skip** (its own checks, a hook), the status bar and the Git Output channel show git's message; AtomaCode adds no advice of its own [the refusal path was not tried].

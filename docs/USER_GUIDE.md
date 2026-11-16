@@ -163,12 +163,12 @@ Extensions live in the `extensions` folder of AtomaCode's state folder (see "Whe
 
 Ctrl+Shift+G shows the Source control view: stage files with `+`, unstage with `−`, type a message and **Commit** (Ctrl+Enter). Git runs only in a folder you trust.
 
-**Conflicts.** When a merge, rebase, cherry-pick or revert stops on conflicts, a banner at the top of the view says so, for example `Merging feature/discount into main` or `Rebasing main onto origin/main (step 2 of 5)`. To finish it:
+**Conflicts.** When a merge, rebase, cherry-pick or revert stops on conflicts, a banner at the top of the view says so, for example `Merging feature/discount into main`, `Merging main of origin into main` (after a `git pull`) or `Rebasing main onto origin/main (step 2 of 5)`. To finish it:
 - Open each file under **Conflicts**. Each conflict block is tinted: green for the current side (the name after `<<<<<<<`, such as `HEAD`), indigo for the incoming side (the name after `>>>>>>>`). Put the caret in a block and run **Accept current change**, **Accept incoming change** or **Accept both changes** from the Git menu or the command palette, or edit the block by hand. Ctrl+Z undoes an accept. **Next conflict** and **Previous conflict** move between blocks.
 - Save the file, then click `+` on its row to mark it resolved. If it still has conflict markers, AtomaCode asks first. A file one side deleted and the other changed asks whether to keep it or delete it.
 - **A merge:** once no conflict is left, **Commit**. The message box already holds git's merge message.
 - **A rebase, cherry-pick or revert:** **Continue** in the banner. A rebase can also **Skip** the commit it stopped on.
-- **Abort** in the banner puts everything back as it was before the command started. It asks first.
+- **Abort** in the banner puts everything back as it was before the command started. It asks first. After an aborted merge, the merge message leaves the message box, unless you edited it.
 
 There is no three-way merge editor.
 
