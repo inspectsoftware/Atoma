@@ -87,6 +87,11 @@ enum GitAsk {
     },
     /// One side deleted the file, the other changed it: keep it or delete it.
     KeepOrDelete { path: String, name: String },
+    /// A pull can't fast-forward: merge, rebase or neither (ADR 0014 decision 8, amended
+    /// 2026-11-16).
+    Diverged(crate::git::Diverged),
+    /// Set `core.longpaths` so git reads folders past Windows' 260-char limit.
+    LongPaths,
 }
 
 /// What a save the disk check stopped was for: it goes on once the conflict sheet is
@@ -1166,6 +1171,13 @@ impl App {
                     }
                 }
                 crate::git::GitEvent::AuthFailed(cmd) => self.git_auth = Some(cmd),
+                crate::git::GitEvent::Diverged(d) => {
+                    self.set_status(
+                        format!("{} and {} have diverged", d.branch, d.upstream),
+                        false,
+                    );
+                    self.confirm_git = Some(GitAsk::Diverged(d));
+                }
                 crate::git::GitEvent::Head(path, text) => {
                     let Some(b) = self.editors.active.and_then(|i| self.editors.bufs.get(i)) else {
                         continue;
@@ -1444,7 +1456,8 @@ impl App {
     }
 
     /// The Source control questions (§4.31): Abort, Skip, Mark resolved with markers left,
-    /// and Keep or Delete a file one side deleted.
+    /// Keep or Delete a file one side deleted, Merge or Rebase a diverged pull, and long
+    /// paths.
     fn confirm_git_ui(&mut self, ctx: &egui::Context) {
         use crate::git::Step;
         let Some(ask) = self.confirm_git.clone() else {
@@ -1453,6 +1466,8 @@ impl App {
         // (repository path, delete) to resolve, or a step to take.
         let mut resolve = None;
         let mut step = None;
+        let mut pull = None;
+        let mut long_paths = false;
         match &ask {
             GitAsk::Step(op, s) => {
                 let (title, body, yes) = if *s == Step::Skip {
@@ -1512,11 +1527,49 @@ impl App {
                     None => return,
                 }
             }
+            GitAsk::Diverged(d) => {
+                let (title, body) = diverged_words(d);
+                let buttons = [
+                    ("Merge", PillKind::Primary),
+                    ("Rebase", PillKind::Ghost),
+                    ("Cancel", PillKind::Ghost),
+                ];
+                match choice_sheet(ctx, "git-sheet", "Git", (&title, &body), &buttons, |_| {}) {
+                    Some(0) => pull = Some(crate::git::Remote::PullMerge),
+                    Some(1) => pull = Some(crate::git::Remote::PullRebase),
+                    Some(_) => {}
+                    None => return,
+                }
+            }
+            GitAsk::LongPaths => {
+                let body = "Sets core.longpaths in this repository's own settings, so git \
+                            reads paths longer than 260 characters. Other tools may still \
+                            fail on those files.";
+                match confirm_sheet(
+                    ctx,
+                    "git-sheet",
+                    "Git",
+                    "Turn on long paths for this repository?",
+                    body,
+                    "Turn on",
+                ) {
+                    Some(yes) => long_paths = yes,
+                    None => return,
+                }
+            }
         }
         self.confirm_git = None;
         let Some(f) = self.folder.as_mut() else {
             return;
         };
+        if let Some(kind) = pull {
+            f.git.remote(kind);
+            self.set_status("Talking to the remote…", false);
+            return;
+        }
+        if long_paths {
+            f.git.long_paths();
+        }
         if let Some((op, s)) = step {
             f.git.step(op, s);
         }
@@ -4057,6 +4110,10 @@ impl App {
                         resolve = Some(path);
                         None
                     }
+                    Some(crate::scm::ScmAction::LongPaths) => {
+                        self.confirm_git = Some(GitAsk::LongPaths);
+                        None
+                    }
                     None => None,
                 }
             }
@@ -6118,6 +6175,27 @@ fn quit_asks(hot_exit: bool, confirmed: bool, any_dirty: bool) -> bool {
     !confirmed && !hot_exit && any_dirty
 }
 
+/// The diverged-pull sheet's title and body (§4.31).
+fn diverged_words(d: &crate::git::Diverged) -> (String, String) {
+    let (b, u) = (&d.branch, &d.upstream);
+    let counts = if d.ahead == 1 && d.behind == 1 {
+        "1 commit each".to_owned()
+    } else {
+        format!("{} and {} commits", d.ahead, d.behind)
+    };
+    let mine = match d.ahead {
+        1 => "its 1 commit".to_owned(),
+        n => format!("its {n} commits"),
+    };
+    (
+        format!("{b} and {u} have diverged ({counts})."),
+        format!(
+            "Merge joins them in a merge commit. Rebase puts {mine} on top of {u}. A conflict \
+             stops either one for you to resolve."
+        ),
+    )
+}
+
 /// What a window is told, once, when another window owns its folder's session.
 fn shared_folder_note(folder: &str) -> String {
     format!(
@@ -6637,6 +6715,29 @@ mod tests {
                 false
             )
         );
+    }
+
+    /// The diverged-pull sheet names both sides and their commits (§4.31).
+    #[test]
+    fn the_diverged_pull_sheet_words() {
+        let d = |ahead, behind| crate::git::Diverged {
+            branch: "main".into(),
+            upstream: "origin/main".into(),
+            ahead,
+            behind,
+        };
+        let (title, body) = diverged_words(&d(2, 3));
+        assert_eq!(
+            title,
+            "main and origin/main have diverged (2 and 3 commits)."
+        );
+        assert!(
+            body.contains("puts its 2 commits on top of origin/main"),
+            "{body}"
+        );
+        let (title, body) = diverged_words(&d(1, 1));
+        assert_eq!(title, "main and origin/main have diverged (1 commit each).");
+        assert!(body.contains("its 1 commit on top"), "{body}");
     }
 
     /// The trust question is not answered by Enter; other confirmations are (§4.22).

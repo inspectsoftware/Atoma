@@ -128,6 +128,9 @@ pub struct Status {
     /// A merge, rebase, cherry-pick or revert that stopped part-way (not in the porcelain:
     /// read from the files git keeps for it).
     pub progress: Option<Progress>,
+    /// What git wrote to stderr while it went through (`warning: could not open directory
+    /// ...`), one entry a line: files under a folder it couldn't read aren't in `changes`.
+    pub warnings: Vec<String>,
 }
 
 /// A git command that stopped part-way, for conflicts or by request (ADR 0014, amended
@@ -580,6 +583,8 @@ pub fn run_env(
     run_env_with("git", dir, args, stdin, env)
 }
 
+/// [`run_env`] with another program in git's place. A failure is the first three lines git
+/// wrote to stderr, as checkpoints and worktrees have always had it.
 fn run_env_with(
     program: &str,
     dir: &Path,
@@ -587,11 +592,115 @@ fn run_env_with(
     stdin: Option<Vec<u8>>,
     env: &[(&str, &str)],
 ) -> Result<Vec<u8>, String> {
-    // The one place every git command passes: status, checkpoints and worktrees alike.
-    if !allowed() {
-        return Err(OFF.to_owned());
+    match exec(program, dir, args, stdin, env) {
+        Ok(r) => Ok(r.out),
+        Err(f) => {
+            let lines: Vec<&str> = f
+                .err
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .take(3)
+                .collect();
+            Err(if lines.is_empty() {
+                format!("git {} failed", args.first().unwrap_or(&""))
+            } else {
+                lines.join(" ")
+            })
+        }
     }
-    let mut cmd = proc::command(program).map_err(|_| format!("{program} was not found on PATH"))?;
+}
+
+/// What a git command that went through wrote: its output, and its stderr (warnings, a
+/// hook's output, a fetch's progress), which the Source control actions log.
+#[derive(Debug)]
+struct Ran {
+    out: Vec<u8>,
+    err: String,
+}
+
+impl Ran {
+    /// Everything it wrote, for Output › Git.
+    fn log(&self) -> String {
+        join_log(&String::from_utf8_lossy(&self.out), &self.err)
+    }
+}
+
+/// A git command that failed (ADR 0014 decision 2, amended 2026-11-16): all it wrote, and
+/// the one line that says why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    /// stdout, then stderr, whole.
+    pub log: String,
+    /// stderr alone.
+    err: String,
+    /// [`why`] of it.
+    pub why: String,
+}
+
+impl Failure {
+    /// A failure that isn't git's (refused, not found): its one message is everything.
+    fn plain(msg: String) -> Failure {
+        Failure {
+            log: msg.clone(),
+            err: msg.clone(),
+            why: msg,
+        }
+    }
+}
+
+/// The status bar's text for a failed command: why, then where the rest is.
+fn failed_text(why: &str) -> String {
+    let why = why.trim();
+    let stop = if why.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    format!("git: {why}{stop} See Output › Git.")
+}
+
+fn join_log(out: &str, err: &str) -> String {
+    let (out, err) = (out.trim_end(), err.trim_end());
+    match (out.is_empty(), err.is_empty()) {
+        (_, true) => out.to_owned(),
+        (true, false) => err.to_owned(),
+        (false, false) => format!("{out}\n{err}"),
+    }
+}
+
+/// The line of a failed git command's output that says why: the first `fatal:` or `error:`
+/// line of stderr, else its last line that isn't a `hint:`, else stdout's last line.
+pub fn why(out: &str, err: &str) -> Option<String> {
+    let lines = |t: &str| -> Vec<String> {
+        t.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let e = lines(err);
+    e.iter()
+        .find(|l| l.starts_with("fatal:") || l.starts_with("error:"))
+        .or_else(|| e.iter().rev().find(|l| !l.starts_with("hint:")))
+        .cloned()
+        .or_else(|| lines(out).pop())
+}
+
+/// The one place every git command passes: status, checkpoints and worktrees alike. Its
+/// output and stderr either way.
+fn exec(
+    program: &str,
+    dir: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    env: &[(&str, &str)],
+) -> Result<Ran, Failure> {
+    if !allowed() {
+        return Err(Failure::plain(OFF.to_owned()));
+    }
+    let mut cmd = proc::command(program)
+        .map_err(|_| Failure::plain(format!("{program} was not found on PATH")))?;
     cmd.args(["-c", "core.quotepath=off", "-c", "color.ui=false"])
         .args(args)
         .current_dir(dir)
@@ -605,7 +714,7 @@ fn run_env_with(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut p = Proc::spawn(cmd).map_err(|e| format!("Couldn't run git: {e}"))?;
+    let mut p = Proc::spawn(cmd).map_err(|e| Failure::plain(format!("Couldn't run git: {e}")))?;
     if let (Some(bytes), Some(mut w)) = (stdin, p.child().stdin.take()) {
         std::thread::spawn(move || {
             let _ = w.write_all(&bytes);
@@ -623,24 +732,62 @@ fn run_env_with(
     if let Some(o) = &mut p.child().stdout {
         let _ = o.read_to_end(&mut out);
     }
-    let status = p.child().wait().map_err(|e| e.to_string())?;
-    let err = err.join().unwrap_or_default();
+    let status = p
+        .child()
+        .wait()
+        .map_err(|e| Failure::plain(e.to_string()))?;
+    let err = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
     if status.success() {
-        Ok(out)
+        Ok(Ran { out, err })
     } else {
-        let text = String::from_utf8_lossy(&err);
-        let lines: Vec<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .take(3)
-            .collect();
-        Err(if lines.is_empty() {
-            format!("git {} failed", args.first().unwrap_or(&""))
-        } else {
-            lines.join(" ")
+        let text = String::from_utf8_lossy(&out);
+        let why = why(&text, &err)
+            .unwrap_or_else(|| format!("git {} failed", args.first().unwrap_or(&"")));
+        Err(Failure {
+            log: join_log(&text, &err),
+            err,
+            why,
         })
     }
+}
+
+/// `paths` for `--pathspec-from-file=- --pathspec-file-nul`: each ends in a NUL.
+fn nul_list(paths: &[String]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(paths.iter().map(|p| p.len() + 1).sum());
+    for p in paths {
+        v.extend_from_slice(p.as_bytes());
+        v.push(0);
+    }
+    v
+}
+
+/// The folders a status couldn't read, from its warnings (`warning: could not open
+/// directory 'x/': Filename too long`): how many for each reason, in the order first seen.
+pub fn unreadable(warnings: &[String]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for w in warnings {
+        let Some((_, rest)) = w.split_once("could not open directory '") else {
+            continue;
+        };
+        let reason = rest.rsplit_once("': ").map_or("", |(_, r)| r.trim());
+        match out.iter_mut().find(|(r, _)| r == reason) {
+            Some((_, n)) => *n += 1,
+            None => out.push((reason.to_owned(), 1)),
+        }
+    }
+    out
+}
+
+/// Whether a reason [`unreadable`] gave is Windows' path length limit, which
+/// `core.longpaths` lifts.
+pub fn too_long(reason: &str) -> bool {
+    reason.to_ascii_lowercase().contains("too long")
+}
+
+/// `git rev-list --left-right --count A...B`: (ahead, behind).
+fn parse_counts(out: &str) -> Option<(u32, u32)> {
+    let mut n = out.split_whitespace().map(str::parse::<u32>);
+    Some((n.next()?.ok()?, n.next()?.ok()?))
 }
 
 enum Job {
@@ -676,22 +823,43 @@ enum Job {
         path: String,
         delete: bool,
     },
+    /// `git config core.longpaths true`, for this repository.
+    LongPaths,
 }
 
 /// A command that talks to a remote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Remote {
     Fetch,
+    /// Fast-forward only; a branch that diverged asks which of the two below.
     Pull,
+    /// `git pull --no-rebase`: a merge commit joins the two.
+    PullMerge,
+    /// `git pull --rebase`: the branch's own commits go on top of the remote's.
+    PullRebase,
     Push,
+}
+
+/// A branch and its upstream that both have commits the other hasn't.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diverged {
+    pub branch: String,
+    pub upstream: String,
+    /// The branch's own commits, and the upstream's.
+    pub ahead: u32,
+    pub behind: u32,
 }
 
 enum Done {
     /// The state, and when ready the repository's top and the folder's place in it.
     State(GitState, Option<(PathBuf, String)>),
-    Status(Result<Status, String>),
-    /// An action's outcome: (what, result).
-    Did(String, Result<String, String>),
+    Status(Result<Status, Failure>),
+    /// An action's outcome: (what, what it wrote, or why it failed).
+    Did(String, Result<String, Failure>),
+    /// A pull found the branch diverged: it did nothing but fetch.
+    Diverged(Diverged),
+    /// Text for Output › Git alone.
+    Log(String),
     Index(String, Option<String>),
     Branches(Vec<String>),
     Blame(Result<String, String>),
@@ -711,6 +879,8 @@ pub enum GitEvent {
     AuthFailed(String),
     /// HEAD's text of a repository path (`None`: not in HEAD), for `Diff against HEAD`.
     Head(String, Option<String>),
+    /// A pull can't fast-forward: ask Merge, Rebase or Cancel.
+    Diverged(Diverged),
 }
 
 /// Whether git's error means it wanted credentials it couldn't prompt for.
@@ -852,8 +1022,13 @@ impl Git {
             send(Done::State(GitState::Ready, Some((root.clone(), prefix))));
             let in_root = |args: &[&str]| run(&root, args, None);
             let paths = GitPaths::ask(&root, &in_root);
+            // An action: its output and stderr, or the whole of why it failed.
+            let act = |args: &[&str], stdin: Option<Vec<u8>>, env: &[(&str, &str)]| {
+                exec(program, &root, args, stdin, env)
+            };
             let status = |root: &Path| {
-                run(
+                exec(
+                    program,
                     root,
                     &[
                         "status",
@@ -863,12 +1038,33 @@ impl Git {
                         "--untracked-files=all",
                     ],
                     None,
+                    &[],
                 )
-                .map(|o| {
-                    let mut s = parse_status(&o);
+                .map(|r| {
+                    let mut s = parse_status(&r.out);
                     s.progress = paths.as_ref().and_then(|p| p.progress(&in_root));
+                    s.warnings = r
+                        .err
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_owned)
+                        .collect();
                     s
                 })
+            };
+            // Paths go on stdin, NUL-separated, so any number fit (a command line on
+            // Windows holds 32,767 chars), and literally, so `*` or `:` is a name.
+            let with_paths = |args: &[&str], paths: &[String]| {
+                let mut a = args.to_vec();
+                a.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+                exec(
+                    program,
+                    &root,
+                    &a,
+                    Some(nul_list(paths)),
+                    &[("GIT_LITERAL_PATHSPECS", "1")],
+                )
             };
             send(Done::Status(status(&root)));
             while let Ok(job) = jobs.recv() {
@@ -884,41 +1080,28 @@ impl Git {
                         send(Done::Index(path, text));
                         continue;
                     }
-                    Job::Stage(paths) => {
-                        let mut args = vec!["add", "--"];
-                        args.extend(paths.iter().map(String::as_str));
-                        ("Staged", run(&root, &args, None))
-                    }
-                    Job::Unstage(paths) => {
-                        let mut args = vec!["restore", "--staged", "--"];
-                        args.extend(paths.iter().map(String::as_str));
-                        let r = run(&root, &args, None).or_else(|e| {
-                            // No commit yet, so no HEAD to restore from: drop them from the
-                            // index instead (the files stay).
-                            if e.contains("HEAD") {
-                                let mut args = vec!["rm", "--cached", "-q", "--"];
-                                args.extend(paths.iter().map(String::as_str));
-                                run(&root, &args, None)
-                            } else {
-                                Err(e)
-                            }
-                        });
-                        ("Unstaged", r)
-                    }
+                    Job::Stage(paths) => ("Staged", with_paths(&["add"], &paths)),
+                    // `reset` takes a path list from 2.25 (`rm --cached` only from 2.26),
+                    // and works with no commit yet: the paths leave the index, files stay.
+                    Job::Unstage(paths) => ("Unstaged", with_paths(&["reset", "-q"], &paths)),
                     Job::Commit { message, amend } => {
                         let mut args = vec!["commit", "-F", "-"];
                         if amend {
                             args.push("--amend");
                         }
-                        ("Committed", run(&root, &args, Some(&message)))
+                        ("Committed", act(&args, Some(message.into_bytes()), &[]))
                     }
                     Job::Apply(patch, what) => (
                         what,
-                        run(
-                            &root,
+                        act(
                             &["apply", "--cached", "--unidiff-zero", "-"],
-                            Some(&patch),
+                            Some(patch.into_bytes()),
+                            &[],
                         ),
+                    ),
+                    Job::LongPaths => (
+                        "Long paths are on for this repository",
+                        act(&["config", "core.longpaths", "true"], None, &[]),
                     ),
                     Job::Branches => {
                         let out = run(&root, &["branch", "--format=%(refname:short)"], None)
@@ -933,36 +1116,111 @@ impl Git {
                         } else {
                             vec!["switch", &name]
                         };
-                        ("Switched branch", run(&root, &args, None))
+                        ("Switched branch", act(&args, None, &[]))
                     }
                     Job::Remote(kind) => {
-                        let args: Vec<String> = match kind {
-                            Remote::Fetch => vec!["fetch".into(), "--prune".into()],
-                            Remote::Pull => vec!["pull".into(), "--ff-only".into()],
-                            Remote::Push => {
-                                // A branch with no upstream gets one on its first push.
-                                let has_upstream =
-                                    run(&root, &["rev-parse", "--abbrev-ref", "@{upstream}"], None)
-                                        .is_ok();
-                                if has_upstream {
-                                    vec!["push".into()]
-                                } else {
-                                    vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()]
-                                }
-                            }
+                        let upstream = run(
+                            &root,
+                            &[
+                                "rev-parse",
+                                "--abbrev-ref",
+                                "--symbolic-full-name",
+                                "@{upstream}",
+                            ],
+                            None,
+                        )
+                        .ok()
+                        .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
+                        .filter(|u| !u.is_empty());
+                        let args: Vec<&str> = match kind {
+                            Remote::Fetch => vec!["fetch", "--prune"],
+                            Remote::Pull => vec!["pull", "--ff-only"],
+                            Remote::PullMerge => vec!["pull", "--no-rebase", "--ff"],
+                            Remote::PullRebase => vec!["pull", "--rebase"],
+                            // A branch with no upstream gets one on its first push.
+                            Remote::Push if upstream.is_some() => vec!["push"],
+                            Remote::Push => vec!["push", "-u", "origin", "HEAD"],
                         };
-                        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                        let r = run(&root, &refs, None);
+                        // No editor opens for a merge's message, and none is waited for.
+                        let quiet = [("GIT_EDITOR", "true"), ("GIT_MERGE_AUTOEDIT", "no")];
+                        let r = match (kind, &upstream) {
+                            // Fetch first, then the counts say whether it can fast-forward
+                            // (not git's words, which vary by version and language).
+                            (Remote::Pull, Some(up)) => match act(&["fetch"], None, &[]) {
+                                Err(e) => Err(e),
+                                Ok(fetched) => {
+                                    let counts = run(
+                                        &root,
+                                        &[
+                                            "rev-list",
+                                            "--left-right",
+                                            "--count",
+                                            "HEAD...@{upstream}",
+                                        ],
+                                        None,
+                                    )
+                                    .ok()
+                                    .and_then(|o| parse_counts(&String::from_utf8_lossy(&o)));
+                                    if let Some((ahead, behind)) = counts
+                                        && ahead > 0
+                                        && behind > 0
+                                    {
+                                        let branch =
+                                            run(&root, &["branch", "--show-current"], None)
+                                                .map(|o| {
+                                                    String::from_utf8_lossy(&o).trim().to_owned()
+                                                })
+                                                .unwrap_or_default();
+                                        let log = fetched.log();
+                                        if !log.is_empty() {
+                                            send(Done::Log(log));
+                                        }
+                                        send(Done::Diverged(Diverged {
+                                            branch,
+                                            upstream: up.clone(),
+                                            ahead,
+                                            behind,
+                                        }));
+                                        send(Done::Status(status(&root)));
+                                        continue;
+                                    }
+                                    let f = fetched.log();
+                                    act(&["merge", "--ff-only", "@{upstream}"], None, &quiet)
+                                        .map(|m| Ran {
+                                            out: join_log(&f, &m.log()).into_bytes(),
+                                            err: String::new(),
+                                        })
+                                        .map_err(|mut e| {
+                                            e.log = join_log(&f, &e.log);
+                                            e
+                                        })
+                                }
+                            },
+                            _ => act(&args, None, &quiet),
+                        };
                         if let Err(e) = &r
-                            && needs_auth(e)
+                            && needs_auth(&e.log)
                         {
                             send(Done::Auth(format!("git {}", args.join(" "))));
                         }
                         let what = match kind {
                             Remote::Fetch => "Fetched",
                             Remote::Pull => "Pulled",
+                            Remote::PullMerge => "Pulled and merged",
+                            Remote::PullRebase => "Pulled and rebased",
                             Remote::Push => "Pushed",
                         };
+                        // A pull that stopped on conflicts says so: the banner takes over.
+                        let r = r.map_err(|mut e| {
+                            let stopped =
+                                paths.as_ref().and_then(|p| p.progress(&in_root)).is_some();
+                            if stopped && matches!(kind, Remote::PullMerge | Remote::PullRebase) {
+                                e.why = "The pull stopped on conflicts: resolve them in \
+                                         Source control"
+                                    .to_owned();
+                            }
+                            e
+                        });
                         (what, r)
                     }
                     Job::Blame { path, line } => {
@@ -991,20 +1249,13 @@ impl Git {
                         };
                         // `true` as the editor: a continue keeps the message git has, and
                         // nothing waits for a window that will never open.
-                        let r = run_env_with(
-                            program,
-                            &root,
-                            &[op.command(), flag],
-                            None,
-                            &[("GIT_EDITOR", "true")],
-                        );
+                        let r = act(&[op.command(), flag], None, &[("GIT_EDITOR", "true")]);
                         let what = match step {
                             Step::Abort => format!("Aborted the {}", op.command()),
                             Step::Continue => format!("Continued the {}", op.command()),
                             Step::Skip => "Skipped the commit".to_owned(),
                         };
-                        let r = r.map(|o| String::from_utf8_lossy(&o).into_owned());
-                        send(Done::Did(what, r));
+                        send(Done::Did(what, r.map(|r| r.log())));
                         send(Done::Status(status(&root)));
                         continue;
                     }
@@ -1019,11 +1270,10 @@ impl Git {
                         } else {
                             "Marked resolved"
                         };
-                        (what, run(&root, args, None))
+                        (what, act(args, None, &[]))
                     }
                 };
-                let result = result.map(|o| String::from_utf8_lossy(&o).into_owned());
-                send(Done::Did(what.to_owned(), result));
+                send(Done::Did(what.to_owned(), result.map(|r| r.log())));
                 send(Done::Status(status(&root)));
             }
         });
@@ -1104,6 +1354,13 @@ impl Git {
         let _ = self.tx.send(Job::Resolve { path, delete });
     }
 
+    /// Sets `core.longpaths` for this repository (Windows: paths past 260 chars), then asks
+    /// for the status again.
+    pub fn long_paths(&mut self) {
+        self.busy += 1;
+        let _ = self.tx.send(Job::LongPaths);
+    }
+
     /// The path relative to the repository's top, `/`-separated: the folder's place in the
     /// repository, then the path inside the folder (as the app spells it, so no file system
     /// call).
@@ -1155,6 +1412,13 @@ impl Git {
                     }
                 }
                 Done::Status(Ok(s)) => {
+                    // Warnings are logged when they change, not on every refresh.
+                    if s.warnings != self.status.warnings && !s.warnings.is_empty() {
+                        out.push(GitEvent::Log(format!(
+                            "git status:\n{}",
+                            s.warnings.join("\n")
+                        )));
+                    }
                     self.status = s;
                     self.by_path = self
                         .status
@@ -1168,7 +1432,12 @@ impl Git {
                     self.asked.clear();
                     self.generation += 1;
                 }
-                Done::Status(Err(e)) => out.push(GitEvent::Log(format!("git status: {e}"))),
+                Done::Status(Err(e)) => out.push(GitEvent::Log(format!("git status:\n{}", e.log))),
+                Done::Log(text) => out.push(GitEvent::Log(text)),
+                Done::Diverged(d) => {
+                    self.busy = self.busy.saturating_sub(1);
+                    out.push(GitEvent::Diverged(d));
+                }
                 Done::Index(path, text) => {
                     self.index.insert(path, text);
                 }
@@ -1187,8 +1456,10 @@ impl Git {
                             out.push(GitEvent::Status(what, false));
                         }
                         Err(e) => {
-                            out.push(GitEvent::Log(e.clone()));
-                            out.push(GitEvent::Status(format!("git: {e}"), true));
+                            if !e.log.trim().is_empty() {
+                                out.push(GitEvent::Log(e.log.trim_end().to_owned()));
+                            }
+                            out.push(GitEvent::Status(failed_text(&e.why), true));
                         }
                     }
                 }
@@ -1990,5 +2261,398 @@ mod tests {
         drop(git);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&origin);
+    }
+
+    /// The line a failed command's status shows (ADR 0014 decision 2, amended 2026-11-16),
+    /// first on the stderr of junior-1's diverged `pull --ff-only`, where the fatal line is
+    /// the 11th of 12 and came after the first three kept before.
+    #[test]
+    fn the_error_line_is_the_one_that_says_why() {
+        let pull = "From C:/Users/x/remote\n   d3672f9..e24d8e6  main       -> origin/main\n\
+                    hint: Diverging branches can't be fast-forwarded, you need to either:\n\
+                    hint:\nhint: \tgit merge --no-ff\nhint:\nhint: or:\nhint:\n\
+                    hint: \tgit rebase\nhint:\n\
+                    hint: Disable this message with \"git config advice.diverging false\"\n\
+                    fatal: Not possible to fast-forward, aborting.\n";
+        assert_eq!(
+            why("", pull).as_deref(),
+            Some("fatal: Not possible to fast-forward, aborting.")
+        );
+        assert_eq!(
+            failed_text(&why("", pull).unwrap()),
+            "git: fatal: Not possible to fast-forward, aborting. See Output › Git."
+        );
+        // The first of several; `error:` counts as much as `fatal:`.
+        let push = "To https://example.invalid/shop.git\n ! [rejected]        main -> main (fetch first)\n\
+                    error: failed to push some refs to 'https://example.invalid/shop.git'\n\
+                    hint: Updates were rejected because the remote contains work\n";
+        assert_eq!(
+            why("", push).as_deref(),
+            Some("error: failed to push some refs to 'https://example.invalid/shop.git'")
+        );
+        // A hook's own words: its last line that isn't a hint.
+        let hook = "Running checks...\ntrailing whitespace in a.rs\nhint: fix it\n";
+        assert_eq!(
+            why("", hook).as_deref(),
+            Some("trailing whitespace in a.rs")
+        );
+        assert_eq!(failed_text("no stop"), "git: no stop. See Output › Git.");
+        // Only stdout said anything (a merge's conflict summary).
+        let out = "Auto-merging a.rs\nCONFLICT (content): Merge conflict in a.rs\n\
+                   Automatic merge failed; fix conflicts and then commit the result.\n";
+        assert_eq!(
+            why(out, "\n").as_deref(),
+            Some("Automatic merge failed; fix conflicts and then commit the result.")
+        );
+        assert_eq!(why("", ""), None);
+        // Checkpoints and worktrees keep the first three stderr lines.
+        let dir = std::env::temp_dir().join(format!("atomacode-git-why-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let e = run_env(&dir, &["rev-parse", "--no-such-option-at-all"], None, &[]);
+        assert!(e.is_err());
+        let f = exec("git", &dir, &["no-such-command-at-all"], None, &[]).unwrap_err();
+        assert!(f.why.contains("no-such-command-at-all"), "{f:?}");
+        assert!(f.log.contains(&f.why));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Status warnings: folders git couldn't read are counted by reason, and the Output log
+    /// gets them once for each change of the set, not on every refresh.
+    #[test]
+    fn status_warnings_are_counted_and_logged_once() {
+        let deep =
+            "warning: could not open directory 'app/src/main/java/de/firma/x/': Filename too long";
+        let warnings = vec![
+            deep.to_owned(),
+            "warning: could not open directory 'b/c/': Filename too long".to_owned(),
+            "warning: could not open directory 'd/': Permission denied".to_owned(),
+            "warning: something else".to_owned(),
+        ];
+        assert_eq!(
+            unreadable(&warnings),
+            [
+                ("Filename too long".to_owned(), 2),
+                ("Permission denied".to_owned(), 1)
+            ]
+        );
+        assert!(too_long("Filename too long") && !too_long("Permission denied"));
+        let mut git = Git::open(Path::new("repo"), None, false);
+        let (tx, rx) = channel();
+        git.rx = rx;
+        let logs = |git: &mut Git, warnings: &[&str]| {
+            let status = Status {
+                branch: "main".into(),
+                warnings: warnings.iter().map(|w| (*w).to_owned()).collect(),
+                ..Status::default()
+            };
+            tx.send(Done::Status(Ok(status))).unwrap();
+            git.poll()
+                .into_iter()
+                .filter_map(|e| match e {
+                    GitEvent::Log(t) => Some(t),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(logs(&mut git, &[deep]), [format!("git status:\n{deep}")]);
+        assert!(logs(&mut git, &[deep]).is_empty(), "the same set again");
+        assert!(logs(&mut git, &[]).is_empty(), "gone: nothing to say");
+        assert_eq!(logs(&mut git, &[deep]).len(), 1, "back again");
+        assert_eq!(logs(&mut git, &[deep, "warning: x"]).len(), 1, "changed");
+    }
+
+    /// Stage and Unstage of ~700 untracked paths of 50 chars in one action each, a command
+    /// line longer than Windows' 32,767 chars, in a repository with no commit yet and in
+    /// one with commits. Names with spaces, non-ASCII, a leading `-` and glob characters
+    /// are taken as they are.
+    #[test]
+    fn stage_and_unstage_any_number_of_paths() {
+        for committed in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "atomacode-git-many-{committed}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("d")).unwrap();
+            let g = |args: &[&str]| run(&dir, args, None).unwrap();
+            g(&["init", "-q", "-b", "main"]);
+            g(&["config", "user.name", "AtomaCode Test"]);
+            g(&["config", "user.email", "test@example.invalid"]);
+            g(&["config", "commit.gpgSign", "false"]);
+            if committed {
+                std::fs::write(dir.join("base.txt"), "base\n").unwrap();
+                g(&["add", "base.txt"]);
+                g(&["commit", "-q", "-m", "base"]);
+                std::fs::write(dir.join("base.txt"), "changed\n").unwrap();
+            }
+            let mut names: Vec<String> = (0..700)
+                .map(|i| format!("d/{i:04}-{}", "x".repeat(43)))
+                .collect();
+            // `d/[a]1.txt` as a pattern would match `d/a1.txt` too.
+            names.extend(
+                [
+                    "d/with space.txt",
+                    "d/café ☕.txt",
+                    "-leading.txt",
+                    "d/[a]1.txt",
+                    "d/a1.txt",
+                ]
+                .map(String::from),
+            );
+            for n in &names {
+                std::fs::write(dir.join(n), "x\n").unwrap();
+            }
+            if committed {
+                names.push("base.txt".into());
+            }
+            let line: usize = names.iter().map(|n| n.len() + 1).sum();
+            assert!(line > 32_767, "{line} chars");
+            let mut git = Git::open(&dir, None, true);
+            wait_for(&mut git, &|g| g.status.changes.len() == names.len());
+            git.stage(names.clone());
+            wait_for(&mut git, &|g| {
+                g.status.changes.len() == names.len()
+                    && g.status.changes.iter().all(|c| c.staged() && !c.unstaged())
+            });
+            git.unstage(names.clone());
+            wait_for(&mut git, &|g| {
+                g.status.changes.len() == names.len()
+                    && g.status.changes.iter().all(|c| !c.staged() && c.unstaged())
+            });
+            // `d/[a]1.txt` is a name, not a pattern matching `d/a1.txt` as well.
+            git.stage(vec!["d/[a]1.txt".into()]);
+            wait_for(&mut git, &|g| g.status.changes.iter().any(|c| c.staged()));
+            let staged: Vec<&str> = git
+                .status
+                .changes
+                .iter()
+                .filter(|c| c.staged())
+                .map(|c| c.path.as_str())
+                .collect();
+            assert_eq!(staged, ["d/[a]1.txt"]);
+            drop(git);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Two clones of a bare repository that diverged: Pull fetches and asks (it doesn't
+    /// read git's words), and Rebase and Merge each end with the remote's commits in HEAD.
+    /// A rebase that conflicts says so and leaves the banner to it.
+    #[test]
+    fn a_diverged_pull_asks_and_then_merges_or_rebases() {
+        let base = std::env::temp_dir().join(format!("atomacode-diverge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let bare = base.join("remote.git");
+        let (a, b) = (base.join("a"), base.join("b"));
+        let s = |p: &Path| p.to_str().unwrap().to_owned();
+        run(
+            &base,
+            &["init", "-q", "--bare", "-b", "main", &s(&bare)],
+            None,
+        )
+        .unwrap();
+        let setup = |dir: &Path| {
+            // autocrlf set at clone time, so the checkout isn't changed files already.
+            let args = [
+                "clone",
+                "-q",
+                "-c",
+                "core.autocrlf=false",
+                &s(&bare),
+                &s(dir),
+            ];
+            run(&base, &args, None).unwrap();
+            for (k, v) in [
+                ("user.name", "AtomaCode Test"),
+                ("user.email", "test@example.invalid"),
+                ("commit.gpgSign", "false"),
+                ("core.autocrlf", "false"),
+            ] {
+                run(dir, &["config", k, v], None).unwrap();
+            }
+        };
+        let commit = |dir: &Path, file: &str, text: &str| {
+            std::fs::write(dir.join(file), text).unwrap();
+            run(dir, &["add", file], None).unwrap();
+            run(dir, &["commit", "-q", "-m", file], None).unwrap();
+        };
+        setup(&a);
+        commit(&a, "base.txt", "base\n");
+        run(&a, &["push", "-q", "origin", "main"], None).unwrap();
+        setup(&b);
+        for i in 0..3 {
+            commit(&a, &format!("theirs{i}.txt"), "x\n");
+        }
+        run(&a, &["push", "-q"], None).unwrap();
+        for i in 0..2 {
+            commit(&b, &format!("mine{i}.txt"), "y\n");
+        }
+        let head = |dir: &Path| run(dir, &["rev-parse", "HEAD"], None).unwrap();
+        let start = head(&b);
+        let theirs = String::from_utf8(head(&a)).unwrap().trim().to_owned();
+        let in_head =
+            |dir: &Path| run(dir, &["merge-base", "--is-ancestor", &theirs, "HEAD"], None).is_ok();
+        // The plain ff-only pull fails, as the worker's fetch-then-count avoids.
+        assert!(run(&b, &["pull", "--ff-only"], None).is_err());
+        let mut git = Git::open(&b, None, true);
+        let until = Instant::now() + Duration::from_secs(60);
+        let pump = |git: &mut Git, done: &dyn Fn(&Git, &[GitEvent]) -> bool| {
+            let mut seen = Vec::new();
+            loop {
+                seen.extend(git.poll());
+                if git.busy == 0 && done(git, &seen) {
+                    return seen;
+                }
+                assert!(Instant::now() < until, "timed out: {:?}", git.status);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        pump(&mut git, &|g, _| g.ready() && !g.status.branch.is_empty());
+        let diverged = |e: &[GitEvent]| {
+            e.iter().find_map(|e| match e {
+                GitEvent::Diverged(d) => Some(d.clone()),
+                _ => None,
+            })
+        };
+        git.remote(Remote::Pull);
+        let seen = pump(&mut git, &|_, e| diverged(e).is_some());
+        assert_eq!(
+            diverged(&seen),
+            Some(Diverged {
+                branch: "main".into(),
+                upstream: "origin/main".into(),
+                ahead: 2,
+                behind: 3,
+            })
+        );
+        assert!(
+            !seen.iter().any(|e| matches!(e, GitEvent::Status(_, true))),
+            "asking isn't an error"
+        );
+        assert_eq!(head(&b), start, "nothing but a fetch");
+        assert!(!in_head(&b));
+        // Rebase: linear, theirs then mine.
+        git.remote(Remote::PullRebase);
+        let seen = pump(&mut git, &|_, e| {
+            e.iter().any(|e| matches!(e, GitEvent::Status(..)))
+        });
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, GitEvent::Status(t, false) if t == "Pulled and rebased")),
+            "{:?}",
+            seen.iter()
+                .filter_map(|e| match e {
+                    GitEvent::Status(t, _) | GitEvent::Log(t) => Some(t),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        );
+        assert!(in_head(&b));
+        let count = |dir: &Path, args: &[&str]| {
+            String::from_utf8(run(dir, args, None).unwrap())
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        assert_eq!(count(&b, &["rev-list", "--count", "--merges", "HEAD"]), "0");
+        assert_eq!(count(&b, &["rev-list", "--count", "HEAD"]), "6");
+        // Merge, from the same start: a merge commit with both sides.
+        let start = String::from_utf8(start).unwrap().trim().to_owned();
+        run(&b, &["reset", "-q", "--hard", &start], None).unwrap();
+        git.remote(Remote::Pull);
+        pump(&mut git, &|_, e| diverged(e).is_some());
+        // `pull.ff=only` doesn't refuse the merge the user chose.
+        run(&b, &["config", "pull.ff", "only"], None).unwrap();
+        git.remote(Remote::PullMerge);
+        let seen = pump(&mut git, &|_, e| {
+            e.iter().any(|e| matches!(e, GitEvent::Status(..)))
+        });
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, GitEvent::Status(t, false) if t == "Pulled and merged"))
+        );
+        assert!(in_head(&b));
+        assert_eq!(count(&b, &["rev-list", "--count", "--merges", "HEAD"]), "1");
+        // Behind only: Pull fast-forwards with no question.
+        commit(&a, "more.txt", "z\n");
+        run(&a, &["push", "-q"], None).unwrap();
+        // b's origin/main is the 3 commits it merged; `more.txt` isn't fetched yet.
+        run(&b, &["reset", "-q", "--hard", "origin/main"], None).unwrap();
+        git.remote(Remote::Pull);
+        let seen = pump(&mut git, &|_, e| {
+            e.iter().any(|e| matches!(e, GitEvent::Status(..)))
+        });
+        assert!(diverged(&seen).is_none());
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, GitEvent::Status(t, false) if t == "Pulled"))
+        );
+        assert_eq!(
+            count(&b, &["rev-parse", "HEAD"]),
+            count(&a, &["rev-parse", "HEAD"])
+        );
+        // A rebase that conflicts: the error says so, and the banner shows.
+        commit(&a, "base.txt", "theirs\n");
+        run(&a, &["push", "-q"], None).unwrap();
+        commit(&b, "base.txt", "mine\n");
+        git.remote(Remote::PullRebase);
+        let seen = pump(&mut git, &|g, _| g.status.progress.is_some());
+        assert!(
+            seen.iter().any(
+                |e| matches!(e, GitEvent::Status(t, true) if t.contains("stopped on conflicts"))
+            )
+        );
+        drop(git);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A folder deeper than Windows' MAX_PATH, made through a `\\?\` path: git can't read
+    /// it without `core.longpaths`, says so on stderr and exits 0. The warning reaches the
+    /// Output log and the status, and turning long paths on lists the file under it.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_past_max_path_is_a_warning_until_long_paths_are_on() {
+        let dir = std::env::temp_dir().join(format!("atomacode-git-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| run(&dir, args, None).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "core.longpaths", "false"]);
+        std::fs::write(dir.join("short.txt"), "x\n").unwrap();
+        let mut deep = PathBuf::from(format!(r"\\?\{}", dir.display()));
+        for i in 0..6 {
+            deep.push(format!("{i}{}", "d".repeat(50)));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("Deep.java"), "class Deep {}\n").unwrap();
+        assert!(deep.as_os_str().len() > 300);
+        let mut git = Git::open(&dir, None, true);
+        let until = Instant::now() + Duration::from_secs(30);
+        let mut logged = String::new();
+        while git.status.warnings.is_empty() {
+            for e in git.poll() {
+                if let GitEvent::Log(t) = e {
+                    logged.push_str(&t);
+                }
+            }
+            assert!(Instant::now() < until, "{:?}", git.status);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(logged.contains("could not open directory"), "{logged}");
+        let reasons = unreadable(&git.status.warnings);
+        assert_eq!(reasons.len(), 1, "{:?}", git.status.warnings);
+        assert!(too_long(&reasons[0].0), "{reasons:?}");
+        assert!(git.status.changes.iter().all(|c| !c.path.contains("Deep")));
+        git.long_paths();
+        wait_for(&mut git, &|g| {
+            g.status.warnings.is_empty()
+                && g.status
+                    .changes
+                    .iter()
+                    .any(|c| c.path.ends_with("Deep.java"))
+        });
+        drop(git);
+        let _ = std::fs::remove_dir_all(PathBuf::from(format!(r"\\?\{}", dir.display())));
     }
 }

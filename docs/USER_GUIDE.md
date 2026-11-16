@@ -161,7 +161,13 @@ Extensions live in the `extensions` folder of AtomaCode's state folder (see "Whe
 
 ## Source control
 
-Ctrl+Shift+G shows the Source control view: stage files with `+`, unstage with `−`, type a message and **Commit** (Ctrl+Enter). Git runs only in a folder you trust.
+Ctrl+Shift+G shows the Source control view: stage files with `+`, unstage with `−`, type a message and **Commit** (Ctrl+Enter). Git runs only in a folder you trust. The `+` and `−` on a section's header stage or unstage all its files at once, however many there are.
+
+**What git says.** Everything git writes, including a hook's output and its warnings, goes to **Output › Git**. When a command fails, the status bar shows the line that says why, such as `git: fatal: Not possible to fast-forward, aborting. See Output › Git.`, and the rest is in Output › Git.
+
+**Folders git couldn't read.** If git can't open a folder, the view says so above the list, for example `Git couldn't read 1 folder (Filename too long). Files under it are not listed.` Those files are not committed until git can read them. On Windows, a path over 260 characters is the usual cause: **Turn on long paths for this repository** sets git's `core.longpaths` for this repository (it asks first), and the list is read again.
+
+**Pull.** **Git: Pull** (Git menu or palette) fetches, then brings your branch up to date when it only lacks the remote's commits. When both sides have new commits, it asks, for example `main and origin/main have diverged (2 and 3 commits).`: **Merge** joins them in a merge commit (`git pull --no-rebase`), **Rebase** puts your commits on top of the remote's (`git pull --rebase`), and **Cancel** leaves the branch as it is. Either can stop on conflicts, which you finish as below. A rebase refuses to start while files have changes that aren't committed: commit them first.
 
 **Conflicts.** When a merge, rebase, cherry-pick or revert stops on conflicts, a banner at the top of the view says so, for example `Merging feature/discount into main`, `Merging main of origin into main` (after a `git pull`) or `Rebasing main onto origin/main (step 2 of 5)`. To finish it:
 - Open each file under **Conflicts**. Each conflict block is tinted: green for the current side (the name after `<<<<<<<`, such as `HEAD`), indigo for the incoming side (the name after `>>>>>>>`). Put the caret in a block and run **Accept current change**, **Accept incoming change** or **Accept both changes** from the Git menu or the command palette, or edit the block by hand. Ctrl+Z undoes an accept. **Next conflict** and **Previous conflict** move between blocks.

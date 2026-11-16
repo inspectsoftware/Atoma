@@ -27,6 +27,8 @@ pub enum ScmAction {
     /// A conflict row's `+`: mark this repository path resolved (the app checks for
     /// markers left, and asks Keep or Delete for a delete/modify conflict).
     Resolve(String),
+    /// `Turn on long paths for this repository` (the app asks first).
+    LongPaths,
 }
 
 const ROW_H: f32 = 22.0;
@@ -204,6 +206,9 @@ impl ScmView {
             }
         });
         ui.add_space(8.0);
+        if let Some(a) = unreadable_rows(ui, &git.status.warnings, git.busy > 0) {
+            action = Some(a);
+        }
         if changes.is_empty() {
             empty_state(ui, None, &["No changes."], None);
             return action;
@@ -298,6 +303,61 @@ fn banner(
         button("Abort", !busy, PillKind::Ghost, Step::Abort);
     });
     ui.add_space(4.0);
+    action
+}
+
+/// The words of the row for `n` folders git couldn't read for `reason`.
+fn unreadable_text(n: usize, reason: &str) -> String {
+    let why = if reason.is_empty() {
+        String::new()
+    } else {
+        format!(" ({reason})")
+    };
+    if n == 1 {
+        format!("Git couldn't read 1 folder{why}. Files under it are not listed.")
+    } else {
+        format!("Git couldn't read {n} folders{why}. Files under them are not listed.")
+    }
+}
+
+/// A row for each reason the status couldn't read folders (§4.31), so files missing from
+/// the list aren't missing silently; on Windows, a path too long offers `core.longpaths`.
+fn unreadable_rows(ui: &mut Ui, warnings: &[String], busy: bool) -> Option<ScmAction> {
+    let mut action = None;
+    for (reason, n) in crate::git::unreadable(warnings) {
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(unreadable_text(n, &reason))
+                    .color(theme::WARN())
+                    .size(theme::SMALL),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Git's own words are in Output › Git.")
+                    .color(theme::TEXT_MUTED())
+                    .size(theme::SMALL),
+            );
+        });
+        if cfg!(windows) && crate::git::too_long(&reason) {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                let label = "Turn on long paths for this repository";
+                let kind = if busy {
+                    PillKind::Disabled
+                } else {
+                    PillKind::Outlined
+                };
+                if paint::pill(ui, label, kind, PillSize::Inline).clicked() && !busy {
+                    action = Some(ScmAction::LongPaths);
+                }
+            });
+        }
+        ui.add_space(8.0);
+    }
     action
 }
 
@@ -502,6 +562,42 @@ mod tests {
         git.state = GitState::Ready;
         git.status = status;
         git
+    }
+
+    /// Folders git couldn't read get a row even with no changes listed, and a path too
+    /// long offers long paths on Windows only.
+    #[test]
+    fn unreadable_folders_have_a_row() {
+        assert_eq!(
+            unreadable_text(1, "Filename too long"),
+            "Git couldn't read 1 folder (Filename too long). Files under it are not listed."
+        );
+        assert_eq!(
+            unreadable_text(3, "Permission denied"),
+            "Git couldn't read 3 folders (Permission denied). Files under them are not listed."
+        );
+        let long = "Turn on long paths for this repository";
+        let status = |w: &str| Status {
+            branch: "main".into(),
+            warnings: vec![w.to_owned()],
+            ..Status::default()
+        };
+        let mut view = ScmView::default();
+        let (buttons, _) = frame(
+            &mut view,
+            &showing(status(
+                "warning: could not open directory 'app/src/': Filename too long",
+            )),
+        );
+        let offered = buttons.iter().find(|(n, _)| n == long).map(|b| b.1);
+        assert_eq!(offered, cfg!(windows).then_some(true));
+        let (buttons, _) = frame(
+            &mut view,
+            &showing(status(
+                "warning: could not open directory 'app/': Permission denied",
+            )),
+        );
+        assert!(!buttons.iter().any(|(n, _)| n == long));
     }
 
     /// The banner's buttons follow the stopped command and the conflicts left; a merge's

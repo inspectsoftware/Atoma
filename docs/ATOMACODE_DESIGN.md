@@ -1460,7 +1460,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.31 Source control (M9)
 
-**Status:** M9a built (ADR 0014). Hunks, branches, remotes, blame, diff and conflicts come in M9b. Resolving conflicts and the stopped-command banner added 2026-11-16 (ADR 0014, amended).
+**Status:** M9a built (ADR 0014). Hunks, branches, remotes, blame, diff and conflicts come in M9b. Resolving conflicts and the stopped-command banner added 2026-11-16 (ADR 0014, amended); unreadable folders, the diverged-pull question and full git errors the same day.
 
 **The view** is the side panel's fourth: the branch glyph, `Source control (Ctrl+Shift+G)`.
 - **Label row:** `SOURCE CONTROL · {branch}`.
@@ -1475,6 +1475,8 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
   - on hover, a `+` (stage) or `−` (unstage) button. The section header has one for all its files.
   - A Conflicts row's `+` is `Mark resolved` (no header button). It asks first, with the tag `GIT`, when the file still has `<<<<<<<` or `>>>>>>>` lines: `{name} still has {n} conflict blocks. Mark it resolved anyway?` (`a conflict block` for one) / `Git takes the file as it is, markers and all.` / `Mark resolved`. A tab with unsaved edits says `Save {name} first: git marks the file resolved as it is on disk.` (status, error) instead. A file one side deleted asks `{name} was deleted on one side and changed on the other.` / `Keep file keeps it as it is on disk. Delete file deletes it.` with `Keep file` (primary), `Delete file` (ghost) and `Cancel`.
   - A click opens the file.
+- **Unreadable folders** (added 2026-11-16, ADR 0014 decision 3 amended): between the Commit row and the sections (shown with no changes too), one block per reason git gave for `could not open directory`: `Git couldn't read 1 folder ({reason}). Files under it are not listed.` (`{n} folders` / `under them` for more) in 12px warn, then `Git's own words are in Output › Git.` in 12px text.muted. On Windows, when the reason has `too long`, an outlined inline pill `Turn on long paths for this repository` (disabled while git works). It asks first, tag `GIT`, Enter confirming: `Turn on long paths for this repository?` / `Sets core.longpaths in this repository's own settings, so git reads paths longer than 260 characters. Other tools may still fail on those files.` / `Turn on`. Done: status `Long paths are on for this repository`, and the list is read again.
+- **Diverged pull** (added 2026-11-16, ADR 0014 decision 8 amended): Git: Pull on a branch that has commits its upstream hasn't and the other way round asks, tag `GIT`, Enter not answering: `{branch} and {upstream} have diverged ({a} and {b} commits).` (`1 commit each` when both are 1) / `Merge joins them in a merge commit. Rebase puts its {a} commits on top of {upstream}. A conflict stops either one for you to resolve.` with `Merge` (primary), `Rebase` (ghost) and `Cancel` (ghost; Esc and a click outside too). The status bar says `{branch} and {upstream} have diverged` meanwhile. Done: `Pulled and merged` / `Pulled and rebased`; stopped on conflicts: `git: The pull stopped on conflicts: resolve them in Source control. See Output › Git.` (error), and the banner shows.
 - **Colours:** M amber (warn), A and U mint, D and conflicts red (error), R and C blue (link).
 - **States:**
 
@@ -1501,7 +1503,7 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 
 **Refreshing:** 300 ms after files change, after each git action, and when the window gets focus.
 
-**Output:** git's own output (hooks, errors) goes to an Output channel named `Git`.
+**Output:** git's own output (hooks, errors) goes to an Output channel named `Git`. Since 2026-11-16 (ADR 0014 decision 2 amended) that is all of it, stdout and stderr, on success and failure; status warnings once each time they change. A failed action's status (error colour) is `git: {line} See Output › Git.`, `{line}` being stderr's first `fatal:` or `error:` line, else its last line that isn't a `hint:`, else stdout's last line.
 
 ### 4.32 File operations, menus and buttons (owner request, 2026-11-14)
 
