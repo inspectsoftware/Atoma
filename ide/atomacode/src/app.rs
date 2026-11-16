@@ -288,8 +288,6 @@ pub struct App {
     /// the next question with that label starts from.
     task_input: Option<TaskInput>,
     task_answers: std::collections::HashMap<String, String>,
-    /// The note F5 gave about its tool (the Store's Python stand-in), so it is given once.
-    run_noted: bool,
     /// The last test run (ADR 0021 decision 6), what it said about each test, and a number
     /// that changes with the results.
     test_run: Option<TestRun>,
@@ -461,7 +459,6 @@ impl App {
             task_list: Vec::new(),
             task_input: None,
             task_answers: Default::default(),
-            run_noted: false,
             test_run: None,
             test_results: Vec::new(),
             test_gen: 0,
@@ -2463,8 +2460,10 @@ impl App {
         // A chain already running is not started again, and says so instead.
         let busy = self.task_runner.running(&name);
         self.start_chain(&name, steps, dir);
-        if let Some(note) = note.filter(|_| !busy && !self.run_noted) {
-            self.run_noted = true;
+        // Shown now, and again in the message the chain fails with (`Runner::note`).
+        if let Some(note) = note.filter(|_| !busy)
+            && self.task_runner.note(&name, note)
+        {
             self.set_status(note, false);
         }
         Ok(())

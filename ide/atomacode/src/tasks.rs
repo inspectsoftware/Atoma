@@ -271,26 +271,35 @@ pub fn python() -> &'static str {
     pick(&["python", "python3", "py"], &|p| crate::proc::find(p)).map_or("python", |(n, _)| n)
 }
 
-/// The first of the command lines `lines` whose program `find` finds outside the folder of
-/// the Microsoft Store's app aliases ([`in_store_apps`]), else the first found in it, with
-/// where it was found. An alias there may be the Store's stand-in that only offers to
-/// install the program (`python` is one), but a program installed from the Store is there
-/// too, so it is the last resort, not refused.
+/// The first of the command lines `lines` whose program `find` finds and that is not a
+/// possible stand-in ([`stand_in`]), else the first stand-in found, with where it was found.
+/// A Python installed from the Store is in the stand-in's folder too, so a stand-in is the
+/// last resort, not refused. Every other program keeps the first-found order, in that
+/// folder or not (PowerShell 7 from the Store is a `pwsh` alias there).
 fn pick<'a>(
     lines: &[&'a str],
     find: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Option<(&'a str, PathBuf)> {
     let mut store = None;
     for line in lines {
-        let Some(found) = find(line.split_whitespace().next().unwrap_or_default()) else {
+        let program = line.split_whitespace().next().unwrap_or_default();
+        let Some(found) = find(program) else {
             continue;
         };
-        if !in_store_apps(&found) {
+        if !stand_in(program, &found) {
             return Some((line, found));
         }
         store.get_or_insert((*line, found));
     }
     store
+}
+
+/// Whether `program`, found at `found`, may be the Microsoft Store's stand-in that only
+/// offers to install Python: a `python` or `python3` in the Store's app aliases' folder
+/// ([`in_store_apps`]). `py` is never one: the Store's set has none, and python.org's
+/// install manager puts a working `py` beside its `python` there.
+fn stand_in(program: &str, found: &Path) -> bool {
+    matches!(program, "python" | "python3") && in_store_apps(found)
 }
 
 /// Whether `path` is in `%LOCALAPPDATA%\Microsoft\WindowsApps`, where Windows keeps the
@@ -306,9 +315,9 @@ fn in_store_apps(path: &Path) -> bool {
     ))
 }
 
-/// What F5 says, once, when the only Python it found is a Store alias.
+/// What F5 says, once, when the only Python it found may be the Store's stand-in.
 const STORE_PYTHON: &str = "The python on your PATH may be the Microsoft Store's installer \
-     stand-in. If the terminal asks you to install Python, install it from python.org and tick \
+     stand-in. If the terminal says Python was not found, install it from python.org and tick \
      \"Add python.exe to PATH\".";
 
 /// The first of `names` found on `PATH`; the first name when none is.
@@ -592,8 +601,6 @@ struct Lang {
     /// marks the file that holds the program's start. The build then takes every file of the
     /// language in that folder that has no start of its own.
     start: Option<&'static str>,
-    /// What F5 says once when the tool it found is a Microsoft Store alias ([`pick`]).
-    store_note: Option<&'static str>,
 }
 
 /// The start of a C, C++ or CUDA program: `main(`.
@@ -618,20 +625,16 @@ const fn builds(
         then,
         matcher: "generic",
         start: None,
-        store_note: None,
     }
 }
 
 /// The languages a lone file is run in. Only the tools on this machine were run for real
 /// (`docs/STATUS.md` says which); the other command lines are from each tool's documentation.
 const LANGS: &[Lang] = &[
-    Lang {
-        store_note: Some(STORE_PYTHON),
-        ..runs(
-            &["py", "pyw"],
-            &["python {file}", "python3 {file}", "py {file}"],
-        )
-    },
+    runs(
+        &["py", "pyw"],
+        &["python {file}", "python3 {file}", "py {file}"],
+    ),
     runs(
         &["js", "mjs", "cjs"],
         &["node {file}", "bun {file}", "deno run {file}"],
@@ -869,7 +872,7 @@ fn file_steps(
             any_of(&names)
         )
     })?;
-    let note = lang.store_note.filter(|_| in_store_apps(&found));
+    let note = stand_in(&program(tool), &found).then_some(STORE_PYTHON);
     let files: Vec<String> = sources(file, lang)
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -974,6 +977,8 @@ struct Run {
     dir: PathBuf,
     steps: VecDeque<Task>,
     current: Option<(Task, egui::Id)>,
+    /// Added to the message the chain fails with ([`Runner::note`]).
+    note: Option<String>,
 }
 
 /// A started step whose output is read for problems while it runs (ADR 0021 decision 4), so
@@ -1014,6 +1019,8 @@ pub struct Runner {
     watch: Vec<Watch>,
     /// [`PROBLEMS_EVERY`]; tests shorten it.
     every: Duration,
+    /// Whether a note was given ([`Runner::note`]): once per runner, so once a session.
+    noted: bool,
 }
 
 impl Default for Runner {
@@ -1022,6 +1029,7 @@ impl Default for Runner {
             runs: Vec::new(),
             watch: Vec::new(),
             every: PROBLEMS_EVERY,
+            noted: false,
         }
     }
 }
@@ -1040,7 +1048,21 @@ impl Runner {
             dir,
             steps: steps.into(),
             current: None,
+            note: None,
         });
+    }
+
+    /// Gives the running chain `name` a note that its failure message ends with, so a step
+    /// that fails at once (the Store's Python stand-in exits with 9009) doesn't hide it.
+    /// Once per runner: whether the note was given, so the caller shows it now too.
+    pub fn note(&mut self, name: &str, note: &str) -> bool {
+        let run = self.runs.iter_mut().find(|r| r.name == name);
+        let Some(run) = run.filter(|_| !self.noted) else {
+            return false;
+        };
+        run.note = Some(note.to_owned());
+        self.noted = true;
+        true
     }
 
     /// Once per frame, after the terminals were polled: reads the running steps' problems,
@@ -1051,13 +1073,18 @@ impl Runner {
             ..Default::default()
         };
         for run in std::mem::take(&mut self.runs) {
-            let name = run.name.clone();
+            let (name, note) = (run.name.clone(), run.note.clone());
             let before = tick.status.len();
             match self.advance(run, terminals, &mut *sink, &mut tick.status) {
                 Some(run) => self.runs.push(run),
                 // Its last message is an error unless every step ended well.
                 None => {
-                    let failed = tick.status[before..].last().is_some_and(|(_, e)| *e);
+                    let last = tick.status[before..].last_mut();
+                    let failed = last.as_ref().is_some_and(|(_, e)| *e);
+                    if let (true, Some((text, _)), Some(note)) = (failed, last, note) {
+                        let stop = if text.ends_with('.') { " " } else { ". " };
+                        *text = format!("{text}{stop}{note}");
+                    }
                     tick.finished.push((name, !failed));
                 }
             }
@@ -1840,6 +1867,71 @@ depends_on = ["build"]
         assert!(!in_store_apps(
             &apps.with_file_name("WindowsAppsX").join("python.exe")
         ));
+
+        // python.org's install manager puts python, python3 and py all in that folder: py is
+        // never a stand-in, so it is taken before them, with no note.
+        let manager = on(vec![
+            ("python", stub.clone()),
+            ("python3", apps.join("python3.exe")),
+            ("py", apps.join("py.exe")),
+        ]);
+        assert_eq!(run(&manager), ("py".to_owned(), None));
+        assert_eq!(pick(&names, &manager).map(|(n, _)| n), Some("py"));
+        // Only Python is passed over: PowerShell 7 from the Store is a pwsh alias there, and it
+        // still comes before Windows PowerShell.
+        let ps = on(vec![
+            ("pwsh", apps.join("pwsh.exe")),
+            (
+                "powershell",
+                PathBuf::from(r"C:\Windows\System32\powershell.exe"),
+            ),
+        ]);
+        let (steps, note) = file_steps(Path::new("/work/a.ps1"), false, out, &ps).unwrap();
+        assert_eq!((steps[0].program.as_deref(), note), (Some("pwsh"), None));
+        assert!(!stand_in("node", &apps.join("node.exe")));
+    }
+
+    /// A note given to a chain ends the message it fails with, also when its step fails at
+    /// once, as the Store's Python stand-in does; once per runner, and only to a running chain.
+    #[test]
+    fn a_chain_that_fails_at_once_keeps_its_note() {
+        if crate::terminal::default_shell().is_err() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut terms = Terminals::default();
+        terms.poll(&ctx);
+        let fails = |name: &str| {
+            let mut task = made(name, "", &[], None);
+            (task.program, task.command) = (None, Some("exit 3".to_owned()));
+            vec![task]
+        };
+        let mut runner = Runner::default();
+        assert!(!runner.note("Run a.py", "Not yet."), "nothing is running");
+        runner.start("Run a.py", fails("Run a.py"), std::env::temp_dir());
+        runner.start("Run b.py", fails("Run b.py"), std::env::temp_dir());
+        let mut status = Vec::new();
+        status.extend(runner.tick(&mut terms, &mut |_, _, _| {}).status);
+        assert!(runner.note("Run a.py", STORE_PYTHON));
+        assert!(!runner.note("Run b.py", STORE_PYTHON), "once per runner");
+        let until = Instant::now() + Duration::from_secs(60);
+        while runner.running("Run a.py") || runner.running("Run b.py") {
+            terms.poll(&ctx);
+            status.extend(runner.tick(&mut terms, &mut |_, _, _| {}).status);
+            assert!(Instant::now() < until, "{status:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let failed: Vec<&str> = status
+            .iter()
+            .filter(|(_, error)| *error)
+            .map(|(s, _)| s.as_str())
+            .collect();
+        let noted = format!("Task Run a.py failed with code 3. {STORE_PYTHON}");
+        assert!(failed.contains(&noted.as_str()), "{status:?}");
+        assert!(
+            failed.contains(&"Task Run b.py failed with code 3"),
+            "{status:?}"
+        );
     }
 
     /// F5 with no run task runs the open file, in the file's folder: an interpreter runs it;
