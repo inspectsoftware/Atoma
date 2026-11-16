@@ -502,6 +502,8 @@ struct Server {
     quiet: bool,
     /// The last line it wrote on stderr since it was started: why it couldn't start.
     last_stderr: Option<String>,
+    /// Why it stopped (its fix when one is known), for its chip's tooltip.
+    last_failure: Option<String>,
 }
 
 impl Server {
@@ -527,26 +529,30 @@ impl Server {
             ever_ready: false,
             quiet: false,
             last_stderr: None,
+            last_failure: None,
         }
     }
 
     /// Says in the status bar and in its channel why it couldn't start: `reason` is the
-    /// server's own words. With a known fix, the status bar gives the fix and its channel
-    /// both: the whole of tsserver's reason pushed the status bar's right side off screen.
-    fn failed_to_start(&self, reason: &str, out: &mut Vec<LspEvent>) {
+    /// server's own words. With a known fix, the status bar gives only the fix, first: at
+    /// the default window size anything before it pushed its command past the cut, and
+    /// the chip already names the server. Its channel gets the fix and the words.
+    fn failed_to_start(&mut self, reason: &str, out: &mut Vec<LspEvent>) {
         let label = &self.spec.label;
-        let (log, status) = match start_fix(&self.spec.name, reason) {
+        let (log, status, failure) = match start_fix(&self.spec.name, reason) {
             Some(fix) => (
                 format!("{label} couldn't start. {fix}. It said: {reason}"),
-                format!("{label} couldn't start. {fix}. See Output › {label}."),
+                format!("{fix}."),
+                fix.to_owned(),
             ),
             None => {
                 let text = format!("{label} couldn't start: {reason}");
-                (text.clone(), text)
+                (text.clone(), text, reason.to_owned())
             }
         };
         out.push(self.log(Level::Error, log));
         out.push(LspEvent::Status(status, true));
+        self.last_failure = Some(failure);
     }
 
     fn log(&self, level: Level, text: impl Into<String>) -> LspEvent {
@@ -587,6 +593,7 @@ impl Server {
         self.watchers.clear();
         self.progress.clear();
         self.last_stderr = None;
+        self.last_failure = None;
         match connect(&self.spec, &self.root) {
             Ok(c) => self.conn = Some(c),
             Err(e) => {
@@ -804,7 +811,11 @@ impl Server {
                     }
                     "workspace/workspaceFolders" => {
                         let root = path_to_uri(&self.root);
-                        self.respond(&id, json!([{"uri": root, "name": self.spec.label}]));
+                        let name = self
+                            .root
+                            .file_name()
+                            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                        self.respond(&id, json!([{"uri": root, "name": name}]));
                     }
                     "window/workDoneProgress/create" | "window/showMessageRequest" => {
                         self.respond(&id, Value::Null);
@@ -1090,8 +1101,8 @@ impl Server {
                 Level::Warn,
                 format!("{label} exited before it started ({status}), so it is left off."),
             ));
-            if let Some(line) = &self.last_stderr {
-                self.failed_to_start(line, out);
+            if let Some(line) = self.last_stderr.clone() {
+                self.failed_to_start(&line, out);
             }
             return;
         }
@@ -1110,6 +1121,7 @@ impl Server {
                 .last_stderr
                 .as_ref()
                 .map_or_else(String::new, |l| format!(" It said: {l}"));
+            self.last_failure = self.last_stderr.clone();
             out.push(LspEvent::Status(
                 format!("{label} language server stopped. See Output › {label}.{said}"),
                 true,
@@ -1144,11 +1156,19 @@ fn first_line(s: &str) -> &str {
 }
 
 /// The fix for a known server's reason not to start, keyed on its `[lsp.<name>]` name.
+/// The command comes first, so a cut status still shows it.
 fn start_fix(name: &str, reason: &str) -> Option<&'static str> {
-    // typescript-language-server's words when no TypeScript it can use is found, including a
-    // workspace's TypeScript 7, which has no tsserver.js (its lib/cli.mjs, 6.1.0).
-    (name == "typescript" && reason.contains("valid TypeScript installation"))
-        .then_some("TypeScript 7 has no tsserver yet: run npm install -g typescript@6")
+    // typescript-language-server's words when no TypeScript it can use is found: none at
+    // all, a TypeScript 7 beside it, or a workspace's TypeScript 7 (named as providing no
+    // tsserver.js), which has no tsserver (its lib/cli.mjs, 6.1.0).
+    if name != "typescript" || !reason.contains("valid TypeScript installation") {
+        return None;
+    }
+    Some(if reason.contains("provides no tsserver") {
+        "Run npm install -g typescript@6: TypeScript 7 has no tsserver yet"
+    } else {
+        "Run npm install -g typescript@6: no usable TypeScript (TypeScript 7 has no tsserver yet)"
+    })
 }
 
 // ---------------------------------------------------------------- the client
@@ -1165,6 +1185,8 @@ pub struct Chip {
     pub progress: Option<String>,
     pub command: String,
     pub version: Option<String>,
+    /// Why it stopped, when it said: its fix when one is known.
+    pub failure: Option<String>,
 }
 
 /// Every language server of the open folder.
@@ -1489,6 +1511,7 @@ impl Lsp {
                     .map(|p| format!("{}: {p}", s.spec.label)),
                 command: s.spec.command.clone(),
                 version: s.version.clone(),
+                failure: s.last_failure.clone(),
             })
             .collect()
     }
@@ -1696,6 +1719,7 @@ pub(crate) mod tests {
                                 }]}),
                             ),
                             ("window/workDoneProgress/create", json!({"token": "idx"})),
+                            ("workspace/workspaceFolders", Value::Null),
                         ] {
                             next += 1;
                             out(
@@ -1894,6 +1918,7 @@ pub(crate) mod tests {
                         "client/unregisterCapability",
                         "client/registerCapability",
                         "window/workDoneProgress/create",
+                        "workspace/workspaceFolders",
                     ];
                     if let Some(m) = which.get((n - 100) as usize) {
                         s.answers.insert((*m).to_owned(), msg["result"].clone());
@@ -2068,10 +2093,16 @@ pub(crate) mod tests {
         // Outside the folder: dropped.
         assert_eq!(lsp.all_diagnostics().len(), 1);
         // The server reads our answers to its requests on its own time.
-        // Configuration, unregister, register and progress/create.
-        pump(&mut lsp, &e, |_| seen.lock().unwrap().answers.len() == 4);
+        // Configuration, unregister, register, progress/create and workspace folders.
+        pump(&mut lsp, &e, |_| seen.lock().unwrap().answers.len() == 5);
         {
             let s = seen.lock().unwrap();
+            // The folder by its own name, as in `initialize`, not the server's label.
+            let name = root.file_name().unwrap().to_string_lossy();
+            assert_eq!(
+                s.answers["workspace/workspaceFolders"],
+                json!([{"uri": path_to_uri(&root), "name": name}])
+            );
             assert_eq!(
                 s.answers["workspace/configuration"],
                 json!([{"answer": 42}, null])
@@ -2317,7 +2348,8 @@ pub(crate) mod tests {
     /// typescript-language-server's words when it finds no TypeScript it can use (its
     /// lib/cli.mjs, 6.1.0), as it puts them in its answer to `initialize`.
     const NO_TYPESCRIPT: &str = "Request initialize failed with message: Could not find a valid TypeScript installation. Please ensure that the \"typescript\" dependency is installed in the workspace or that a valid `tsserver.path` is specified. Exiting.";
-    const TS_FIX: &str = "TypeScript 7 has no tsserver yet: run npm install -g typescript@6";
+    const TS_FIX: &str =
+        "Run npm install -g typescript@6: no usable TypeScript (TypeScript 7 has no tsserver yet)";
 
     /// The known JavaScript and TypeScript server, as the app makes it from the built-in
     /// list, in a trusted folder, with `command`.
@@ -2375,10 +2407,11 @@ pub(crate) mod tests {
         lsp.set_settings(settings("cargo"));
         lsp.set_folder(Some(root.clone()));
         let out = pump(&mut lsp, &e, |l| l.servers.iter().any(|s| s.quiet));
-        // The status bar gives the fix; the channel gives the server's words too.
-        let want = format!(
-            "JavaScript and TypeScript couldn't start. {TS_FIX}. See Output › JavaScript and TypeScript."
-        );
+        // The status bar gives only the fix, its command first, so a status cut at the
+        // default window size (about 65 characters) still shows the command; the channel
+        // gives the server's words too.
+        let want = format!("{TS_FIX}.");
+        assert!(want.starts_with("Run npm install -g typescript@6"));
         let said =
             format!("JavaScript and TypeScript couldn't start. {TS_FIX}. It said: {NO_TYPESCRIPT}");
         assert!(
@@ -2428,7 +2461,14 @@ pub(crate) mod tests {
             "{out:?}"
         );
         assert_eq!(lsp.chips()[0].label, "JavaScript and TypeScript");
+        // The stopped chip keeps the fix after the status has gone.
+        assert_eq!(lsp.chips()[0].failure.as_deref(), Some(TS_FIX));
         assert!(lsp.servers[0].conn.is_none(), "it is stopped");
+        // A restart forgets it.
+        lsp.restart("typescript");
+        lsp.sync(&e, &mut Vec::new());
+        assert_eq!(lsp.chips()[0].failure, None);
+        lsp.shutdown();
         // Another server's refusal is said as it is, with no fix.
         let other = start_fix("pyright", NO_TYPESCRIPT);
         assert_eq!(other, None);
@@ -2437,7 +2477,7 @@ pub(crate) mod tests {
                 "typescript",
                 "The TypeScript of the workspace (TypeScript 7.0.2 at \"x\") provides no tsserver.js. No other valid TypeScript installation was found. Exiting."
             ),
-            Some(TS_FIX),
+            Some("Run npm install -g typescript@6: TypeScript 7 has no tsserver yet"),
             "a workspace's TypeScript 7"
         );
     }
@@ -2961,7 +3001,10 @@ pub(crate) mod tests {
             _ => None,
         });
         println!("--- status: {status:?}");
-        assert!(status.is_some_and(|s| s.contains(TS_FIX)), "{out:?}");
+        assert!(
+            status.is_some_and(|s| s.starts_with("Run npm install -g typescript@6")),
+            "{out:?}"
+        );
         assert!(lsp.servers[0].conn.is_none(), "it is stopped");
     }
 

@@ -3838,8 +3838,13 @@ impl App {
                         },
                     )
                 };
+                // A stopped server's reason (or fix) stays here after the status has gone.
+                let why = match (&chip.failure, failed) {
+                    (Some(f), true) => format!("\n{f}"),
+                    _ => String::new(),
+                };
                 let tip = format!(
-                    "{}{}\n{}",
+                    "{}{}{why}\n{}",
                     chip.command,
                     chip.version.map(|v| format!(" {v}")).unwrap_or_default(),
                     if failed {
