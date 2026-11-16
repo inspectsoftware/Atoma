@@ -2087,8 +2087,15 @@ impl App {
         }
     }
 
-    /// Opens the conflict sheet for saves the disk check stopped.
+    /// Opens the conflict sheet for saves the disk check stopped. While a sheet is already
+    /// up (in the agent window, a toolbar button still reaches this), it stays as it is, so
+    /// its pending answer is never replaced; the new save was not written either.
     fn ask_conflict(&mut self, conflicts: Vec<crate::editor::Conflict>, then: Then) {
+        if let Some(c) = &self.disk_conflict {
+            let name = file_name(&c.conflicts[0].path);
+            self.set_status(format!("Answer the question about {name} first"), true);
+            return;
+        }
         self.disk_conflict = Some(DiskConflict {
             conflicts,
             then,
@@ -2670,6 +2677,7 @@ impl App {
             || self.confirm_reject.is_some()
             || self.confirm_thread.is_some()
             || self.confirm_delete.is_some()
+            || self.disk_conflict.is_some()
         {
             return;
         }
@@ -2773,15 +2781,16 @@ impl App {
             }
             Command::OpenFolder => self.pick_folder(ctx),
             Command::Save => {
-                // A file that changed on disk is asked about before format on save touches it.
-                if let Some(c) = self.editors.active_conflict() {
-                    return self.ask_conflict(vec![c], Then::Save);
-                }
                 // Only a file that has a formatter: StyLua for Luau, or an extension's.
                 let active = self.editors.active.and_then(|i| self.editors.bufs.get(i));
                 let formats =
                     active.is_some_and(|b| b.dirty && self.formatter_for(&b.path).is_some());
                 if self.format.on_save && formats {
+                    // A file that changed on disk is asked about before the formatter touches
+                    // it. Without a format, `save_active` makes the same check itself.
+                    if let Some(c) = self.editors.active_conflict() {
+                        return self.ask_conflict(vec![c], Then::Save);
+                    }
                     // A failed format only reports; the save still happens.
                     self.format_active();
                 }
@@ -3212,15 +3221,15 @@ impl App {
         let hot = self.settings.hot_exit && self.folder.is_some() && self.state.is_some();
         if !self.quit_confirmed && !hot && self.editors.any_dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.sheet = Some(Sheet::Quit);
-            self.sheet_error = None;
+            self.ask_quit(None);
             return;
         }
         if let Err(e) = self.save_session_now() {
             if hot && !self.quit_confirmed && self.editors.any_dirty() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.sheet = Some(Sheet::Quit);
-                self.sheet_error = Some(format!("unsaved edits can't be kept for next time ({e})"));
+                self.ask_quit(Some(format!(
+                    "unsaved edits can't be kept for next time ({e})"
+                )));
                 return;
             }
             self.log_text(Level::Error, format!("Couldn't save the session: {e}"));
@@ -3229,6 +3238,16 @@ impl App {
         let ev = self.agent.shutdown();
         self.panel_events(ev);
         self.lsp.shutdown();
+    }
+
+    /// The quit sheet, after a cancelled close. Not over the conflict sheet: that one stays
+    /// up alone, and the close waits until it is answered.
+    fn ask_quit(&mut self, error: Option<String>) {
+        if self.disk_conflict.is_some() {
+            return;
+        }
+        self.sheet = Some(Sheet::Quit);
+        self.sheet_error = error;
     }
 
     fn update_title(&mut self, ctx: &egui::Context) {
@@ -5371,13 +5390,11 @@ impl eframe::App for App {
         if let Some(path) = self.agent_save.take()
             && self.editors.open(&path).is_ok()
         {
+            let had = self.disk_conflict.is_some();
             self.run(Command::Save, &ctx);
-            // Its conflict sheet is drawn in the agent window (§4.35).
-            if let Some(c) = self
-                .disk_conflict
-                .as_mut()
-                .filter(|c| c.conflicts[0].path == path)
-            {
+            // The conflict sheet this save raised is drawn in the agent window (§4.35). Not
+            // matched by path: the pane may spell the file's path another way than its tab.
+            if let Some(c) = self.disk_conflict.as_mut().filter(|_| !had) {
                 c.agent = true;
             }
         }
@@ -5728,31 +5745,23 @@ fn conflict_sheet(
     list: bool,
     others: usize,
 ) -> Option<Answer> {
-    let name = file_name(&conflicts[0].path);
     let mut buttons: Vec<(&str, PillKind, Answer)> = Vec::new();
-    let (title, body) = if list {
+    let (title, label) = conflict_title(conflicts);
+    let body = if list {
         buttons.push(("Overwrite all", PillKind::Danger, Answer::Overwrite));
         if others > 0 {
             buttons.push(("Save the others", PillKind::Outlined, Answer::Others));
         }
-        let title = match conflicts.len() {
-            1 => format!("{name} changed on disk since you started editing it."),
-            n => format!("{n} files changed on disk since you started editing them."),
-        };
-        let body = "Nothing was saved. Overwrite all writes your versions over the disk's.";
-        (title, body)
+        "Nothing was saved. Overwrite all writes your versions over the disk's."
     } else if conflicts[0].deleted {
         buttons.push(("Overwrite", PillKind::Danger, Answer::Overwrite));
-        let body = "Overwrite recreates it with your version.";
-        (format!("{name} was deleted on disk."), body)
+        "Overwrite recreates it with your version."
     } else {
         buttons.push(("Overwrite", PillKind::Danger, Answer::Overwrite));
         buttons.push(("Reload and discard", PillKind::Outlined, Answer::Reload));
         buttons.push(("Compare", PillKind::Outlined, Answer::Compare));
-        let body = "Nothing was saved. Overwrite writes your version over the disk's; Reload \
-                    and discard takes the disk's and drops your edits.";
-        let title = format!("{name} changed on disk since you started editing it.");
-        (title, body)
+        "Nothing was saved. Overwrite writes your version over the disk's; Reload and \
+         discard takes the disk's and drops your edits."
     };
     buttons.push(("Cancel", PillKind::Ghost, Answer::Cancel));
     let names = |ui: &mut Ui| {
@@ -5771,11 +5780,27 @@ fn conflict_sheet(
         }
     };
     let pills: Vec<(&str, PillKind)> = buttons.iter().map(|b| (b.0, b.1)).collect();
-    let label = "Changed on disk";
     let choice = choice_sheet(ctx, "conflict-sheet", label, (&title, body), &pills, names);
     // Swallowed, so it reaches neither a button nor the code behind the sheet.
     ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
     choice.map(|i| buttons[i].2)
+}
+
+/// The conflict sheet's title and tag. One file reads the same in the one-file and the
+/// list form, so a lone deleted file from Save all still says it was deleted.
+fn conflict_title(conflicts: &[crate::editor::Conflict]) -> (String, &'static str) {
+    let name = file_name(&conflicts[0].path);
+    let title = match conflicts.len() {
+        1 if conflicts[0].deleted => format!("{name} was deleted on disk."),
+        1 => format!("{name} changed on disk since you started editing it."),
+        n => format!("{n} files changed on disk since you started editing them."),
+    };
+    let tag = if conflicts.iter().all(|c| c.deleted) {
+        "Deleted on disk"
+    } else {
+        "Changed on disk"
+    };
+    (title, tag)
 }
 
 /// Compare from the conflict sheet: the file on disk against the buffer, in the window
@@ -6186,6 +6211,38 @@ mod tests {
                 Some(Answer::Cancel)
             );
         }
+    }
+
+    /// A lone deleted file says it was deleted, from Save all's list too; the tag follows.
+    #[test]
+    fn the_conflict_sheet_names_a_deleted_file_as_deleted() {
+        let c = |name: &str, deleted| crate::editor::Conflict {
+            path: PathBuf::from(name),
+            deleted,
+        };
+        let one = conflict_title(&[c("a.luau", true)]);
+        assert_eq!(
+            one,
+            ("a.luau was deleted on disk.".into(), "Deleted on disk")
+        );
+        let changed = conflict_title(&[c("a.luau", false)]);
+        assert_eq!(
+            changed,
+            (
+                "a.luau changed on disk since you started editing it.".into(),
+                "Changed on disk"
+            )
+        );
+        let (title, tag) = conflict_title(&[c("a.luau", true), c("b.luau", false)]);
+        assert_eq!(
+            title,
+            "2 files changed on disk since you started editing them."
+        );
+        assert_eq!(tag, "Changed on disk");
+        assert_eq!(
+            conflict_title(&[c("a", true), c("b", true)]).1,
+            "Deleted on disk"
+        );
     }
 
     /// The save before Run, Debug or a test run writes nothing over a change on disk, and
