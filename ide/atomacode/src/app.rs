@@ -3096,13 +3096,7 @@ impl App {
                         Command::Copy => b.view.queue(egui::Event::Copy),
                         Command::Undo => b.view.queue(key(egui::Key::Z)),
                         Command::Redo => b.view.queue(key(egui::Key::Y)),
-                        Command::ToggleBlockComment => b.view.queue(egui::Event::Key {
-                            key: egui::Key::A,
-                            physical_key: None,
-                            pressed: true,
-                            repeat: false,
-                            modifiers: egui::Modifiers::SHIFT.plus(egui::Modifiers::ALT),
-                        }),
+                        Command::ToggleBlockComment => b.view.queue_block_comment(),
                         _ => b.view.queue(key(egui::Key::A)),
                     }
                 }

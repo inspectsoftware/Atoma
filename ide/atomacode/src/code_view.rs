@@ -431,6 +431,17 @@ impl CodeView {
         self.want_focus = true;
     }
 
+    /// The Edit menu's Toggle block comment: Shift+Alt+A queued, the key `key()` matches.
+    pub fn queue_block_comment(&mut self) {
+        self.queue(Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT | Modifiers::ALT,
+        });
+    }
+
     /// Ctrl+/ (`block` false) or Shift+Alt+A (`block` true) with the file's comment syntax
     /// (§4.29). Ctrl+/ takes the line token, else wraps each line in the block pair. A
     /// refusal goes to `note`, and nothing changes.
@@ -3336,6 +3347,12 @@ mod tests {
         h.frame(vec![]);
         assert_eq!(h.doc.text(), " two");
         assert_eq!(h.copied, ["one"]);
+        // The menu's Toggle block comment wraps the selection as Shift+Alt+A does.
+        h.doc
+            .set_selections(Selections::single(Selection { anchor: 1, head: 4 }));
+        h.view.queue_block_comment();
+        h.frame(vec![]);
+        assert_eq!(h.doc.text(), " --[[ two ]]");
     }
 
     /// A snippet's stops (§4.28): Tab steps through them, Esc leaves them, and a caret

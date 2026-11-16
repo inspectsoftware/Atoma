@@ -516,9 +516,15 @@ fn touched_lines(doc: &Document) -> Vec<usize> {
         .collect()
 }
 
-/// The refusal when a block comment would hold its own closer.
-fn nested(close: &str) -> String {
-    format!("Not commented: the text already holds {close}, and block comments don't nest.")
+/// The refusal when a block comment would hold one of its own markers: a closer ends it
+/// early, and an opener is often the start of a comment that ends further on.
+fn nested(text: &str, open: &str, close: &str) -> Option<String> {
+    [close, open]
+        .into_iter()
+        .find(|m| text.contains(m))
+        .map(|m| {
+            format!("Not commented: the text already holds {m}, and block comments don't nest.")
+        })
 }
 
 /// Ctrl+/: comments out every line the selections touch with `token`, or uncomments them
@@ -560,11 +566,15 @@ pub fn toggle_comment(doc: &mut Document, token: &str, now: f64) {
 
 /// Where `open … close` sits in `text` with the spaces and line breaks around it left out,
 /// as char ranges: the opener with one space after it, and the closer with one space before.
+/// Text with another marker inside (`/* a */ b /* c */`) is not one comment.
 fn wrapped_in(text: &str, open: &str, close: &str) -> Option<(Range<usize>, Range<usize>)> {
     let body = text.trim_start();
     let lead = text.chars().count() - body.chars().count();
     let body = body.trim_end();
     let inner = body.strip_prefix(open)?.strip_suffix(close)?;
+    if inner.contains(open) || inner.contains(close) {
+        return None;
+    }
     let a = open.chars().count() + inner.starts_with(' ') as usize;
     let rest = &inner[(a - open.chars().count())..];
     let b = close.chars().count() + rest.ends_with(' ') as usize;
@@ -574,8 +584,8 @@ fn wrapped_in(text: &str, open: &str, close: &str) -> Option<(Range<usize>, Rang
 
 /// Ctrl+/ in a language with block comments only (§4.29), as VS Code does in CSS: wraps
 /// each non-blank line the selections touch in `open … close` at its indentation, or
-/// unwraps them when every one is wrapped already. A line to wrap that holds `close` is
-/// refused, and the whole change with it.
+/// unwraps them when every one is wrapped already. A line to wrap that holds `open` or
+/// `close` is refused, and the whole change with it.
 pub fn toggle_line_blocks(
     doc: &mut Document,
     open: &str,
@@ -603,8 +613,10 @@ pub fn toggle_line_blocks(
             }
             // Mixed: the wrapped lines stay as they are, the others are wrapped.
             Some(_) => {}
-            None if body.contains(close) => return Err(nested(close)),
             None => {
+                if let Some(e) = nested(body, open, close) {
+                    return Err(e);
+                }
                 let indent = leading_ws(body).chars().count();
                 let end = body.trim_end().chars().count();
                 edits.push((start + indent..start + indent, format!("{open} ")));
@@ -621,8 +633,8 @@ pub fn toggle_line_blocks(
 /// Shift+Alt+A (§4.29): wraps each selection in `open … close`, or unwraps a selection that
 /// is one block comment already (the spaces and line breaks around it don't count) or is
 /// the text right inside one. A caret gets an empty comment with the caret inside, and in
-/// an empty one removes it. A selection to wrap that holds `close` is refused, and the
-/// whole change with it.
+/// an empty one removes it. A selection to wrap that holds `open` or `close` is refused,
+/// and the whole change with it.
 pub fn toggle_block_comment(
     doc: &mut Document,
     open: &str,
@@ -648,10 +660,12 @@ pub fn toggle_block_comment(
         let r = s.range();
         let text = rope.slice(r.clone()).to_string();
         // The markers just outside the selection: the text of a comment, or the caret
-        // inside an empty one.
+        // inside an empty one. Text with a marker inside is two comments, not one.
+        let marked = nested(&text, open, close);
         let outside = at(r.start, &spaced_open, true)
             .or_else(|| at(r.start, open, true))
-            .zip(at(r.end, &spaced_close, false).or_else(|| at(r.end, close, false)));
+            .zip(at(r.end, &spaced_close, false).or_else(|| at(r.end, close, false)))
+            .filter(|_| marked.is_none());
         fresh.push(outside.is_none() && r.is_empty());
         if let Some((a, b)) = outside {
             edits.push((a, String::new()));
@@ -661,8 +675,8 @@ pub fn toggle_block_comment(
         } else if let Some((a, b)) = wrapped_in(&text, open, close) {
             edits.push((r.start + a.start..r.start + a.end, String::new()));
             edits.push((r.start + b.start..r.start + b.end, String::new()));
-        } else if text.contains(close) {
-            return Err(nested(close));
+        } else if let Some(e) = marked {
+            return Err(e);
         } else {
             let body = text.trim_start();
             let lead = text.chars().count() - body.chars().count();
@@ -1464,6 +1478,15 @@ mod tests {
         let mut d = doc("«a */ b\nc»");
         assert!(block(&mut d).unwrap_err().contains("*/"));
         assert_eq!(d.text(), "a */ b\nc");
+        // Two comments on one line are not one to unwrap; the first line of a comment
+        // that ends further on is not wrapped either.
+        for text in ["/* a */ b /* c */", "/* start\n   a */"] {
+            let mut d = doc(&format!("«{text}»"));
+            assert!(block(&mut d).unwrap_err().contains("don't nest"), "{text}");
+            assert_eq!(d.text(), text);
+        }
+        let mut d = doc("«<!-- a --> <p/> <!-- b -->»");
+        assert!(toggle_line_blocks(&mut d, "<!--", "-->", 0.0).is_err());
         // `/**/` and `/* */` unwrap to nothing.
         let mut d = doc("«/**/\n/* */»");
         block(&mut d).unwrap();
@@ -1499,6 +1522,17 @@ mod tests {
         let mut d = doc("«a */ b» «c»");
         assert!(block(&mut d).is_err());
         assert_eq!(d.text(), "a */ b c");
+        // Two comments selected, or the text between them, are not one comment: refused.
+        for text in [
+            "«/* header */\nint x;\n/* footer */»",
+            "/* «a */ /* b» */",
+            "«x /* a»",
+        ] {
+            let mut d = doc(text);
+            let before = d.text();
+            assert!(block(&mut d).unwrap_err().contains("don't nest"), "{text}");
+            assert_eq!(d.text(), before);
+        }
     }
 
     #[test]

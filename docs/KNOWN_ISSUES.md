@@ -19,7 +19,8 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
     - CSS in HTML's `<style>` and JavaScript in `<script>` get `<!-- -->` from Ctrl+/ and Shift+Alt+A, not `/* */` or `//`. The code view keeps each token's class, not its grammar scopes, so it can't tell (`editor.rs`, `apply_language`). Worth fixing if users edit inline styles and scripts often.
     - Without an extension, the comment syntax comes from a fixed table of names and endings (`editor.rs`, `builtin_comments`). Names it doesn't list, such as `Dockerfile.dev` or `.env.local`, have none.
     - A refused Ctrl+/ or Shift+Alt+A in the agent window's Code column changes nothing, but its reason is not shown: only the editor's status bar shows it.
-    - A block comment inside the selection is not recognised as one when it isn't the whole selection: Shift+Alt+A over `a /* b */ c` is refused, as the text holds `*/`.
+    - A block comment inside the selection is not recognised as one when it isn't the whole selection: Shift+Alt+A over `a /* b */ c`, or over two comments such as `/* a */ b /* c */`, is refused, as the text holds `*/`.
+    - Any opener or closer in the text is refused, even one in a string, such as CSS's `url("/*")`. And Ctrl+/ can't comment out a line that holds part of a comment over several lines (`/* start`, `   a */`): it is refused, so the comment itself has to be edited by hand (`editing.rs`, `nested`).
   - The IME's composing text is drawn over the code after the caret instead of pushing it aside.
 - **There is no bidi support.**
 - **Lexing large files** [measured, M7c]:

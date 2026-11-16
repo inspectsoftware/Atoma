@@ -1351,7 +1351,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **Ctrl+/ with a line token:** every line the selections touch gets the token and a space at the shallowest indentation of those lines. Blank lines are skipped. When every non-blank line already starts with the token, it comes off instead, with one following space.
 - **Ctrl+/ with a block pair only** (CSS, HTML, Markdown, `.ld`): each non-blank line is wrapped at its own indentation, `/* a */`, trailing spaces left after the closer. When every one is wrapped already, the markers come off with one space each. When only some are, the others are wrapped too.
 - **Shift+Alt+A:** each selection is wrapped in the block pair and stays on its text; a selection that is a comment, or sits right inside one, is unwrapped. A caret gets `/*  */` with the caret inside, and inside an empty one it removes it.
-- **Refused, with a status and no change:** text to wrap that already holds the closer (`*/`, `-->`), as block comments don't nest; Shift+Alt+A in a language with line comments only.
+- **Refused, with a status and no change:** text to wrap that already holds the opener or the closer (`/*`, `*/`, `<!--`, `-->`), as block comments don't nest; Shift+Alt+A in a language with line comments only. Text with another marker between its own, such as `/* a */ b /* c */`, is two comments, not one to unwrap, so it is refused too (2026-11-16).
 - **No known syntax:** nothing changes, and the status bar says `AtomaCode doesn't know how a.xyz comments. Install its language extension.`
 - Each is one undo step, on every caret, with CRLF kept.
 

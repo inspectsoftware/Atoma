@@ -211,6 +211,7 @@
 - **A file type in neither has no syntax.** Ctrl+/ then changes nothing and the status bar says AtomaCode doesn't know how the file comments. `--` is used only where it is the language's (Luau, Lua, SQL, Haskell, Elm, Ada).
 - **Ctrl+/** takes the line token when there is one, else wraps each line in the block pair (§4.29). **Shift+Alt+A** (`toggle_block_comment`) wraps or unwraps the exact selection. Text that already holds the closer is refused: block comments don't nest.
 - **Not done:** an embedded language (CSS in HTML's `<style>`) gets the outer language's syntax, as the code view keeps token classes, not grammar scopes.
+- **Follow-up, 2026-11-16 (review):** text that holds the opener is refused as well as text that holds the closer, since a line such as `/* start` usually begins a comment that ends further on. Text with another marker between its own (`/* a */ b /* c */`) is not one comment to unwrap, so it is refused too. Before, both were changed and the file broke.
 
 ## Build order
 
