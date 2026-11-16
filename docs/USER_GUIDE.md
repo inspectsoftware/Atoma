@@ -11,7 +11,7 @@ AtomaCode is an editor for the Luau files of a rustudio project, with AI agents 
 | An agent you are logged in to | The agent window | Claude Code (`claude`), Codex, Gemini CLI, or any ACP command |
 | Node.js | Agents that run on Node (Codex's and Claude's ACP adapters) | nodejs.org; the agent menu says "Needs Node.js" when it is missing |
 
-luau-lsp comes bundled. The Roblox type definitions are downloaded the first time a folder opens.
+luau-lsp comes bundled. The Roblox type definitions (what makes `game:` and `workspace.` complete) are not: when you open your first `.luau` or `.lua` file, the status bar shows **Roblox types missing · Download**. One click downloads them (about 8 MB, with `curl`, which Windows 10 1803+, macOS and most Linux have) and restarts luau-lsp. If the download fails, the chip turns red with curl's message; click it to try again. For a folder that isn't a Roblox project (a Lune script, say), right-click the chip and choose **Not a Roblox project**. The palette command **Download Roblox type definitions** does the same download.
 
 ### Logging in to an agent
 

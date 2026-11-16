@@ -240,6 +240,10 @@ pub struct App {
     format: crate::format::FormatSettings,
     /// A running `Download Roblox type definitions`, reporting when it is done.
     definitions: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    /// Why the last download failed, kept on the Roblox types chip until it is retried.
+    definitions_error: Option<String>,
+    /// `Not a Roblox project` on the Roblox types chip: hidden for this folder (session).
+    not_roblox: bool,
     /// A `.vsix` being installed on a thread (ADR 0020): its file name and the outcome.
     installing: Option<std::sync::mpsc::Receiver<(String, Result<crate::vsix::Installed, String>)>>,
     /// The installed extensions, as last read.
@@ -431,6 +435,8 @@ impl App {
             gutter_job: None,
             format: Default::default(),
             definitions: None,
+            definitions_error: None,
+            not_roblox: false,
             installing: None,
             extensions: Vec::new(),
             allowed_programs: Vec::new(),
@@ -1013,7 +1019,10 @@ impl App {
                     self.reload_settings();
                     self.set_status("Downloaded Roblox type definitions. Luau restarted.", false);
                 }
-                Err(e) => self.set_status(e, true),
+                Err(e) => {
+                    self.definitions_error = Some(e.clone());
+                    self.set_status(e, true);
+                }
             }
         }
         // Open VSX's answers (ADR 0020): search results go to the view; a finished install
@@ -1666,6 +1675,7 @@ impl App {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.definitions = Some(rx);
+        self.definitions_error = None;
         self.set_status("Downloading Roblox type definitions…", false);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -1824,6 +1834,7 @@ impl App {
             agent_width: Some(self.agent_size[0]),
             agent_height: Some(self.agent_size[1]),
             agent_thread: self.agent.thread_file(),
+            not_roblox: self.not_roblox,
         })
     }
 
@@ -1841,6 +1852,7 @@ impl App {
             self.show_agent,
             self.agent_size.map(|v| v as i32),
             self.agent.thread_file(),
+            self.not_roblox,
         )
             .hash(&mut h);
         h.finish()
@@ -1913,6 +1925,7 @@ impl App {
         self.side_w = s.side_width.unwrap_or(self.side_w);
         self.bottom_h = s.bottom_height.unwrap_or(self.bottom_h);
         self.show_agent = s.show_agent;
+        self.not_roblox = s.not_roblox;
         // A width from before ADR 0022 is the old panel's: too narrow for the window.
         let saved = [s.agent_width, s.agent_height].map(Option::unwrap_or_default);
         if saved[0] >= AGENT_WINDOW_MIN[0] && saved[1] >= AGENT_WINDOW_MIN[1] {
@@ -2087,6 +2100,7 @@ impl App {
             root: root.clone(),
         });
         self.recent.clear();
+        self.not_roblox = false;
         self.reload_settings();
         self.restore_session(&root);
         if let Some(note) = shared_note {
@@ -3904,6 +3918,53 @@ impl App {
                 {
                     self.install_offer = Some(name);
                 }
+            }
+            // The Roblox definitions the built-in Luau has none of, one click away (ADR 0012
+            // decision 9, amended 2026-11-16).
+            let missing = self
+                .editors
+                .active_path()
+                .is_some_and(|p| self.lsp.definitions_missing(p));
+            let chip = roblox_chip(
+                missing,
+                self.not_roblox,
+                self.definitions.is_some(),
+                self.definitions_error.as_deref(),
+            );
+            if let Some((text, failed, tip)) = chip {
+                let (dot, style) = if failed {
+                    let style = ChipStyle {
+                        fill: theme::ERROR_WASH(),
+                        border: theme::ERROR_LINE(),
+                        text: theme::ERROR(),
+                        hover_fill: Some(theme::BG_RAISED()),
+                    };
+                    (theme::ERROR(), style)
+                } else {
+                    let style = ChipStyle {
+                        fill: theme::BG_RAISED(),
+                        border: theme::LINE_STRONG(),
+                        text: theme::TEXT_SECONDARY(),
+                        hover_fill: Some(theme::BG_PILL()),
+                    };
+                    (theme::WARN(), style)
+                };
+                let busy = self.definitions.is_some();
+                let glyph = if busy {
+                    ChipGlyph::DottedRing
+                } else {
+                    ChipGlyph::Dot(dot)
+                };
+                let r = paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
+                    .on_hover_text(tip);
+                if r.clicked() && !busy {
+                    self.download_definitions(ctx);
+                }
+                r.context_menu(|ui| {
+                    if ui.button("Not a Roblox project").clicked() {
+                        self.not_roblox = true;
+                    }
+                });
             }
             // A known server that would run this folder's code, which isn't trusted (ADR 0007,
             // amended 2026-11-15): said here, with the trust question one click away.
@@ -6449,6 +6510,42 @@ fn server_chip_text(label: &str, waits: bool) -> String {
     }
 }
 
+/// The Roblox types chip (§4.28, ADR 0012 decision 9 amended 2026-11-16), for a file the
+/// built-in Luau serves without the definitions: its text, whether it is in error colours,
+/// and its tooltip. None while it is hidden for the folder, or not needed.
+fn roblox_chip(
+    missing: bool,
+    not_roblox: bool,
+    downloading: bool,
+    error: Option<&str>,
+) -> Option<(String, bool, String)> {
+    const HIDE: &str = "Right-click if this isn't a Roblox project.";
+    if !missing || not_roblox {
+        return None;
+    }
+    Some(match (downloading, error) {
+        (true, _) => (
+            "Downloading Roblox types…".into(),
+            false,
+            "Downloading globalTypes.None.d.luau and en-us.json from luau-lsp's site.".into(),
+        ),
+        (false, Some(e)) => (
+            "Roblox types download failed · Retry".into(),
+            true,
+            format!("{e}\nClick to try again. {HIDE}"),
+        ),
+        (false, None) => (
+            "Roblox types missing · Download".into(),
+            false,
+            format!(
+                "Without luau-lsp's Roblox type definitions, game, workspace and the Roblox \
+                 classes complete nothing. Click to download them (about 8 MB). It needs curl, \
+                 which Windows 10 1803+, macOS and most Linux have. {HIDE}"
+            ),
+        ),
+    })
+}
+
 /// The link chip's look and text for each state (§4.4).
 fn link_chip(
     status: &LinkStatus,
@@ -7001,5 +7098,34 @@ mod tests {
             server_chip_text(&label("rust-analyzer"), true),
             "Rust (rust-analyzer) server waits for trust"
         );
+    }
+
+    /// The Roblox types chip: shown while the definitions are missing and the folder isn't
+    /// marked `Not a Roblox project`; a failed download stays in error colours with curl's
+    /// message until it is retried.
+    #[test]
+    fn the_roblox_types_chip_shows_only_while_it_helps() {
+        assert_eq!(
+            roblox_chip(false, false, false, None),
+            None,
+            "they are there"
+        );
+        assert_eq!(
+            roblox_chip(true, true, false, None),
+            None,
+            "not a Roblox project"
+        );
+        let (text, failed, tip) = roblox_chip(true, false, false, None).unwrap();
+        assert_eq!(text, "Roblox types missing · Download");
+        assert!(!failed && tip.contains("curl"));
+        let (text, failed, _) = roblox_chip(true, false, true, Some("old")).unwrap();
+        assert_eq!(
+            (text.as_str(), failed),
+            ("Downloading Roblox types…", false)
+        );
+        let e = "Couldn't download globalTypes.None.d.luau: curl: (6) Could not resolve host";
+        let (text, failed, tip) = roblox_chip(true, false, false, Some(e)).unwrap();
+        assert_eq!(text, "Roblox types download failed · Retry");
+        assert!(failed && tip.starts_with(e));
     }
 }

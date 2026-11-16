@@ -26,6 +26,14 @@ pub const DEFAULT_MAX_LINES: usize = 100_000;
 /// The Roblox definitions and docs luau-lsp loads, in `definitions/` in the state folder.
 pub const DEFINITIONS: &str = "globalTypes.None.d.luau";
 pub const DOCS: &str = "en-us.json";
+/// Output › Luau's row, once per folder, when the built-in Luau starts without them.
+const NO_DEFINITIONS: &str = "No Roblox type definitions: game and workspace complete \
+    nothing. Click \"Roblox types missing · Download\" in the status bar, or run \"Download \
+    Roblox type definitions\" from the command palette.";
+/// Output › Luau's row naming the fix, once, when a rustudio or Rojo folder has no sourcemap.
+const NO_SOURCEMAP: &str = "No sourcemap.json: requires between scripts can't be resolved. \
+    rustudio writes sourcemap.json when [sourcemap] is on in rustudio.toml; with Rojo, run \
+    rojo sourcemap -o sourcemap.json.";
 /// Changes to a document go out at most this often while typing.
 const BATCH: Duration = Duration::from_millis(100);
 /// A server that crashes this many times within [`CRASH_WINDOW`] stays off.
@@ -59,6 +67,9 @@ pub struct ServerSpec {
     /// It would run the open folder's code and the folder isn't trusted (ADR 0007, amended
     /// 2026-11-15): it isn't started, and the status bar says it waits for trust.
     pub waits: bool,
+    /// The built-in Luau without the downloaded Roblox definitions, and none set by hand
+    /// (ADR 0012 decision 9, amended 2026-11-16): the status bar offers the download.
+    pub definitions_missing: bool,
 }
 
 impl ServerSpec {
@@ -83,6 +94,7 @@ impl ServerSpec {
             ids: files,
             optional: e.builtin,
             waits: p.runs_project_code && !trusted,
+            definitions_missing: false,
         }
     }
 
@@ -183,6 +195,15 @@ pub fn download_definitions(state: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A rustudio or Rojo project: `rustudio.toml` or a `*.project.json` at the folder's root.
+fn roblox_project(root: &Path) -> bool {
+    root.join("rustudio.toml").is_file()
+        || std::fs::read_dir(root).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".project.json"))
+        })
+}
+
 /// A program the installers ship with AtomaCode (the bundled luau-lsp, ADR 0012 decision 9):
 /// next to its own executable (Windows, and inside the macOS app), or in
 /// `../lib/atomacode/` (the Linux package keeps it out of `/usr/bin`).
@@ -280,6 +301,7 @@ pub fn from_settings(
             ids: Vec::new(),
             optional: false,
             waits: false,
+            definitions_missing: false,
         });
     }
     let settings = LspSettings {
@@ -299,6 +321,10 @@ fn luau(e: Entry, state: Option<&Path>) -> ServerSpec {
         .unwrap_or_else(|| "luau-lsp".into());
     let mut args = e.args.unwrap_or_else(|| vec!["lsp".into()]);
     let dir = state.map(definitions_dir);
+    // Only a download can help: not without a state folder, nor with a file set by hand.
+    let definitions_missing = e.definitions.is_none()
+        && !args.iter().any(|a| a.starts_with("--definitions"))
+        && dir.as_ref().is_some_and(|d| !d.join(DEFINITIONS).is_file());
     let file = |set: Option<String>, name: &str| {
         set.map(PathBuf::from)
             .or_else(|| dir.as_ref().map(|d| d.join(name)))
@@ -324,6 +350,7 @@ fn luau(e: Entry, state: Option<&Path>) -> ServerSpec {
         ids: Vec::new(),
         optional: false,
         waits: false,
+        definitions_missing,
     }
 }
 
@@ -834,29 +861,28 @@ impl Server {
                     "window/logMessage" | "window/showMessage" => {
                         let kind = params["type"].as_i64().unwrap_or(4);
                         let text = params["message"].as_str().unwrap_or_default().to_owned();
-                        let level = match kind {
+                        let mut level = match kind {
                             1 => Level::Error,
                             2 => Level::Warn,
                             _ => Level::Info,
                         };
-                        if method == "window/showMessage" && kind == 1 {
+                        // luau-lsp's missing sourcemap: a fix to name in a rustudio or Rojo
+                        // folder, and nothing wrong in a folder of plain Luau files.
+                        let sourcemap =
+                            self.spec.name == "luau" && text.contains("sourcemap") && kind <= 2;
+                        let roblox = sourcemap && roblox_project(&self.root);
+                        if sourcemap && !roblox {
+                            level = Level::Info;
+                        } else if method == "window/showMessage" && kind == 1 {
                             out.push(LspEvent::Status(
                                 format!("{}: {}", self.spec.label, first_line(&text)),
                                 true,
                             ));
                         }
-                        let sourcemap = self.spec.name == "luau"
-                            && text.contains("sourcemap")
-                            && kind <= 2
-                            && !self.said_sourcemap;
                         out.push(self.log(level, text));
-                        if sourcemap {
+                        if roblox && !self.said_sourcemap {
                             self.said_sourcemap = true;
-                            out.push(self.log(
-                                Level::Warn,
-                                "No sourcemap.json: requires between scripts can't be resolved. \
-                                 Turn on [sourcemap] in rustudio.toml.",
-                            ));
+                            out.push(self.log(Level::Warn, NO_SOURCEMAP));
                         }
                     }
                     "$/progress" => self.progress_in(&params),
@@ -1204,6 +1230,8 @@ pub struct Lsp {
     batch: Duration,
     /// Problems from task matchers (M12), by task name, then by normalised path.
     external: HashMap<String, BTreeMap<PathBuf, Vec<Diagnostic>>>,
+    /// The missing Roblox definitions were said in Output, for this folder.
+    said_definitions: bool,
 }
 
 impl Lsp {
@@ -1228,6 +1256,7 @@ impl Lsp {
             connect,
             batch: BATCH,
             external: HashMap::new(),
+            said_definitions: false,
         }
     }
 
@@ -1254,6 +1283,7 @@ impl Lsp {
         self.shutdown();
         self.external.clear();
         self.root = root;
+        self.said_definitions = false;
         self.checked.clear();
         self.skipped.clear();
         self.absent.clear();
@@ -1303,6 +1333,14 @@ impl Lsp {
                 return None;
             }
             None => {
+                if spec.definitions_missing && !self.said_definitions {
+                    self.said_definitions = true;
+                    out.push(LspEvent::Log {
+                        server: spec.label.clone(),
+                        level: Level::Info,
+                        text: NO_DEFINITIONS.into(),
+                    });
+                }
                 let mut s = Server::new(spec.clone(), root);
                 s.start(&mut self.connect, out);
                 self.servers.push(s);
@@ -1476,6 +1514,13 @@ impl Lsp {
     pub fn waiting(&self, path: &Path) -> Option<&ServerSpec> {
         let spec = &self.settings.servers[self.spec_for(path)?];
         spec.waits.then_some(spec)
+    }
+
+    /// `path` is served by the built-in Luau without the Roblox definitions (ADR 0012
+    /// decision 9, amended 2026-11-16): the status bar offers the download.
+    pub fn definitions_missing(&self, path: &Path) -> bool {
+        self.spec_for(path)
+            .is_some_and(|i| self.settings.servers[i].definitions_missing)
     }
 
     /// Looks again for the known servers that were missing, after an install. Returns the
@@ -2001,6 +2046,7 @@ pub(crate) mod tests {
                 ids: vec![("luau".into(), "luau-id".into())],
                 optional: false,
                 waits: false,
+                definitions_missing: false,
             }],
             max_lines: 1_000,
             off: Vec::new(),
@@ -2297,6 +2343,7 @@ pub(crate) mod tests {
                 ids: vec![],
                 optional: true,
                 waits: false,
+                definitions_missing: false,
             }],
             max_lines: 1_000,
             off: Vec::new(),
@@ -3211,5 +3258,98 @@ pub(crate) mod tests {
             json!({"sourcemap": {"sourcemapFile": "out/map.json"}})
         );
         assert_eq!(server.configuration(Some("other")), Value::Null);
+    }
+
+    /// The download is offered only when it would help: a state folder without the file,
+    /// and no definitions set by hand.
+    #[test]
+    fn definitions_are_missing_only_when_a_download_would_help() {
+        let state = temp_folder("defs-missing");
+        let missing = |t: &str, state: Option<&Path>| {
+            let t: toml::Table = t.parse().unwrap();
+            from_settings(Some(&t), state).0.servers[0].definitions_missing
+        };
+        assert!(missing("", Some(&state)));
+        assert!(
+            !missing("", None),
+            "no state folder: nowhere to download to"
+        );
+        assert!(!missing(
+            "[luau]\ndefinitions = 'C:/mine.d.luau'\n",
+            Some(&state)
+        ));
+        assert!(!missing(
+            "[luau]\nargs = ['lsp', '--definitions:@roblox=C:/mine.d.luau']\n",
+            Some(&state)
+        ));
+        std::fs::create_dir_all(definitions_dir(&state)).unwrap();
+        std::fs::write(definitions_dir(&state).join(DEFINITIONS), "").unwrap();
+        assert!(!missing("", Some(&state)));
+    }
+
+    /// Output › Luau's row about the missing definitions is written once per folder, when
+    /// the server starts for the first file; not when they are there.
+    #[test]
+    fn missing_definitions_are_said_once_per_folder() {
+        let said = |ev: &[LspEvent]| {
+            ev.iter()
+                .filter(|e| {
+                    matches!(e, LspEvent::Log { level: Level::Info, text, .. } if text == NO_DEFINITIONS)
+                })
+                .count()
+        };
+        let root = temp_folder("defs-said");
+        let (e, _) = open(&root, "init.luau", "local x = 1\n");
+        let (mut lsp, _, starts) = fake_lsp(&root, false, 2);
+        let ev = pump(&mut lsp, &e, |l| l.any_running());
+        assert_eq!(said(&ev), 0, "the definitions are there");
+        lsp.settings.servers[0].definitions_missing = true;
+        lsp.restart("fake");
+        let ev = pump(&mut lsp, &e, |_| *starts.lock().unwrap() >= 2);
+        assert_eq!(said(&ev), 1);
+        assert!(lsp.definitions_missing(&root.join("init.luau")));
+        assert!(!lsp.definitions_missing(&root.join("x.json")));
+        lsp.restart("fake");
+        let ev = pump(&mut lsp, &e, |_| *starts.lock().unwrap() >= 3);
+        assert_eq!(said(&ev), 0, "once per folder");
+        lsp.set_folder(Some(root.clone()));
+        let ev = pump(&mut lsp, &e, |_| *starts.lock().unwrap() >= 4);
+        assert_eq!(said(&ev), 1, "again for the next folder");
+        lsp.shutdown();
+    }
+
+    /// luau-lsp's missing sourcemap in a folder of plain Luau files is an Info row only; in a
+    /// Rojo (or rustudio) folder it stays an error, with a row naming the fix.
+    #[test]
+    fn a_missing_sourcemap_matters_only_in_a_roblox_project() {
+        let msg = json!({"jsonrpc": "2.0", "method": "window/showMessage", "params": {
+            "type": 1,
+            "message": "Failed to load sourcemap.json for workspace 'x'. You can use the Studio Plugin for DataModel info instead"
+        }});
+        let (s, _) = from_settings(None, None);
+        let root = temp_folder("plain-luau");
+        let mut server = Server::new(s.servers[0].clone(), root.clone());
+        let mut out = Vec::new();
+        server.handle(msg.clone(), &mut out);
+        assert!(
+            !out.iter().any(|e| matches!(e, LspEvent::Status(..))),
+            "{out:?}"
+        );
+        assert!(matches!(
+            &out[..],
+            [LspEvent::Log { level: Level::Info, text, .. }] if text.starts_with("Failed to load sourcemap")
+        ));
+
+        std::fs::write(root.join("default.project.json"), "{}").unwrap();
+        let mut server = Server::new(s.servers[0].clone(), root);
+        let mut out = Vec::new();
+        server.handle(msg.clone(), &mut out);
+        server.handle(msg, &mut out);
+        assert!(matches!(&out[0], LspEvent::Status(_, true)));
+        let fixes = out
+            .iter()
+            .filter(|e| matches!(e, LspEvent::Log { level: Level::Warn, text, .. } if text == NO_SOURCEMAP))
+            .count();
+        assert_eq!(fixes, 1, "the fix once: {out:?}");
     }
 }

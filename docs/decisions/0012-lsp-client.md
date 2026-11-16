@@ -97,6 +97,7 @@
    - **Watched files:** registered globs are matched against the existing `notify` events with `globset`, and sent as `workspace/didChangeWatchedFiles`. Above all, this covers `sourcemap.json`, which the server never re-reads otherwise [V].
    - **Progress:** `$/progress` (for example `Luau: Indexing`) shows as a status-bar chip.
    - **No sourcemap:** the missing-sourcemap error gets AtomaCode's own line in Output: `No sourcemap.json: requires between scripts can't be resolved. Turn on [sourcemap] in rustudio.toml.`
+     - **Amended 2026-11-16** (user study item lang-09): only in a rustudio or Rojo folder (`rustudio.toml` or a `*.project.json` at its root), and the line names both fixes: `... rustudio writes sourcemap.json when [sourcemap] is on in rustudio.toml; with Rojo, run rojo sourcemap -o sourcemap.json.` In any other folder luau-lsp's message is an Info row only, with no status: a folder of plain Luau files has no sourcemap to make, and the red status there told users something was broken.
 
 9. **Where luau-lsp and the Roblox definitions come from** (owner, 2026-11-13).
    - **luau-lsp 1.70.1 is bundled** in each installer, next to the `atomacode` executable. The build scripts download it from the GitHub release and check its SHA-256 before packaging.
@@ -108,6 +109,7 @@
      - Nothing is fetched without that command.
      - `[lsp.luau] definitions` and `docs` can point at other files.
      - The server restarts to pick them up.
+     - **Amended 2026-11-16** (user study item lang-09; testers did not find the command, and the user guide said the download was automatic): the download is still never started without a click, but it is offered where it is needed. For a file the built-in Luau serves while the definitions file is missing and none is set by hand, the status bar shows `Roblox types missing · Download`; a click runs the same download. A failed download keeps the chip in error colours with curl's message until it is retried; nothing retries by itself. Its right-click menu's `Not a Roblox project` hides it for the folder, kept in the folder's session. Output › Luau gets an Info row about it once per folder. Downloading without asking stays the owner's call.
 
 10. **Formatting: StyLua, as an external program.**
     - luau-lsp has no formatter [V].

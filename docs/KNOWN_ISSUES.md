@@ -371,7 +371,10 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Diagnostics can lag edits.** They belong to the version the server last checked, and luau-lsp takes about 1.2 s per recheck of a 100k-line module (research 0008 §2.11).
 - **Watched-file events can't say "created":** the client sends "changed" for a file that exists and "deleted" for one that doesn't.
 - **The Roblox definitions download needs `curl`** on `PATH` (Windows 10 1803+, macOS and most Linux have it). It saves whatever luau-lsp's CDN holds that day; the files are not pinned.
-  - It shows no progress. The docs file is 7.4 MB, so a slow connection takes minutes. A connection that stalls (under 1 KB/s for 30 s) fails with curl's message.
+  - It shows no progress beyond `Downloading Roblox types…` on the chip. The docs file is 7.4 MB, so a slow connection takes minutes. A connection that stalls (under 1 KB/s for 30 s) fails with curl's message.
+  - It runs only when asked: the status bar's `Roblox types missing · Download` chip, or the palette command. Downloading on its own is the owner's decision.
+  - The chip shows for any `.luau` or `.lua` file served by the built-in Luau, also outside Roblox (a Lune or plain Lua folder), until `Not a Roblox project` hides it for that folder. The Output › Luau Info row about it is still written once per folder there.
+  - A folder counts as a Roblox project, for luau-lsp's missing-sourcemap message, only with `rustudio.toml` or a `*.project.json` at its root. A Rojo project file in a subfolder doesn't count, and the message is then an Info row only.
 - **The bundled luau-lsp is unsigned** [V, research 0008]. Signing and notarization are M13.
 
 ## AtomaCode settings, keymap, sessions and saving (ADR 0007)

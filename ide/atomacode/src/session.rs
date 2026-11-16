@@ -37,6 +37,9 @@ pub struct Session {
     /// The thread the agent panel showed, reopened after a restart (M11).
     #[serde(default)]
     pub agent_thread: Option<PathBuf>,
+    /// `Not a Roblox project` on the Roblox types chip: the download isn't offered here.
+    #[serde(default)]
+    pub not_roblox: bool,
 }
 
 /// One open tab.
@@ -258,6 +261,7 @@ mod tests {
             agent_width: Some(1180.0),
             agent_height: Some(760.0),
             agent_thread: Some(a.join("thread.jsonl")),
+            not_roblox: true,
         };
         assert_eq!(load(&state, &a), None);
         let mut w = Writer::start(state.clone());
