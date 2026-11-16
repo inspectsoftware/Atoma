@@ -1125,7 +1125,11 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **Error row:** error.wash fill, the error glyph, and the message in error colour (§4.14 style, 13px, wrapping).
 
 **Changes card** (ADR 0010 decision 8). It ends any turn that changed files.
-- bg.surface, 1px line.hairline, radius 8. Micro label `CHANGES · {n} FILES`.
+- bg.surface, 1px line.hairline, radius 8. Micro label `CHANGES · {n} FILES`; on its right, the ghost `Restore all` while one of this thread's own files is left (below).
+- **Only this thread's changes** (ADR 0016, amended 2026-11-16). The turn's checkpoints hold every writer's changes, so each file is sorted:
+  - **The thread's own:** AtomaCode wrote it for this thread, or this thread's tool calls name it (a diff, or the location of an edit, delete or move), and no other thread and no save in AtomaCode touched it during the turn. Listed first.
+  - **Left out:** only another thread, or the user through AtomaCode, touched it.
+  - **Not attributed:** anything else the checkpoints show (a command the agent ran, another program, or this thread and someone else both). Listed after the thread's own files, under the micro label `CHANGED DURING THIS TURN, NOT ATTRIBUTED`, whose tooltip says why. These rows have no `Reject hunk`, `Restore all` leaves them, and `Reject file` asks with its own words (below).
 - **One row per file:**
   - a chevron, the file glyph and the file name in text.primary;
   - the folder in text.muted;
@@ -1139,12 +1143,16 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
   - It asks first, with the unsaved-changes sheet's frame and the micro label `REJECT`:
     - `Reject the agent's changes to {name}?`, `It goes back to how it was before this turn.`;
     - for a created file, `Delete {name}?`, `The agent created it in this turn.`;
+    - for a not-attributed file, `Put {name} back to before this turn?`, `It changed during this turn, but AtomaCode can't tell that this thread changed it, or only this thread: a command it ran, another program, another thread or you may have. Every change made to it during the turn goes.`;
+    - for a not-attributed file the turn's checkpoints show as new, `Delete {name}?`, `It appeared during this turn, but AtomaCode can't tell that this thread created it: a command it ran, another program, another thread or you may have. Deleting it can't be undone here.`;
     - `Cancel` / `Reject`. Enter rejects and Esc cancels.
   - **The file must still hold the agent's text** (the open buffer's, else the disk's). That is checked at the click and again at the confirm.
     - If it changed since, the button turns off with the tooltip `Changed since the agent wrote it`.
     - A failed check at the confirm shows the status `{name} changed since the agent wrote it. Nothing was rejected.`
   - **An open file** gets its old text as one undo step, and is saved. A file that isn't open is written with the crash-safe save. A created file is deleted.
-  - The status reads `Rejected the agent's changes to {name}` or `Deleted {name}`. The row shows `Rejected` in text.muted, which the thread keeps.
+  - The status reads `Rejected the agent's changes to {name}` (`Put {name} back to before the turn` for a not-attributed file) or `Deleted {name}`. The row shows `Rejected` in text.muted, which the thread keeps.
+- **`Restore all`** (ADR 0016) does `Reject file` for each of this thread's own files left, after one sheet: `Restore this thread's {n} files to before this turn?`, `Files changed since the turn, and files not attributed to this thread, are left as they are. The conversation stays.`, `Cancel` / `Restore`.
+  - The status says what it did and names what it left, and why: `Restored {n} files to before the turn. Left as they are: {names} (changed since the turn); {names} (not attributed to this thread)`. Up to three names per reason, then `and {n} more`. It is in error colour when anything was left.
 - **When the agent wrote files itself,** the card ends with `Only changes the agent reported are listed.` in 12px text.muted.
 
 **Composer** (bottom; 12px padding; a 1px line.hairline above).

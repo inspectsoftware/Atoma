@@ -209,7 +209,13 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 
 - **Worktrees of old threads aren't removed automatically.** Remove one from its thread's worktree strip, or delete the thread in the agent window's Tasks column (ADR 0022 decision 5), which removes its worktree and its checkpoint ref with it.
 - **Apply to folder is all or nothing.** If the folder changed in the same lines since the worktree was made, nothing applies and the message says so; there is no 3-way merge.
-- **Reject hunk** is offered for text files that existed before and after the turn. Created, deleted and binary files are rejected whole.
+- **Reject hunk** is offered for text files that existed before and after the turn, and only for the thread's own files. Created, deleted, binary and not-attributed files are rejected whole.
+- **The Changes card lists only the thread's own changes, plus rows marked not attributed** (ADR 0016, amended 2026-11-16, user study item B6). Fixed 2026-11-16: before, the card and Restore all took the turn's whole checkpoint diff as the thread's, so with two threads in one folder, Restore all on one put back the other's edits and deleted a file the user had made [found by a tester's git replay; the test `restore_all_takes_back_only_this_threads_changes` covers it]. Limits:
+  - **What an agent changes with a shell command is not attributed:** ACP doesn't say which files a command wrote. Such files are listed apart, Restore all leaves them, and Reject file asks first.
+  - **Only saves and Replace all in AtomaCode count as the user's.** A file the user changes in another program, or through the Files tree or Source control, during a turn shows as not attributed (never left out, never put back without asking).
+  - **A write another thread reports in the same frame a turn ends** can be heard too late, and shows as not attributed for that turn.
+  - **An 8.3 short path or a symlinked folder** compares as a different file, so its row shows as not attributed.
+  - **Rows saved before 2026-11-16:** a checkpoint row AtomaCode didn't write for the agent loads as not attributed.
 - **Checkpoints skip symlinks and submodules,** and record every file as `100644` on Windows. Restore writes content only.
 - **None in a folder that isn't trusted** (ADR 0007, amended 2026-11-15): both run git. A thread whose agent started before the folder was trusted keeps going without checkpoints; a new thread, or the same one after its agent restarts, has them.
 - **A thread with a worktree or checkpoints can't be deleted in a folder that isn't trusted** (ADR 0007, amended 2026-11-15): removing them runs git, so `Delete thread…` asks the trust question and the thread stays. Trust the folder, then delete it again; the delete is not redone by itself. In a reftable repository every thread counts as having checkpoints, since the ref can't be read without git (`checkpoint::ref_on_disk`).
@@ -281,7 +287,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Not run with real Claude, Codex or Gemini yet.**
   - What has run: the in-process fake agent in tests, and the S1 spike's custom agent in the release build.
   - The real run is M5c's manual check, which also finishes S1.
-- **The Changes card misses what an agent changes from a shell command.** It lists AtomaCode's own writes for the agent and the diffs the agent reports in its tool calls. M10's git checkpoints close that gap.
+- **Without checkpoints, the Changes card misses what an agent changes from a shell command.** It lists AtomaCode's own writes for the agent and the diffs the agent reports in its tool calls. With M10's git checkpoints those files show, as not attributed (ADR 0016, amended 2026-11-16).
 - **An agent-reported diff may hold only the edited snippet, not the whole file** [H: not seen yet with a real agent].
   - Then the card's diff shows the snippet only.
   - `Reject file` refuses it, because the file never equals the snippet. That is safe, but it isn't useful.

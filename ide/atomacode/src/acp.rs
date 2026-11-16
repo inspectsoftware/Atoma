@@ -2103,6 +2103,8 @@ pub(crate) mod tests {
         assert_eq!(files[0].path.file_name().unwrap(), "by-shell.luau");
         assert_eq!(files[0].after, "written by a shell\r\n");
         assert!(files[0].before.is_none() && !files[0].ours);
+        // Nothing the agent reported names it: unattributed (ADR 0016, amended 2026-11-16).
+        assert!(!files[0].is_own());
         assert!(refs.is_some());
         assert!(
             s.thread

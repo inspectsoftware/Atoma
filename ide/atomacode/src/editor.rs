@@ -98,6 +98,10 @@ pub struct Editors {
     pub options: crate::code_view::ViewOptions,
     /// What Save tidies first (`editing::tidied`): the ends of lines, and the last line.
     pub tidy: (bool, bool),
+    /// Files the user wrote through AtomaCode (saves, Replace all) since
+    /// [`Editors::take_user_writes`], so a running agent turn doesn't claim them (ADR 0016,
+    /// amended 2026-11-16).
+    user_writes: Vec<PathBuf>,
 }
 
 /// A tab's right-click menu (§4.32).
@@ -138,7 +142,18 @@ impl Editors {
             tab_menu: None,
             options: Default::default(),
             tidy: (false, false),
+            user_writes: Vec::new(),
         }
+    }
+
+    /// The user wrote `path` through AtomaCode.
+    pub fn user_wrote(&mut self, path: &Path) {
+        self.user_writes.push(path.to_path_buf());
+    }
+
+    /// The files the user wrote through AtomaCode since the last call.
+    pub fn take_user_writes(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.user_writes)
     }
 
     /// A file or folder moved or was renamed from `from` to `to` (§4.32): tabs of it, or of
@@ -510,7 +525,17 @@ impl Editors {
         }
     }
 
+    /// A save the user made (Ctrl+S, Save all, auto-save, Save as, Retry).
     fn save(&mut self, i: usize) -> Status {
+        let s = self.write_buffer(i);
+        if !s.error {
+            let path = self.bufs[i].path.clone();
+            self.user_wrote(&path);
+        }
+        s
+    }
+
+    fn write_buffer(&mut self, i: usize) -> Status {
         let b = &mut self.bufs[i];
         let name = file_name(&b.path);
         let bytes = b.text.text().into_bytes();
@@ -762,7 +787,9 @@ impl Editors {
         let mut doc = Document::new(&text);
         let cs = make(&doc).ok_or(BAD)?;
         doc.edit(cs, EditKind::Other, 0.0);
-        write_atomic(path, doc.text().as_bytes()).map_err(|e| e.to_string())
+        write_atomic(path, doc.text().as_bytes()).map_err(|e| e.to_string())?;
+        self.user_wrote(path);
+        Ok(())
     }
 
     /// Whether `path` is open in a tab.
@@ -784,7 +811,7 @@ impl Editors {
         let i = self.find(path)?;
         self.replace_text(i, text);
         self.bufs[i].dirty = true;
-        Some(self.save(i))
+        Some(self.write_buffer(i))
     }
 
     /// Replaces buffer `i`'s text with `text` as one undo step that touches only the lines

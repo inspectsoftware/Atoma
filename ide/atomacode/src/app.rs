@@ -278,8 +278,9 @@ pub struct App {
     bottom_h: f32,
     /// The Replace all confirmation (§4.23) while open: (matches, files).
     confirm_replace: Option<(usize, usize)>,
-    /// `Reject file`'s confirmation (§4.26) while open: (item, file, name, created).
-    confirm_reject: Option<(usize, usize, String, bool)>,
+    /// `Reject file`'s confirmation (§4.26) while open: (item, file, name, created,
+    /// attributed).
+    confirm_reject: Option<(usize, usize, String, bool, bool)>,
     /// The Delete confirmation (§4.32) while open: what goes to the Recycle Bin.
     confirm_delete: Option<PathBuf>,
     /// The trust question is open (§4.22): after a folder the user was never asked about
@@ -1349,7 +1350,8 @@ impl App {
                     file,
                     name,
                     created,
-                } => self.confirm_reject = Some((item, file, name, created)),
+                    attributed,
+                } => self.confirm_reject = Some((item, file, name, created, attributed)),
                 PanelEvent::ConfirmDelete { path, title } => {
                     self.confirm_thread = Some((path, title));
                 }
@@ -4752,13 +4754,29 @@ impl App {
 
     /// `Reject file`'s confirmation (§4.26 Changes card), in the agent window.
     fn confirm_reject_ui(&mut self, ctx: &egui::Context) {
-        let Some((item, file, name, created)) = self.confirm_reject.clone() else {
+        let Some((item, file, name, created, attributed)) = self.confirm_reject.clone() else {
             return;
         };
+        // ADR 0016, amended 2026-11-16: a file nothing ties to this thread alone says so.
         let (title, body) = if file == crate::agent_ui::ALL_FILES {
             (
-                format!("Restore {name} to before this turn?"),
-                "Files changed since the turn are left as they are. The conversation stays.",
+                format!("Restore this thread's {name} to before this turn?"),
+                "Files changed since the turn, and files not attributed to this thread, are \
+                 left as they are. The conversation stays.",
+            )
+        } else if created && !attributed {
+            (
+                format!("Delete {name}?"),
+                "It appeared during this turn, but AtomaCode can't tell that this thread \
+                 created it: a command it ran, another program, another thread or you may \
+                 have. Deleting it can't be undone here.",
+            )
+        } else if !attributed {
+            (
+                format!("Put {name} back to before this turn?"),
+                "It changed during this turn, but AtomaCode can't tell that this thread \
+                 changed it, or only this thread: a command it ran, another program, another \
+                 thread or you may have. Every change made to it during the turn goes.",
             )
         } else if created {
             (

@@ -2,13 +2,13 @@
 //! one folder; its turns hold items built from ACP `session/update`s. Threads are kept as
 //! append-only JSONL files in the state folder: a header line, then one line per item state.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
     ContentBlock, PermissionOption, Plan, SessionUpdate, StopReason, ToolCall, ToolCallContent,
-    ToolCallStatus, ToolCallUpdate,
+    ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +127,51 @@ pub struct FileChange {
     /// The turn deleted it (`after` is empty).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// Whether the change is this thread's alone (ADR 0016, amended 2026-11-16): its writes
+    /// or tool calls name the file, and no other thread and no save in AtomaCode touched it
+    /// during the turn. `Some(false)`: the turn's checkpoints show it changed, but nothing
+    /// ties it to this thread alone, so Reject asks first, saying so, and Restore all leaves
+    /// it. `None` only in a thread saved before this existed, until [`Thread::load`] fills it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributed: Option<bool>,
+}
+
+impl FileChange {
+    /// The change is this thread's alone: Restore all may put it back.
+    pub fn is_own(&self) -> bool {
+        self.attributed == Some(true)
+    }
+}
+
+/// A path as attribution compares them: `/` separators, and on Windows no `\\?\` prefix and
+/// lower case, since git, the agent and the editor may each spell one file differently.
+// shortcut: 8.3 short names and symlinked folders still differ; canonicalize if one shows up.
+pub fn path_key(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        s.trim_start_matches("//?/").to_lowercase()
+    } else {
+        s
+    }
+}
+
+/// The files a tool call says it changes: its diffs, and its locations when it is an edit,
+/// a delete or a move (a read's locations change nothing).
+fn written_paths(call: &ToolCall) -> impl Iterator<Item = &Path> {
+    let writes = matches!(
+        call.kind,
+        ToolKind::Edit | ToolKind::Delete | ToolKind::Move
+    );
+    let diffs = call.content.iter().filter_map(|c| match c {
+        ToolCallContent::Diff(d) => Some(d.path.as_path()),
+        _ => None,
+    });
+    let locations = call
+        .locations
+        .iter()
+        .filter(move |_| writes)
+        .map(|l| l.path.as_path());
+    diffs.chain(locations)
 }
 
 /// The checkpoint commits around a turn (ADR 0016).
@@ -186,6 +231,12 @@ pub struct Thread {
     turn_start: Option<usize>,
     /// The running turn's writes made for the agent, for its Changes item.
     writes: Vec<FileChange>,
+    /// Files another thread changed, or the user saved in AtomaCode, while this turn ran, by
+    /// [`path_key`]: not this thread's alone.
+    others: HashSet<String>,
+    /// Files this thread wrote or its tool calls named since [`Thread::take_touched`], for
+    /// the panel to tell the other threads.
+    touched: Vec<PathBuf>,
     /// Items changed since they were last written.
     dirty: BTreeSet<usize>,
     meta_dirty: bool,
@@ -240,6 +291,8 @@ impl Thread {
             items: Vec::new(),
             turn_start: None,
             writes: Vec::new(),
+            others: HashSet::new(),
+            touched: Vec::new(),
             dirty: BTreeSet::new(),
             meta_dirty: true,
             rewrite: false,
@@ -273,12 +326,24 @@ impl Thread {
             }
         }
         let gaps = by_index.keys().enumerate().any(|(i, &k)| i != k);
+        let mut items: Vec<Item> = by_index.into_values().collect();
+        // Saved before attribution: AtomaCode's own writes, and every row of a turn without
+        // checkpoints (only reported changes), were the thread's; other rows can't be told.
+        for item in &mut items {
+            if let Item::Changes { files, checkpoint } = item {
+                for f in files.iter_mut().filter(|f| f.attributed.is_none()) {
+                    f.attributed = Some(f.ours || checkpoint.is_none());
+                }
+            }
+        }
         Ok((
             Thread {
                 meta,
-                items: by_index.into_values().collect(),
+                items,
                 turn_start: None,
                 writes: Vec::new(),
+                others: HashSet::new(),
+                touched: Vec::new(),
                 dirty: BTreeSet::new(),
                 meta_dirty: false,
                 rewrite: gaps || skipped > 0,
@@ -332,6 +397,37 @@ impl Thread {
         });
         self.turn_start = Some(i);
         self.writes.clear();
+        self.others.clear();
+    }
+
+    /// Another thread changed `path`, or the user saved it in AtomaCode: while a turn runs,
+    /// the file is no longer this turn's alone.
+    pub fn touched_by_other(&mut self, path: &Path) {
+        if self.is_turn_running() {
+            self.others.insert(path_key(path));
+        }
+    }
+
+    /// The files this thread wrote or its tool calls named since the last call.
+    pub fn take_touched(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.touched)
+    }
+
+    /// The files the running turn's own writes and tool calls name, by [`path_key`].
+    fn own_paths(&self, writes: &[FileChange]) -> HashSet<String> {
+        let from = self
+            .turn_start
+            .unwrap_or(self.items.len())
+            .min(self.items.len());
+        let calls = self.items[from..].iter().filter_map(|i| match i {
+            Item::Tool { call } => Some(call),
+            _ => None,
+        });
+        writes
+            .iter()
+            .map(|w| path_key(&w.path))
+            .chain(calls.flat_map(written_paths).map(path_key))
+            .collect()
     }
 
     /// Ends the running turn. An error is recorded as an `Error` item first, then the
@@ -373,26 +469,38 @@ impl Thread {
     }
 
     /// The checkpoint diff as Changes rows; a file AtomaCode wrote for the agent is `ours`.
+    /// The diff holds every writer's changes, so a file only other threads or the user
+    /// touched is left out, and one that nothing ties to this thread alone (a shell command,
+    /// another program, or this thread and another actor both) is listed unattributed.
     fn checkpoint_changes(&mut self, t: crate::checkpoint::Turn) -> Vec<FileChange> {
-        let ours = std::mem::take(&mut self.writes);
+        let writes = std::mem::take(&mut self.writes);
+        let ours: HashSet<String> = writes.iter().map(|w| path_key(&w.path)).collect();
+        let own = self.own_paths(&writes);
         t.files
             .into_iter()
-            .map(|f| {
+            .filter_map(|f| {
+                let key = path_key(&f.path);
+                let mine = own.contains(&key);
+                let other = self.others.contains(&key);
+                if other && !mine {
+                    return None;
+                }
                 let as_text = |b: &Option<Vec<u8>>| match b {
                     None => Some(None),
                     Some(b) => String::from_utf8(b.clone()).ok().map(Some),
                 };
                 let (before, after) = (as_text(&f.before), as_text(&f.after));
                 let binary = before.is_none() || after.is_none();
-                FileChange {
-                    ours: ours.iter().any(|w| w.path == f.path),
+                Some(FileChange {
+                    ours: ours.contains(&key),
                     deleted: f.after.is_none(),
                     before: before.flatten(),
                     after: after.flatten().unwrap_or_default(),
                     path: f.path,
                     rejected: false,
                     binary,
-                }
+                    attributed: Some(mine && !other),
+                })
             })
             .collect()
     }
@@ -400,6 +508,7 @@ impl Thread {
     /// AtomaCode wrote `after` to `path` for the agent; `before` is what was there (`None`:
     /// no file).
     pub fn record_write(&mut self, path: &Path, before: Option<String>, after: &str) {
+        self.touched.push(path.to_path_buf());
         match self.writes.iter_mut().find(|c| c.path == path) {
             Some(c) => c.after = after.to_owned(),
             None => self.writes.push(FileChange {
@@ -410,6 +519,7 @@ impl Thread {
                 rejected: false,
                 binary: false,
                 deleted: false,
+                attributed: Some(true),
             }),
         }
     }
@@ -438,11 +548,15 @@ impl Thread {
                         rejected: false,
                         binary: false,
                         deleted: false,
+                        attributed: Some(true),
                     }),
                 }
             }
         }
         files.retain(|f| f.before.as_deref() != Some(f.after.as_str()));
+        for f in &mut files {
+            f.attributed = Some(!self.others.contains(&path_key(&f.path)));
+        }
         files
     }
 
@@ -514,16 +628,21 @@ impl Thread {
             SessionUpdate::AgentThoughtChunk(c) => self.append_text(c.content, TextKind::Thought),
             // Only sent while `session/load` replays a past session.
             SessionUpdate::UserMessageChunk(c) => self.append_text(c.content, TextKind::User),
-            SessionUpdate::ToolCall(call) => match self.tool_index(&call.tool_call_id.0) {
-                Some(i) => {
-                    self.items[i] = Item::Tool { call };
-                    self.dirty.insert(i);
-                }
-                None => {
-                    self.push(Item::Tool { call });
-                }
-            },
-            SessionUpdate::ToolCallUpdate(u) => self.update_tool(u),
+            SessionUpdate::ToolCall(call) => {
+                let i = match self.tool_index(&call.tool_call_id.0) {
+                    Some(i) => {
+                        self.items[i] = Item::Tool { call };
+                        self.dirty.insert(i);
+                        i
+                    }
+                    None => self.push(Item::Tool { call }),
+                };
+                self.note_written(i);
+            }
+            SessionUpdate::ToolCallUpdate(u) => {
+                let i = self.update_tool(u);
+                self.note_written(i);
+            }
             SessionUpdate::Plan(plan) => {
                 let from = self.turn_start.unwrap_or(0);
                 let found = (from..self.items.len())
@@ -550,21 +669,31 @@ impl Thread {
             .rposition(|it| matches!(it, Item::Tool { call } if &*call.tool_call_id.0 == id))
     }
 
-    fn update_tool(&mut self, u: ToolCallUpdate) {
+    /// Applies a tool call's update; returns the call's item index.
+    fn update_tool(&mut self, u: ToolCallUpdate) -> usize {
         match self.tool_index(&u.tool_call_id.0) {
             Some(i) => {
                 if let Item::Tool { call } = &mut self.items[i] {
                     call.update(u.fields);
                 }
                 self.dirty.insert(i);
+                i
             }
             None => {
                 // An update for a call never announced: start it from the update.
                 let title = u.fields.title.clone().unwrap_or_else(|| "Tool call".into());
                 let mut call = ToolCall::new(u.tool_call_id, title);
                 call.update(u.fields);
-                self.push(Item::Tool { call });
+                self.push(Item::Tool { call })
             }
+        }
+    }
+
+    /// The files tool call `i` says it changes go out to the other threads.
+    fn note_written(&mut self, i: usize) {
+        if let Some(Item::Tool { call }) = self.items.get(i) {
+            self.touched
+                .extend(written_paths(call).map(Path::to_path_buf));
         }
     }
 
@@ -866,6 +995,152 @@ mod tests {
         t.end_turn(Ok(StopReason::EndTurn), None);
         assert!(!matches!(t.items[t.items.len() - 2], Item::Changes { .. }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR 0016, amended 2026-11-16: the checkpoint diff holds every writer's changes. A row
+    /// is this thread's alone when its own writes or edit tool calls name the file and no one
+    /// else touched it; a file only others touched is left out; the rest are unattributed.
+    #[test]
+    fn checkpoint_rows_are_attributed_to_the_thread() {
+        use crate::checkpoint::{FileDiff, Turn};
+        use agent_client_protocol::v1::schema::ToolCallLocation;
+        let p = |n: &str| PathBuf::from(format!("/p/{n}"));
+        let mut t = Thread::new("claude", Path::new("/p"), None);
+        // Outside a turn, nothing is recorded.
+        t.touched_by_other(&p("a.luau"));
+        t.begin_turn("go", None);
+        t.record_write(&p("a.luau"), Some("a1\n".into()), "a2\n");
+        let mut edit = ToolCall::new("t1", "Edit");
+        edit.kind = ToolKind::Edit;
+        edit.content = vec![ToolCallContent::Diff(
+            Diff::new(p("b.luau"), "b2\n").old_text("b1\n".to_string()),
+        )];
+        edit.locations = vec![ToolCallLocation::new(p("m.luau"))];
+        t.apply(SessionUpdate::ToolCall(edit));
+        // A read's location changes nothing.
+        let mut read = ToolCall::new("t2", "Read");
+        read.kind = ToolKind::Read;
+        read.locations = vec![ToolCallLocation::new(p("r.luau"))];
+        t.apply(SessionUpdate::ToolCall(read));
+        let mut told = t.take_touched();
+        told.sort();
+        assert_eq!(told, [p("a.luau"), p("b.luau"), p("m.luau")]);
+        assert!(t.take_touched().is_empty());
+        // Another thread wrote o.luau, and b.luau too.
+        t.touched_by_other(&p("o.luau"));
+        t.touched_by_other(&p("b.luau"));
+        let diff = |n: &str, before: Option<&str>| FileDiff {
+            path: p(n),
+            before: before.map(|b| b.as_bytes().to_vec()),
+            after: Some(b"new\n".to_vec()),
+        };
+        let files = [
+            "a.luau",
+            "b.luau",
+            "m.luau",
+            "o.luau",
+            "r.luau",
+            "shell.out",
+        ]
+        .map(|n| diff(n, (n != "shell.out").then_some("old\n")))
+        .to_vec();
+        let turn = Turn {
+            before: "b".into(),
+            after: "a".into(),
+            files,
+            first: false,
+        };
+        t.end_turn(Ok(StopReason::EndTurn), Some(turn));
+        let Item::Changes { files, .. } = &t.items[t.items.len() - 2] else {
+            panic!()
+        };
+        let got: Vec<_> = files
+            .iter()
+            .map(|f| {
+                let name = f.path.file_name().unwrap().to_string_lossy().into_owned();
+                (name, f.is_own(), f.ours)
+            })
+            .collect();
+        let row = |n: &str, own, ours| (n.to_owned(), own, ours);
+        assert_eq!(
+            got,
+            [
+                row("a.luau", true, true),
+                row("b.luau", false, false),
+                row("m.luau", true, false),
+                row("r.luau", false, false),
+                row("shell.out", false, false),
+            ]
+        );
+        // The next turn starts with no one else's files.
+        t.begin_turn("again", None);
+        assert!(t.others.is_empty());
+    }
+
+    /// A thread saved before attribution: AtomaCode's own writes, and every row of a turn
+    /// without checkpoints, were the thread's; other checkpoint rows can't be told.
+    #[test]
+    fn rows_saved_before_attribution_load_conservatively() {
+        use crate::checkpoint::{FileDiff, Turn};
+        let dir = temp_dir("legacy");
+        let mut t = Thread::new("claude", Path::new("/p"), Some(&dir));
+        let (ours, shell) = (PathBuf::from("/p/ours.luau"), PathBuf::from("/p/shell.out"));
+        t.begin_turn("checkpointed", None);
+        t.record_write(&ours, Some("1\n".into()), "2\n");
+        let files = [&ours, &shell]
+            .map(|path| FileDiff {
+                path: path.clone(),
+                before: Some(b"1\n".to_vec()),
+                after: Some(b"2\n".to_vec()),
+            })
+            .to_vec();
+        let turn = Turn {
+            before: "b".into(),
+            after: "a".into(),
+            files,
+            first: false,
+        };
+        t.end_turn(Ok(StopReason::EndTurn), Some(turn));
+        t.begin_turn("reported", None);
+        let mut call = ToolCall::new("t1", "Edit");
+        call.content = vec![ToolCallContent::Diff(
+            Diff::new(PathBuf::from("/p/r.luau"), "y\n").old_text("x\n".to_string()),
+        )];
+        t.apply(SessionUpdate::ToolCall(call));
+        t.end_turn(Ok(StopReason::EndTurn), None);
+        t.flush().unwrap();
+        let path = dir.join(format!("{}.jsonl", t.meta.id));
+        let old = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(r#","attributed":true"#, "")
+            .replace(r#","attributed":false"#, "");
+        assert!(!old.contains("attributed"));
+        std::fs::write(&path, old).unwrap();
+        let (back, _) = Thread::load(&path).unwrap();
+        let own: Vec<Vec<bool>> = back
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Changes { files, .. } => Some(files.iter().map(FileChange::is_own).collect()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(own, [vec![true, false], vec![true]]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn path_keys_ignore_how_a_path_is_spelled() {
+        assert_eq!(
+            path_key(Path::new("/p/sub/a.luau")),
+            path_key(&Path::new("/p").join("sub/a.luau"))
+        );
+        if cfg!(windows) {
+            assert_eq!(
+                path_key(Path::new(r"\\?\C:\Work\Sub\a.luau")),
+                path_key(Path::new("c:/work/sub\\A.luau"))
+            );
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 - Status: **accepted**. The owner chose hidden refs in the user's repository, with a one-time notice and a files-only restore, on 2026-11-14.
 - Amended 2026-11-15: checkpoints and worktree threads run git, so they are off in a folder that isn't trusted (ADR 0007 decision 2, amendment B1). A turn there lists only the changes the agent reported.
+- Amended 2026-11-16: the Changes card, Reject and Restore all act only on the thread's own changes (amendment B6, below).
 - Date: 2026-11-14
 - Decided by: project owner
 - Evidence: roadmap M10; ADR 0010 (the harness, the Changes card); ADR 0014 (git through the CLI).
@@ -37,6 +38,31 @@
    - **Apply to folder** applies `git diff --binary <base> <now>` with one `git apply`, all or nothing. Nothing is committed: the work lands as uncommitted changes in the folder.
    - **Remove** deletes the worktree and prunes git's record. The thread's history stays readable, and a new thread starts in the folder.
 8. **Reject hunk (M10b):** each hunk header of a text file in the Changes card can put that hunk back alone, through the buffer as one undo step, under the same "still holds the agent's text" check. A file whose last hunk goes back counts as rejected. Created, deleted and binary files are whole-file only.
+
+## Amendment B6 (2026-11-16): only the thread's own changes
+
+**Why.** A checkpoint holds the whole folder, so the diff of a turn's two checkpoints holds every writer's changes: another thread's, the user's saves, other programs'. A user study found that with two threads in one folder, Restore all on one thread put back the other thread's edits and deleted a file the user had made, under rows that called them the agent's. The data stayed under the checkpoint ref, but no UI reached it.
+
+**Decision.** Decision 4 now sorts each file of the diff:
+
+1. **The thread's own** (`attributed`): AtomaCode wrote it for this thread (`fs/write_text_file`), or this thread's tool calls name it during the turn (a diff, or the location of an `edit`, `delete` or `move` call; a read's location changes nothing). And no one else touched it during the turn.
+2. **Left out:** only someone else touched it: another thread wrote it or reported it the same way, or the user saved it in AtomaCode (Save, Save all, Save as, auto-save, Replace all, rename edits), or rejected it from a Changes card.
+3. **Not attributed:** anything else. That is a command the agent ran, another program, or this thread and someone else both. The card lists it apart, under `Changed during this turn, not attributed`.
+
+Restore acts on these as follows:
+- **Restore all** puts back only the thread's own files, and its status names each file it left and why: changed since the turn (as before), or not attributed.
+- **Reject file** on a not-attributed file asks with its own words, saying AtomaCode can't tell who changed or created it. **Reject hunk** is off for it.
+- A file the turn created is deleted by Restore all only when it is the thread's own. A not-attributed new file is deleted only by its own Reject file, after the sheet that says it may be someone else's.
+- The "changed since the turn" check (decision 5) is unchanged.
+
+**How others are known.** The agent panel tells every live thread, once per frame, which files the other threads wrote or reported and which the user wrote through AtomaCode. A thread keeps those it hears while its turn runs and sorts its rows when the turn ends.
+
+**Old threads.** A row saved before this amendment counts as the thread's own if AtomaCode wrote it, or if its turn had no checkpoints (its rows were all reported). Other checkpoint rows of old turns load as not attributed.
+
+**Limits.**
+- Files changed by the user outside AtomaCode, or through the Files tree or Source control, count as not attributed, not left out. That is safe: they need a confirmed Reject file.
+- A report that reaches the panel in the same frame as another thread's turn end, after that thread was polled, is heard too late. That file then shows as not attributed for that turn.
+- Paths are compared with `/` separators, and on Windows in lower case without `\\?\`. An 8.3 short name or a symlinked folder still compares as a different file, so the row shows as not attributed.
 
 ## Consequences
 

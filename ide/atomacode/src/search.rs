@@ -227,6 +227,7 @@ pub fn replace_in_files(
                     if n > 0 {
                         crate::files::write_atomic(path, out.as_bytes())
                             .map_err(|e| e.to_string())?;
+                        editors.user_wrote(path);
                     }
                     Ok(n)
                 }),
