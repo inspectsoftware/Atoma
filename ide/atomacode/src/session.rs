@@ -74,6 +74,88 @@ pub fn session_path(state: &Path, folder: &Path) -> PathBuf {
         .join(format!("{:016x}.json", fnv1a(key.as_bytes())))
 }
 
+/// `sessions/<hash>.lock`, next to the folder's session: one lock per folder whatever its
+/// spelling, as for the session.
+fn lock_path(state: &Path, folder: &Path) -> PathBuf {
+    session_path(state, folder).with_extension("lock")
+}
+
+/// The lock of one folder's session (ADR 0007 decision 4, amended 2026-11-16): the window
+/// that holds it is the only one that keeps unsaved text for the folder and writes its
+/// session. The OS releases it when the file closes: on drop, at exit, or in a crash.
+pub struct Lock {
+    _file: Option<std::fs::File>,
+    /// Why there is no real lock (locking unsupported or failing in the state folder, or the
+    /// file couldn't be made): the window then behaves as before there were locks.
+    pub problem: Option<String>,
+}
+
+/// Another process (another AtomaCode window) holds the folder's lock.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Held;
+
+/// Takes `folder`'s lock for this window, and writes this process's id into it for
+/// diagnostics (on Windows the lock keeps other processes from reading it while it is held).
+pub fn lock(state: &Path, folder: &Path) -> Result<Lock, Held> {
+    use std::io::Write;
+    let path = lock_path(state, folder);
+    let unlocked = |e: String| Lock {
+        _file: None,
+        problem: Some(e),
+    };
+    if let Err(e) = std::fs::create_dir_all(path.parent().unwrap_or(state)) {
+        return Ok(unlocked(format!("{}: {e}", path.display())));
+    }
+    // Not truncated on open: the file may be another process's, locked.
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+    {
+        Ok(f) => f,
+        Err(e) => return Ok(unlocked(format!("{}: {e}", path.display()))),
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let mut f = &file;
+            let _ = file
+                .set_len(0)
+                .and_then(|()| write!(f, "{}", std::process::id()));
+            Ok(Lock {
+                _file: Some(file),
+                problem: None,
+            })
+        }
+        Err(std::fs::TryLockError::WouldBlock) => Err(Held),
+        Err(std::fs::TryLockError::Error(e)) => Ok(unlocked(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Whether another window holds `folder`'s lock, for the command line's hand-off to it.
+/// It looks with a shared lock, which keeps a window from taking the lock for that instant.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "for the command-line hand-off (plan item edit-31)"
+    )
+)]
+pub fn lock_holder(state: &Path, folder: &Path) -> Option<Held> {
+    let file = std::fs::File::open(lock_path(state, folder)).ok()?;
+    match file.try_lock_shared() {
+        Err(std::fs::TryLockError::WouldBlock) => Some(Held),
+        _ => None,
+    }
+}
+
+/// Whether a window keeps unsaved text for next time (hot exit): the setting, and only in the
+/// window that holds the folder's lock (or where locking isn't possible).
+pub fn hot_exit(setting: bool, held_elsewhere: bool) -> bool {
+    setting && !held_elsewhere
+}
+
 fn last_folder_path(state: &Path) -> PathBuf {
     state.join("last-folder.json")
 }
@@ -196,5 +278,63 @@ mod tests {
             );
         }
         let _ = fs::remove_dir_all(&state);
+    }
+
+    /// One window per folder holds the lock: a second handle is refused while the first
+    /// lives (two handles conflict in one process too: LockFileEx on Windows, flock on
+    /// Unix), and gets it once the first is dropped. Other folders are not affected.
+    #[test]
+    fn a_folder_has_one_lock_whatever_its_spelling() {
+        let state = std::env::temp_dir().join(format!("atomacode-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let a = PathBuf::from("C:/game");
+        let first = lock(&state, &a).expect("free");
+        assert!(first.problem.is_none(), "{:?}", first.problem);
+        assert!(first._file.is_some());
+        assert_eq!(lock(&state, &a).err(), Some(Held), "held by the first");
+        assert_eq!(lock_holder(&state, &a), Some(Held));
+        if cfg!(windows) {
+            assert_eq!(
+                lock(&state, Path::new(r"C:\GAME")).err(),
+                Some(Held),
+                "another spelling of the same folder"
+            );
+        }
+        let other = lock(&state, Path::new("C:/other")).expect("another folder is free");
+        assert_eq!(lock_holder(&state, Path::new("C:/third")), None, "no file");
+        drop(first);
+        assert_eq!(lock_holder(&state, &a), None, "released on drop");
+        let again = lock(&state, &a).expect("free again");
+        assert!(again.problem.is_none());
+        // The pid is written for diagnostics; readable once the lock is gone.
+        drop(again);
+        let pid = fs::read_to_string(lock_path(&state, &a)).unwrap();
+        assert_eq!(pid, std::process::id().to_string());
+        drop(other);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    /// A state folder where the lock file can't be made: no lock, and the window behaves as
+    /// before (it is not told another window holds it).
+    #[test]
+    fn a_lock_that_cant_be_made_is_a_problem_not_held() {
+        let base = std::env::temp_dir().join(format!("atomacode-nolock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        // A file where the state folder should be: nothing can be created under it.
+        let state = base.join("state");
+        fs::write(&state, "not a folder").unwrap();
+        let l = lock(&state, Path::new("C:/game")).expect("not held");
+        assert!(l.problem.is_some());
+        assert!(l._file.is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn hot_exit_only_where_the_lock_is_not_held_elsewhere() {
+        assert!(hot_exit(true, false));
+        assert!(!hot_exit(true, true), "another window owns the session");
+        assert!(!hot_exit(false, false));
+        assert!(!hot_exit(false, true));
     }
 }

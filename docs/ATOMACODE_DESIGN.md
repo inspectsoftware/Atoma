@@ -932,7 +932,7 @@ The code view is a custom widget on a rope (ADR 0006), not `TextEdit`. The buffe
 **egui notes.**
 - `egui::Modal::new(id).frame(..).area(Area::new(id).anchor(Align2::CENTER_BOTTOM, [0.0, -96.0]))`.
 - `Modal::area` exists in 0.36 and 0.37; the sheet uses it with `Modal::default_area`.
-- Window close: with hot exit on (the default, §4.22) quitting never opens the sheet. With `hot_exit = false`, or if the session can't be written, `close_requested()` with dirty buffers sends `ViewportCommand::CancelClose` and opens the sheet. After `Save all` succeeds, or after `Don't save`, send `ViewportCommand::Close`.
+- Window close: with hot exit on (the default, §4.22) quitting never opens the sheet. With `hot_exit = false`, in a window whose folder another AtomaCode window holds (§4.22), or if the session can't be written, `close_requested()` with dirty buffers sends `ViewportCommand::CancelClose` and opens the sheet. After `Save all` succeeds, or after `Don't save`, send `ViewportCommand::Close`.
 
 **The conflict sheet** (added 2026-11-16, ADR 0007 decision 5 amended; `app::conflict_sheet`). A save the disk check stopped asks in the same frame as the confirmations (`sheet_with`: 380px, anchored 96px above the bottom centre, backdrop black at 55%), with the tag `CHANGED ON DISK` (warn). Buttons are right-aligned, 6px apart, read from the left:
 - One file changed: title `{name} changed on disk since you started editing it.`, body `Nothing was saved. Overwrite writes your version over the disk's; Reload and discard takes the disk's and drops your edits.`; `Cancel` (ghost), `Compare` (outlined), `Reload and discard` (outlined), `Overwrite` (danger outlined).
@@ -1032,6 +1032,7 @@ Added 2026-11-12 (roadmap M3, ADR 0007). Settings are TOML files. Since 2026-11-
 **Sessions and hot exit.**
 - Opening a folder brings back its tabs, carets, scroll, panels and the side tab. Starting without a folder argument reopens the folder open at the last quit, if it still exists.
 - With hot exit on, quitting never asks. A tab that had unsaved edits comes back dirty with exactly that text. If its file changed meanwhile it shows CHANGED ON DISK; if the file is gone, DELETED ON DISK.
+- **One window per folder keeps the session** (amended 2026-11-16, ADR 0007 decision 4): opening a folder takes its lock, `sessions/<hash>.lock`. A window that finds the lock held by another AtomaCode still opens the folder, but its tabs come back from disk without unsaved text, it writes no session and no last-folder pointer, and it quits as with hot exit off (the quit sheet, §4.19). Once, as the folder opens: an Output warn row and the status `{folder} is open in another AtomaCode window, so this one won't keep unsaved edits for next time.` (info). It doesn't take the lock when the other window closes; opening the folder again does. If the lock can't be made, Output says `Couldn't lock the folder's session ({error}). Two AtomaCode windows on one folder could write over each other's unsaved edits.` once, and the window behaves as without a lock.
 
 **Auto-save** (`editor.auto_save`): `after_delay` saves a dirty buffer once it has not been edited for `auto_save_delay_ms`. `focus_change` saves dirty buffers when the editor loses keyboard focus, the active tab changes, or the window loses focus. Neither saves a buffer with a disk conflict or a failed save. A failure shows the usual NOT SAVED banner and status.
 
@@ -1853,6 +1854,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 | Quit with dirty files, hot exit on (default) | — | Quits at once. The session keeps the unsaved text for the next start (§4.22). |
 | Quit with dirty files, hot exit off | `UNSAVED` · `Save changes to {n} files?` · file list · `Cancel` · `Don't save` · `Save all` | The window close is held with `CancelClose`. |
 | Hot exit can't write the session | The quit sheet, with `Couldn't save: unsaved edits can't be kept for next time ({os error})` | The close is held, as with hot exit off. |
+| Folder open in another AtomaCode window | `{folder} is open in another AtomaCode window, so this one won't keep unsaved edits for next time.` (status, info; and an Output warn row) | Once, as the folder opens. Quitting with dirty files then opens the quit sheet, as with hot exit off (§4.22). |
 | Settings or keymap problem | Row `{file}:{line}: {message}` in the AtomaCode Output channel; for an error, status `{file} has a problem. See Output › AtomaCode.` | Error or warning row; the location opens the file at that line (§4.22). Also written to the log file. |
 | Workspace section that runs programs, folder not trusted | Output warning `{file}:{line}: [{section}] runs programs, so it is ignored until you trust this folder (command palette: Trust this folder)` | The section is ignored. |
 | Chord started | Status: `{keys} pressed. Waiting for the next key.` | 3 s. |

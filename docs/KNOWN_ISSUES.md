@@ -378,6 +378,10 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **Agent writes to an open file (`fs/write_text_file`), Retry on the NOT SAVED banner and Save as are not asked about.** The agent writes what it read from the buffer; Retry on a file that changed shows CHANGED ON DISK instead of writing; Save as writes the path the user picked.
   - **Save the others on the quit sheet's conflicts doesn't quit,** as the files that conflict are still unsaved.
   - **The banner has no Compare, it doesn't go when the disk returns to the base text, and the agent window's Code column shows no conflict** until you save (user study item edit-27).
+- **Two windows on one folder (user study item agent-03, fixed 2026-11-16):** before, both wrote the folder's one session every 2 s and on quit, and with hot exit neither asked, so the last to quit wrote over the other's unsaved edits [found from the code by a tester; not reproduced]. Now the first window holds the folder's lock and the second keeps nothing (ADR 0007 decision 4, amended 2026-11-16). What is left:
+  - **The second window has no hot exit:** quitting it asks about changed files, and a crash or forced shutdown of it loses its unsaved edits. It doesn't take the lock when the first window closes; opening the folder again does.
+  - **Where the lock can't be made** (a state folder that can't hold the file, or a file system without locks, as some network folders), Output says so once and the two windows write over each other as before.
+  - **Both windows show the agent thread the session names,** and each can send in it, so two processes can write the one thread file [not tried].
 - **Opening another folder still needs dirty files saved or closed first,** even with hot exit on (`app.rs`, `open_folder`).
 - **`after_delay` auto-save leaves a restored unsaved buffer alone until it is edited again** (`editor.rs`, `auto_save`).
 - **Settings problem rows stay in Output after the file is fixed,** since Output is a log.

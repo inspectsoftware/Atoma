@@ -307,6 +307,12 @@ pub struct App {
     /// The per-user state folder (sessions) and the session writer thread.
     state: Option<PathBuf>,
     session_writer: Option<session::Writer>,
+    /// The open folder's session lock (ADR 0007 decision 4, amended 2026-11-16), and whether
+    /// another AtomaCode window held it when the folder opened: then this window keeps no
+    /// unsaved text and writes no session, and a lock problem is logged once.
+    session_lock: Option<session::Lock>,
+    session_shared: bool,
+    lock_problem_logged: bool,
     /// The fingerprint of the last session sent to the writer, and when.
     session_sent: (u64, Instant),
     /// (active tab, editor had focus) last frame, for auto-save on focus change.
@@ -460,6 +466,9 @@ impl App {
             problems: Vec::new(),
             state: settings::state_dir(),
             session_writer: None,
+            session_lock: None,
+            session_shared: false,
+            lock_problem_logged: false,
             session_sent: (0, Instant::now()),
             edit_focus: (None, false),
             recent: Vec::new(),
@@ -1457,9 +1466,18 @@ impl App {
 
     // ------------------------------------------------------------------ session
 
+    /// Whether quitting keeps unsaved text for next time: hot exit is on, and no other window
+    /// owns the folder's session.
+    fn hot_exit(&self) -> bool {
+        session::hot_exit(self.settings.hot_exit, self.session_shared)
+            && self.folder.is_some()
+            && self.state.is_some()
+    }
+
     /// The session for the open folder as it is now. Unsaved text is kept only with hot exit.
+    /// None while another window owns the folder's session: this one writes none.
     fn session(&self) -> Option<Session> {
-        let folder = self.folder.as_ref()?;
+        let folder = self.folder.as_ref().filter(|_| !self.session_shared)?;
         let mut tabs = self.editors.snapshot();
         if !self.settings.hot_exit {
             for t in &mut tabs {
@@ -1542,9 +1560,15 @@ impl App {
 
     /// Reopens the folder's saved tabs and panels.
     fn restore_session(&mut self, root: &Path) {
-        let Some(s) = self.state.as_deref().and_then(|st| session::load(st, root)) else {
+        let Some(mut s) = self.state.as_deref().and_then(|st| session::load(st, root)) else {
             return;
         };
+        // The unsaved text is the other window's, still open there: tabs reopen from disk.
+        if self.session_shared {
+            for t in &mut s.tabs {
+                t.unsaved = None;
+            }
+        }
         for tab in &s.tabs {
             let _ = self.editors.restore(tab);
         }
@@ -1688,6 +1712,30 @@ impl App {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
+        // The old folder's lock goes with its session, written above; then the new folder's.
+        self.session_lock = None;
+        self.session_shared = false;
+        let mut shared_note = None;
+        if let Some(state) = self.state.as_deref() {
+            match session::lock(state, &root) {
+                Ok(lock) => {
+                    if let Some(p) = &lock.problem
+                        && !std::mem::replace(&mut self.lock_problem_logged, true)
+                    {
+                        let text = format!(
+                            "Couldn't lock the folder's session ({p}). Two AtomaCode windows \
+                             on one folder could write over each other's unsaved edits."
+                        );
+                        self.log_text(Level::Warn, text);
+                    }
+                    self.session_lock = Some(lock);
+                }
+                Err(session::Held) => {
+                    self.session_shared = true;
+                    shared_note = Some(shared_folder_note(&name));
+                }
+            }
+        }
         self.editors.root = Some(root.clone());
         // Questions about the old folder's thread go: their answers would act on the new one.
         self.confirm_worktree = None;
@@ -1714,6 +1762,10 @@ impl App {
         self.recent.clear();
         self.reload_settings();
         self.restore_session(&root);
+        if let Some(note) = shared_note {
+            self.log_text(Level::Warn, note.clone());
+            self.set_status(note, false);
+        }
         // The trust question comes with the folder, once per folder (owner, 2026-11-15).
         self.ask_trust = !self.trusted
             && self
@@ -3226,13 +3278,14 @@ impl App {
     }
 
     /// Quitting. With hot exit (the default, ADR 0007) it never asks: the session keeps the
-    /// unsaved text for the next start. If that write fails, it asks as without hot exit.
+    /// unsaved text for the next start. If that write fails, it asks as without hot exit. A
+    /// window whose folder's session another window owns asks as without hot exit too.
     fn handle_close_request(&mut self, ctx: &egui::Context) {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let hot = self.settings.hot_exit && self.folder.is_some() && self.state.is_some();
-        if !self.quit_confirmed && !hot && self.editors.any_dirty() {
+        let hot = self.hot_exit();
+        if quit_asks(hot, self.quit_confirmed, self.editors.any_dirty()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.ask_quit(None);
             return;
@@ -5754,6 +5807,20 @@ fn choice_sheet(
     choice
 }
 
+/// Whether a close request stops to ask about changed files (the quit sheet): when nothing
+/// keeps their text for next time and the user hasn't already answered.
+fn quit_asks(hot_exit: bool, confirmed: bool, any_dirty: bool) -> bool {
+    !confirmed && !hot_exit && any_dirty
+}
+
+/// What a window is told, once, when another window owns its folder's session.
+fn shared_folder_note(folder: &str) -> String {
+    format!(
+        "{folder} is open in another AtomaCode window, so this one won't keep unsaved edits \
+         for next time."
+    )
+}
+
 /// The Remove question's body (§4.35), and whether it offers `Apply, then remove`: only
 /// when something in the worktree isn't in the folder yet.
 fn remove_worktree_words(unapplied: usize, applied_before: bool) -> (String, bool) {
@@ -6181,6 +6248,35 @@ mod tests {
         frame(vec![]);
         assert_eq!(frame(vec![]), 96.0, "it never had its height");
         assert_eq!(drag(&frame, 96.0), 96.0, "and it snapped back after a drag");
+    }
+
+    /// Two windows on one folder (ADR 0007 decision 4, amended 2026-11-16): the one that
+    /// finds the lock held asks before quitting with a changed file, as with hot exit off;
+    /// the one holding it doesn't.
+    #[test]
+    fn quitting_dirty_asks_where_another_window_owns_the_session() {
+        let state = std::env::temp_dir().join(format!("atomacode-quitlock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let folder = Path::new("C:/game");
+        let first = session::lock(&state, folder).expect("free");
+        let held = session::lock(&state, folder).is_err();
+        assert!(held);
+        let (owner, second) = (
+            session::hot_exit(true, false),
+            session::hot_exit(true, held),
+        );
+        assert!(!quit_asks(owner, false, true), "the owner keeps the edits");
+        assert!(quit_asks(second, false, true), "the second window asks");
+        assert!(!quit_asks(second, true, true), "once answered, it quits");
+        assert!(!quit_asks(second, false, false), "nothing to lose");
+        assert!(quit_asks(session::hot_exit(false, false), false, true));
+        assert_eq!(
+            shared_folder_note("game"),
+            "game is open in another AtomaCode window, so this one won't keep unsaved edits \
+             for next time."
+        );
+        drop(first);
+        let _ = std::fs::remove_dir_all(&state);
     }
 
     /// The worktree's Remove question (§4.35): it counts what isn't applied, offers Apply
