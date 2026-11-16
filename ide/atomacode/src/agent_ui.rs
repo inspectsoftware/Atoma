@@ -39,6 +39,9 @@ use crate::thread::{Answer, FileChange, Item, Meta, Thread, TurnRefs, threads_di
 const PREVIEW_LINES: usize = 12;
 /// The file index that means every file of a Changes card ("Restore all", ADR 0016).
 pub const ALL_FILES: usize = usize::MAX;
+/// [`ALL_FILES`], and the card's unattributed files no one else is known to have touched,
+/// which the user asked for by name (ADR 0016, amended 2026-11-16 B6 follow-up).
+pub const EVERY_FILE: usize = usize::MAX - 1;
 /// Context lines around each diff hunk.
 const DIFF_CONTEXT: usize = 2;
 /// The `Starting…` row waits this long, so a quick start shows nothing.
@@ -63,8 +66,9 @@ pub enum PanelEvent {
     ConfirmDelete { path: PathBuf, title: String },
     /// Esc in the composer with no turn running: back to the editor.
     FocusEditor,
-    /// `Reject file` was clicked on a file that still matches the agent's text: ask first,
-    /// then call [`AgentPanel::reject`] (§4.26 Changes card).
+    /// `Reject file` was clicked on a file that still matches the agent's text, or Restore
+    /// all (`file` [`ALL_FILES`], or [`EVERY_FILE`] when only unclaimed files are left): ask
+    /// first, then call [`AgentPanel::reject`] (§4.26 Changes card).
     ConfirmReject {
         item: usize,
         file: usize,
@@ -74,6 +78,9 @@ pub enum PanelEvent {
         /// The change is this thread's alone ([`FileChange::is_own`]); otherwise the sheet
         /// says it may not be (ADR 0016, amended 2026-11-16).
         attributed: bool,
+        /// Restore all only: the names of the unattributed files no other thread and no
+        /// write of the user's in AtomaCode touched. [`EVERY_FILE`] puts them back too.
+        also: Vec<String>,
     },
     /// `Reject hunk` was clicked: call [`AgentPanel::reject_hunk`] (no sheet; the editor can
     /// undo it).
@@ -224,6 +231,17 @@ fn file_name(path: &Path) -> String {
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
+}
+
+/// Moves a file the thread may not have made to the Recycle Bin, as the Files tree's Delete
+/// does (§4.32). Tests rename it to `<name>.in-bin` instead of filling this machine's bin.
+fn to_bin(path: &Path) -> Result<(), String> {
+    if cfg!(test) {
+        let mut to = path.as_os_str().to_owned();
+        to.push(".in-bin");
+        return std::fs::rename(path, to).map_err(|e| e.to_string());
+    }
+    crate::fileops::trash(&[path.to_path_buf()])
 }
 
 /// What Restore all did, and each file it left and why.
@@ -1843,14 +1861,16 @@ impl AgentPanel {
                 out.push(PanelEvent::RejectHunk { item, file, hunk });
             }
             Click::Reject(i, ALL_FILES) => {
-                let n = self.files_left(i);
-                if n > 0 {
+                let (n, also) = self.files_left(i);
+                if n > 0 || !also.is_empty() {
                     out.push(PanelEvent::ConfirmReject {
                         item: i,
-                        file: ALL_FILES,
+                        // None of the thread's own left: the sheet asks about the rest.
+                        file: if n == 0 { EVERY_FILE } else { ALL_FILES },
                         name: format!("{n} {}", if n == 1 { "file" } else { "files" }),
                         created: false,
                         attributed: true,
+                        also,
                     });
                 }
             }
@@ -1864,6 +1884,7 @@ impl AgentPanel {
                         name: file_name(&c.path),
                         created: c.before.is_none(),
                         attributed: c.is_own(),
+                        also: Vec::new(),
                     });
                 } else {
                     self.view.stale.insert((i, f));
@@ -1888,14 +1909,20 @@ impl AgentPanel {
         }
     }
 
-    /// How many of this thread's own files ([`FileChange::is_own`]) in the Changes item at
-    /// `item` aren't rejected yet: what Restore all puts back.
-    fn files_left(&self, item: usize) -> usize {
+    /// What Restore all can put back of the Changes item at `item`, of the files not
+    /// rejected yet: how many are this thread's own ([`FileChange::is_own`]), and the names
+    /// of the unclaimed ones ([`FileChange::unclaimed`]) it puts back only when asked.
+    fn files_left(&self, item: usize) -> (usize, Vec<String>) {
         match self.session.as_ref().and_then(|s| s.thread.items.get(item)) {
             Some(Item::Changes { files, .. }) => {
-                files.iter().filter(|f| !f.rejected && f.is_own()).count()
+                let left = || files.iter().filter(|f| !f.rejected);
+                let also = left().filter(|f| f.unclaimed());
+                (
+                    left().filter(|f| f.is_own()).count(),
+                    also.map(|f| file_name(&f.path)).collect(),
+                )
             }
-            _ => 0,
+            _ => (0, Vec::new()),
         }
     }
 
@@ -1918,10 +1945,11 @@ impl AgentPanel {
     /// `Reject file`, confirmed (§4.26 Changes card): the file goes back to how it was
     /// before the turn, into the open buffer as one undo step (then saved) or onto disk. A
     /// file the turn created is deleted; a binary one comes back from the turn's checkpoint.
-    /// Nothing happens if it changed since. [`ALL_FILES`] does it for every file left
-    /// ("Restore all", ADR 0016).
+    /// Nothing happens if it changed since. [`ALL_FILES`] does it for every file of the
+    /// thread's own left ("Restore all", ADR 0016), [`EVERY_FILE`] for the unclaimed ones too.
+    /// A file the turn created that isn't the thread's own goes to the Recycle Bin.
     pub fn reject(&mut self, item: usize, file: usize, editors: &mut Editors) -> Vec<PanelEvent> {
-        if file == ALL_FILES {
+        if file == ALL_FILES || file == EVERY_FILE {
             let files = match self.session.as_ref().and_then(|s| s.thread.items.get(item)) {
                 Some(Item::Changes { files, .. }) => files.clone(),
                 _ => Vec::new(),
@@ -1929,8 +1957,9 @@ impl AgentPanel {
             let (mut done, mut out) = (0, Vec::new());
             let (mut changed, mut unattributed) = (Vec::new(), Vec::new());
             for (f, c) in files.iter().enumerate().filter(|(_, c)| !c.rejected) {
-                // Not this thread's alone: only its own Reject file, which asks, puts it back.
-                if !c.is_own() {
+                // Not this thread's alone: only its own Reject file, which asks, puts it back,
+                // unless the user named it on Restore all's sheet.
+                if !c.is_own() && !(file == EVERY_FILE && c.unclaimed()) {
                     unattributed.push(file_name(&c.path));
                     continue;
                 }
@@ -1986,9 +2015,13 @@ impl AgentPanel {
                     .map(|()| back)
                     .map_err(|e| format!("Couldn't write {name}: {e}")),
             },
-            (None, false) => std::fs::remove_file(&c.path)
+            (None, false) if c.is_own() => std::fs::remove_file(&c.path)
                 .map(|()| format!("Deleted {name}"))
                 .map_err(|e| format!("Couldn't delete {name}: {e}")),
+            // Maybe not the thread's: never deleted for good.
+            (None, false) => {
+                to_bin(&c.path).map(|()| format!("Moved {name} to the {}", crate::app::BIN))
+            }
         };
         let mut out = Vec::new();
         match done {
@@ -3232,12 +3265,16 @@ fn changes_card(
                 paint::micro_label(ui, &label, theme::TEXT_MUTED());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // ADR 0016: files only; ACP can't rewind the conversation. Only this
-                    // thread's own changes (amended 2026-11-16).
-                    if files.iter().any(|f| !f.rejected && f.is_own())
+                    // thread's own changes, and unclaimed ones the user names on its sheet
+                    // (amended 2026-11-16).
+                    if files
+                        .iter()
+                        .any(|f| !f.rejected && (f.is_own() || f.unclaimed()))
                         && paint::pill(ui, "Restore all", PillKind::Ghost, PillSize::Inline)
                             .on_hover_text(
                                 "Put this thread's files back as they were before this turn. \
-                                 Files not attributed to it are left. The conversation stays.",
+                                 Files not attributed to it are left unless you choose them \
+                                 on the next step. The conversation stays.",
                             )
                             .clicked()
                     {
@@ -3262,7 +3299,8 @@ fn changes_card(
                     .on_hover_text(
                         "The turn's checkpoints show these changed, but nothing ties them to \
                          this thread alone: a command it ran, another program, another thread \
-                         or you. Restore all leaves them; Reject file asks first.",
+                         or you. Restore all leaves them unless you choose them on its sheet; \
+                         Reject file asks first.",
                     );
                     ui.add_space(2.0);
                 }
@@ -4558,8 +4596,11 @@ mod tests {
         let ctx = Context::default();
         let mut out = Vec::new();
         p.apply(Click::Reject(i, ALL_FILES), &ctx, &mut e, &mut out);
+        // The sheet offers the files no one else is known to have touched, by name.
+        let mut unclaimed = vec!["NOTES.md".to_owned(), "build.out".to_owned()];
         assert!(
-            matches!(&out[..], [PanelEvent::ConfirmReject { name, .. }] if name == "1 file"),
+            matches!(&out[..], [PanelEvent::ConfirmReject { name, file: ALL_FILES, also, .. }]
+                if name == "1 file" && { let mut a = also.clone(); a.sort(); a == unclaimed }),
             "{out:?}"
         );
         let ev = p.reject(i, ALL_FILES, &mut e);
@@ -4608,6 +4649,107 @@ mod tests {
         // The card draws both groups.
         theme::choose(&ctx, false);
         window(&ctx, &mut p, &mut e);
+        // Confirmed, a new file the thread may not have made goes to the bin, not away.
+        let ev = p.reject(i, at("NOTES.md"), &mut e);
+        assert!(
+            matches!(&ev[..], [PanelEvent::Status(t, false)] if t.contains("Moved NOTES.md")),
+            "{ev:?}"
+        );
+        assert!(read("NOTES.md").is_none());
+        assert_eq!(read("NOTES.md.in-bin").as_deref(), Some("my notes\n"));
+        // None of A's own left: Restore all asks only about the unclaimed rest, by name.
+        unclaimed.remove(0);
+        let mut out = Vec::new();
+        p.apply(Click::Reject(i, ALL_FILES), &ctx, &mut e, &mut out);
+        assert!(
+            matches!(&out[..], [PanelEvent::ConfirmReject { file: EVERY_FILE, also, .. }]
+                if *also == unclaimed),
+            "{out:?}"
+        );
+        let ev = p.reject(i, EVERY_FILE, &mut e);
+        let Some(PanelEvent::Status(text, true)) = ev.last() else {
+            panic!("{ev:?}")
+        };
+        assert!(text.starts_with("Restored 1 file"), "{text}");
+        assert!(
+            text.contains("both.luau") && !text.contains("build.out"),
+            "{text}"
+        );
+        assert!(read("build.out").is_none());
+        assert!(read("build.out.in-bin").is_some());
+        assert_eq!(read("both.luau").as_deref(), Some("x3\n"), "B's edit stays");
+        // Nothing left that Restore all may touch: no sheet.
+        let mut out = Vec::new();
+        p.apply(Click::Reject(i, ALL_FILES), &ctx, &mut e, &mut out);
+        assert!(out.is_empty(), "{out:?}");
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// The B6 follow-up race: thread A's turn ends in the same poll in which parked thread
+    /// B's report of a file A also edited is heard (B wrote it before A's last checkpoint).
+    /// A's row of it becomes shared, so Restore all on A leaves B's edit.
+    #[test]
+    fn a_report_heard_as_the_turn_ends_still_counts() {
+        use acp_schema::ToolKind;
+        let folder = temp_folder("panel-late-report");
+        if crate::git::run(&folder, &["init", "-q"], None).is_err() {
+            return; // no git here
+        }
+        let f = folder.join("f.luau");
+        std::fs::write(&f, "one\ntwo\n").unwrap();
+        let (mut a, mut b) = (
+            Thread::new("claude", &folder, None),
+            Thread::new("codex", &folder, None),
+        );
+        a.begin_turn("task a", None);
+        b.begin_turn("task b", None);
+        let mut ck = crate::checkpoint::Checkpoints::open(&folder, &a.meta.id).unwrap();
+        let before = ck.snapshot("before turn").unwrap();
+        let mut p = panel_with(&folder, Session::new(a));
+        p.parked.push(Parked {
+            session: Session::new(b),
+            view: View::default(),
+            attention: None,
+        });
+        let edit = |id: &'static str, old: &str, new: &str| {
+            let mut call = ToolCall::new(id, "Edit");
+            call.kind = ToolKind::Edit;
+            call.content = vec![ToolCallContent::Diff(
+                Diff::new(f.clone(), new).old_text(old.to_string()),
+            )];
+            SessionUpdate::ToolCall(call)
+        };
+        // A edits the first line with its own tool, and its report is heard.
+        std::fs::write(&f, "ONE\ntwo\n").unwrap();
+        let mut e = Editors::new();
+        p.session
+            .as_mut()
+            .unwrap()
+            .thread
+            .apply(edit("a1", "one", "ONE"));
+        p.poll(&mut e);
+        // B edits the second line; A's turn ends; B's report comes in the same poll.
+        std::fs::write(&f, "ONE\nTWO\n").unwrap();
+        let turn = ck.finish_turn(before).unwrap();
+        let ta = &mut p.session.as_mut().unwrap().thread;
+        ta.end_turn(Ok(StopReason::EndTurn), Some(turn));
+        p.parked[0].session.thread.apply(edit("b1", "two", "TWO"));
+        p.poll(&mut e);
+        let i = changes_index(&p);
+        let Item::Changes { files, .. } = &p.session.as_ref().unwrap().thread.items[i] else {
+            unreachable!()
+        };
+        assert!(!files[0].is_own() && files[0].shared, "{files:?}");
+        let mut out = Vec::new();
+        p.apply(
+            Click::Reject(i, ALL_FILES),
+            &Context::default(),
+            &mut e,
+            &mut out,
+        );
+        assert!(out.is_empty(), "nothing for Restore all: {out:?}");
+        let _ = p.reject(i, EVERY_FILE, &mut e);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "ONE\nTWO\n");
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 

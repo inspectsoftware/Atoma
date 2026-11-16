@@ -2,7 +2,7 @@
 
 - Status: **accepted**. The owner chose hidden refs in the user's repository, with a one-time notice and a files-only restore, on 2026-11-14.
 - Amended 2026-11-15: checkpoints and worktree threads run git, so they are off in a folder that isn't trusted (ADR 0007 decision 2, amendment B1). A turn there lists only the changes the agent reported.
-- Amended 2026-11-16: the Changes card, Reject and Restore all act only on the thread's own changes (amendment B6, below).
+- Amended 2026-11-16: the Changes card, Reject and Restore all act only on the thread's own changes (amendment B6, below), and again the same day after its review (amendment B6 follow-up, below).
 - Date: 2026-11-14
 - Decided by: project owner
 - Evidence: roadmap M10; ADR 0010 (the harness, the Changes card); ADR 0014 (git through the CLI).
@@ -59,10 +59,29 @@ Restore acts on these as follows:
 
 **Old threads.** A row saved before this amendment counts as the thread's own if AtomaCode wrote it, or if its turn had no checkpoints (its rows were all reported). Other checkpoint rows of old turns load as not attributed.
 
-**Limits.**
-- Files changed by the user outside AtomaCode, or through the Files tree or Source control, count as not attributed, not left out. That is safe: they need a confirmed Reject file.
-- A report that reaches the panel in the same frame as another thread's turn end, after that thread was polled, is heard too late. That file then shows as not attributed for that turn.
+**Limits.** (The first two, as first written, were wrong for a file the thread also edited; the follow-up below corrects them.)
+- Files changed by the user outside AtomaCode count as not attributed, not left out, when the thread didn't touch them too.
 - Paths are compared with `/` separators, and on Windows in lower case without `\\?\`. An 8.3 short name or a symlinked folder still compares as a different file, so the row shows as not attributed.
+
+## Amendment B6 follow-up (2026-11-16): reports heard late, outside writes, the bin, unclaimed files
+
+**Why.** A review of amendment B6 found four gaps:
+- **Heard too late.** The panel passed on each session's reports only after polling it, and a turn's rows were sorted when its end was handled. When thread A's turn end and thread B's report of a file both edited were handled in one poll, A's row was A's own, and Restore all on A put back B's edit. The B6 limits said such a file showed as not attributed; that was false.
+- **Outside writes to a file the thread wrote.** A file AtomaCode wrote for the thread stayed the thread's own even when something else (the user in another program, the Files tree, another thread's command) wrote over it during the turn, so Restore all reverted that write too.
+- **A permanent delete.** Reject file on a not-attributed new file deleted it for good after one sheet, though nothing showed the thread made it; and a file the user made with the Files tree's New file wasn't counted as the user's.
+- **Command files unreachable.** Every file the agent's own commands changed was not attributed, so Restore all did less than before B6 in the common case of one thread, and no Restore all showed for a turn that changed files only through commands.
+
+**Decision.**
+1. **Late reports count.** A thread keeps its last turn's Changes item and the time the turn ended. A report of another writer heard within 10 s after that marks the item's rows of that file (or of files under that folder) `shared`: not the thread's own, and never in Restore all. The order sessions are polled in no longer matters.
+2. **This thread's last text must still be there.** At the turn's end, a row AtomaCode wrote for the thread is not attributed when the checkpoint's after bytes differ from the text AtomaCode wrote. A row the thread's tool calls name is not attributed when its last reported diff is of the whole file (no old text, or the old text is the whole file before the turn) and the checkpoint's after differs from its new text, line ends aside.
+3. **Never deleted for good unless it is the thread's.** Reject file on a not-attributed new file moves it to the Recycle Bin (the Trash elsewhere), as the Files tree's Delete does, and its sheet says so. The Files tree's create, rename, move, copy and delete, and Save as, now count as the user's writes; a folder renamed, moved or deleted covers the files under it.
+4. **Unclaimed files, by name.** A not-attributed row that no other thread and no write of the user's in AtomaCode is known to have touched is *unclaimed* (most often a command the thread ran). Restore all shows while any own or unclaimed file is left. Its sheet lists the unclaimed files by name with an unticked checkbox, `Also put back {n} files not attributed to this thread:`; with none of the thread's own left, the sheet asks about the unclaimed files alone (`Put back {n} files not attributed to this thread?`). Enter doesn't confirm a sheet that would put them back. Shared rows (another actor known) are never in Restore all.
+
+**Limits.**
+- An outside write to a file the thread also edited is caught only by decision 2: when AtomaCode wrote the file, or the thread's last diff of it was of the whole file. After a snippet diff, the outside write isn't seen, and the row stays the thread's own.
+- A report heard more than 10 s after the turn ended changes nothing. The "changed since the turn" check still refuses a file written after the turn's last checkpoint.
+- An own row's file that the user saves in AtomaCode within 10 s of the turn's end becomes shared too: conservative, as that check would refuse it anyway.
+- An unclaimed file may still be another program's. It is put back only when the user ticks it with its name shown, and a new one goes to the bin.
 
 ## Consequences
 

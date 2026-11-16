@@ -1125,11 +1125,11 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **Error row:** error.wash fill, the error glyph, and the message in error colour (§4.14 style, 13px, wrapping).
 
 **Changes card** (ADR 0010 decision 8). It ends any turn that changed files.
-- bg.surface, 1px line.hairline, radius 8. Micro label `CHANGES · {n} FILES`; on its right, the ghost `Restore all` while one of this thread's own files is left (below).
-- **Only this thread's changes** (ADR 0016, amended 2026-11-16). The turn's checkpoints hold every writer's changes, so each file is sorted:
-  - **The thread's own:** AtomaCode wrote it for this thread, or this thread's tool calls name it (a diff, or the location of an edit, delete or move), and no other thread and no save in AtomaCode touched it during the turn. Listed first.
+- bg.surface, 1px line.hairline, radius 8. Micro label `CHANGES · {n} FILES`; on its right, the ghost `Restore all` while one of this thread's own files, or an unclaimed one, is left (below).
+- **Only this thread's changes** (ADR 0016, amended 2026-11-16, and its B6 follow-up). The turn's checkpoints hold every writer's changes, so each file is sorted:
+  - **The thread's own:** AtomaCode wrote it for this thread, or this thread's tool calls name it (a diff, or the location of an edit, delete or move), no other thread and no write of the user's in AtomaCode (a save, Replace all, the Files tree, Save as) touched it during the turn or within 10 s after it, and the file still holds this thread's last text where that is known whole (AtomaCode's write, or a reported diff of the whole file). Listed first.
   - **Left out:** only another thread, or the user through AtomaCode, touched it.
-  - **Not attributed:** anything else the checkpoints show (a command the agent ran, another program, or this thread and someone else both). Listed after the thread's own files, under the micro label `CHANGED DURING THIS TURN, NOT ATTRIBUTED`, whose tooltip says why. These rows have no `Reject hunk`, `Restore all` leaves them, and `Reject file` asks with its own words (below).
+  - **Not attributed:** anything else the checkpoints show (a command the agent ran, another program, or this thread and someone else both). Listed after the thread's own files, under the micro label `CHANGED DURING THIS TURN, NOT ATTRIBUTED`, whose tooltip says why. These rows have no `Reject hunk`, and `Reject file` asks with its own words (below). A not-attributed row no one else is known to have touched is *unclaimed*: `Restore all` puts it back only when the user ticks it on its sheet. The others (*shared*) `Restore all` always leaves.
 - **One row per file:**
   - a chevron, the file glyph and the file name in text.primary;
   - the folder in text.muted;
@@ -1144,14 +1144,17 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
     - `Reject the agent's changes to {name}?`, `It goes back to how it was before this turn.`;
     - for a created file, `Delete {name}?`, `The agent created it in this turn.`;
     - for a not-attributed file, `Put {name} back to before this turn?`, `It changed during this turn, but AtomaCode can't tell that this thread changed it, or only this thread: a command it ran, another program, another thread or you may have. Every change made to it during the turn goes.`;
-    - for a not-attributed file the turn's checkpoints show as new, `Delete {name}?`, `It appeared during this turn, but AtomaCode can't tell that this thread created it: a command it ran, another program, another thread or you may have. Deleting it can't be undone here.`;
+    - for a not-attributed file the turn's checkpoints show as new, `Move {name} to the Recycle Bin?` (Trash elsewhere), `It appeared during this turn, but AtomaCode can't tell that this thread created it: a command it ran, another program, another thread or you may have. It goes to the Recycle Bin, where you can restore it.`, with `Cancel` / `Move to Recycle Bin`;
     - `Cancel` / `Reject`. Enter rejects and Esc cancels.
   - **The file must still hold the agent's text** (the open buffer's, else the disk's). That is checked at the click and again at the confirm.
     - If it changed since, the button turns off with the tooltip `Changed since the agent wrote it`.
     - A failed check at the confirm shows the status `{name} changed since the agent wrote it. Nothing was rejected.`
-  - **An open file** gets its old text as one undo step, and is saved. A file that isn't open is written with the crash-safe save. A created file is deleted.
-  - The status reads `Rejected the agent's changes to {name}` (`Put {name} back to before the turn` for a not-attributed file) or `Deleted {name}`. The row shows `Rejected` in text.muted, which the thread keeps.
+  - **An open file** gets its old text as one undo step, and is saved. A file that isn't open is written with the crash-safe save. A created file is deleted when it is the thread's own, else moved to the Recycle Bin.
+  - The status reads `Rejected the agent's changes to {name}` (`Put {name} back to before the turn` for a not-attributed file), `Deleted {name}` or `Moved {name} to the Recycle Bin`. The row shows `Rejected` in text.muted, which the thread keeps.
 - **`Restore all`** (ADR 0016) does `Reject file` for each of this thread's own files left, after one sheet: `Restore this thread's {n} files to before this turn?`, `Files changed since the turn, and files not attributed to this thread, are left as they are. The conversation stays.`, `Cancel` / `Restore`.
+  - **Unclaimed files** (B6 follow-up): when any are left, the sheet adds an unticked checkbox `Also put back {n} files not attributed to this thread:`, their names in text.code (six, then `and {n} more`), and in 12px text.muted `No other thread and no edit of yours in AtomaCode touched them during the turn: most likely a command this thread ran changed them, but another program may have. New ones go to the Recycle Bin.` Ticked, `Restore` puts them back too.
+  - With none of the thread's own files left, the sheet asks about the unclaimed ones alone: `Put back {n} files not attributed to this thread?`, the same sentence, `Files changed since the turn are left as they are. The conversation stays.`, the names, and `Cancel` / `Put back`.
+  - Enter doesn't confirm a sheet that would put unclaimed files back; a click on the button does.
   - The status says what it did and names what it left, and why: `Restored {n} files to before the turn. Left as they are: {names} (changed since the turn); {names} (not attributed to this thread)`. Up to three names per reason, then `and {n} more`. It is in error colour when anything was left.
 - **When the agent wrote files itself,** the card ends with `Only changes the agent reported are listed.` in 12px text.muted.
 

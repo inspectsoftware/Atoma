@@ -134,12 +134,42 @@ pub struct FileChange {
     /// it. `None` only in a thread saved before this existed, until [`Thread::load`] fills it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributed: Option<bool>,
+    /// Another thread, or the user through AtomaCode, is known to have touched it during the
+    /// turn or just after it (ADR 0016, amended 2026-11-16 B6 follow-up). Such a row is never
+    /// in Restore all; an unattributed row without it may be, when the user says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+}
+
+/// How long after a turn ends a report of another writer still marks its rows shared: the
+/// report may be of a write made before the turn's last checkpoint, heard a frame later.
+const LATE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether `set` holds the [`path_key`] `key`, or a folder above it (a folder the Files tree
+/// renamed, moved or deleted).
+fn names(set: &HashSet<String>, key: &str) -> bool {
+    set.contains(key) || key.match_indices('/').any(|(i, _)| set.contains(&key[..i]))
+}
+
+/// `"\r\n"` as `"\n"`: an agent's reported text may not keep the file's line ends.
+fn lf(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains("\r\n") {
+        s.replace("\r\n", "\n").into()
+    } else {
+        s.into()
+    }
 }
 
 impl FileChange {
     /// The change is this thread's alone: Restore all may put it back.
     pub fn is_own(&self) -> bool {
         self.attributed == Some(true)
+    }
+
+    /// Not attributed, but no one else is known to have touched it either (most often a
+    /// command the thread ran): Restore all puts it back only when the user asks by name.
+    pub fn unclaimed(&self) -> bool {
+        !self.is_own() && !self.shared
     }
 }
 
@@ -237,6 +267,8 @@ pub struct Thread {
     /// Files this thread wrote or its tool calls named since [`Thread::take_touched`], for
     /// the panel to tell the other threads.
     touched: Vec<PathBuf>,
+    /// The last turn's Changes item and when the turn ended, for a report heard late.
+    ended: Option<(usize, std::time::Instant)>,
     /// Items changed since they were last written.
     dirty: BTreeSet<usize>,
     meta_dirty: bool,
@@ -293,6 +325,7 @@ impl Thread {
             writes: Vec::new(),
             others: HashSet::new(),
             touched: Vec::new(),
+            ended: None,
             dirty: BTreeSet::new(),
             meta_dirty: true,
             rewrite: false,
@@ -344,6 +377,7 @@ impl Thread {
                 writes: Vec::new(),
                 others: HashSet::new(),
                 touched: Vec::new(),
+                ended: None,
                 dirty: BTreeSet::new(),
                 meta_dirty: false,
                 rewrite: gaps || skipped > 0,
@@ -398,13 +432,32 @@ impl Thread {
         self.turn_start = Some(i);
         self.writes.clear();
         self.others.clear();
+        self.ended = None;
     }
 
-    /// Another thread changed `path`, or the user saved it in AtomaCode: while a turn runs,
-    /// the file is no longer this turn's alone.
+    /// Another thread changed `path`, or the user wrote it in AtomaCode: while a turn runs,
+    /// the file is no longer this turn's alone. Heard within [`LATE`] of the turn's end, the
+    /// write may be in its checkpoint, so its rows of that file become shared.
     pub fn touched_by_other(&mut self, path: &Path) {
+        let key = path_key(path);
         if self.is_turn_running() {
-            self.others.insert(path_key(path));
+            self.others.insert(key);
+            return;
+        }
+        let Some((i, at)) = self.ended else { return };
+        if at.elapsed() > LATE {
+            return;
+        }
+        if let Some(Item::Changes { files, .. }) = self.items.get_mut(i) {
+            let hit = HashSet::from([key]);
+            for f in files
+                .iter_mut()
+                .filter(|f| !f.rejected && names(&hit, &path_key(&f.path)))
+            {
+                f.attributed = Some(false);
+                f.shared = true;
+                self.dirty.insert(i);
+            }
         }
     }
 
@@ -461,9 +514,12 @@ impl Thread {
             }
             None => (self.turn_changes(), None),
         };
-        if !files.is_empty() {
-            self.push(Item::Changes { files, checkpoint });
-        }
+        self.ended = (!files.is_empty()).then(|| {
+            (
+                self.push(Item::Changes { files, checkpoint }),
+                std::time::Instant::now(),
+            )
+        });
         self.push(Item::TurnEnd { stop });
         self.turn_start = None;
     }
@@ -471,18 +527,31 @@ impl Thread {
     /// The checkpoint diff as Changes rows; a file AtomaCode wrote for the agent is `ours`.
     /// The diff holds every writer's changes, so a file only other threads or the user
     /// touched is left out, and one that nothing ties to this thread alone (a shell command,
-    /// another program, or this thread and another actor both) is listed unattributed.
+    /// another program, or this thread and another actor both) is listed unattributed. So is
+    /// one whose last text from this thread (AtomaCode's write, or a reported diff of the
+    /// whole file) isn't what the checkpoint holds: something else wrote over it.
     fn checkpoint_changes(&mut self, t: crate::checkpoint::Turn) -> Vec<FileChange> {
         let writes = std::mem::take(&mut self.writes);
-        let ours: HashSet<String> = writes.iter().map(|w| path_key(&w.path)).collect();
         let own = self.own_paths(&writes);
+        let from = self.turn_start.unwrap_or(self.items.len());
+        // Each file's last reported diff in the turn.
+        let mut diffs = std::collections::HashMap::new();
+        for item in &self.items[from.min(self.items.len())..] {
+            if let Item::Tool { call } = item {
+                for c in &call.content {
+                    if let ToolCallContent::Diff(d) = c {
+                        diffs.insert(path_key(&d.path), d);
+                    }
+                }
+            }
+        }
         t.files
             .into_iter()
             .filter_map(|f| {
                 let key = path_key(&f.path);
                 let mine = own.contains(&key);
-                let other = self.others.contains(&key);
-                if other && !mine {
+                let shared = names(&self.others, &key);
+                if shared && !mine {
                     return None;
                 }
                 let as_text = |b: &Option<Vec<u8>>| match b {
@@ -491,15 +560,29 @@ impl Thread {
                 };
                 let (before, after) = (as_text(&f.before), as_text(&f.after));
                 let binary = before.is_none() || after.is_none();
+                let ours = writes.iter().find(|w| path_key(&w.path) == key);
+                let now = after.as_ref().and_then(|a| a.as_deref());
+                let overwritten = match (ours, diffs.get(&key)) {
+                    (Some(w), _) => f.after.as_deref() != Some(w.after.as_bytes()),
+                    // No old text (a new file, or a whole write), or the whole old file.
+                    (None, Some(d))
+                        if d.old_text.is_none()
+                            || d.old_text.as_deref().map(str::as_bytes) == f.before.as_deref() =>
+                    {
+                        now.map(lf) != Some(lf(&d.new_text))
+                    }
+                    _ => false,
+                };
                 Some(FileChange {
-                    ours: ours.contains(&key),
+                    ours: ours.is_some(),
                     deleted: f.after.is_none(),
                     before: before.flatten(),
                     after: after.flatten().unwrap_or_default(),
                     path: f.path,
                     rejected: false,
                     binary,
-                    attributed: Some(mine && !other),
+                    attributed: Some(mine && !shared && !overwritten),
+                    shared,
                 })
             })
             .collect()
@@ -520,6 +603,7 @@ impl Thread {
                 binary: false,
                 deleted: false,
                 attributed: Some(true),
+                shared: false,
             }),
         }
     }
@@ -549,13 +633,15 @@ impl Thread {
                         binary: false,
                         deleted: false,
                         attributed: Some(true),
+                        shared: false,
                     }),
                 }
             }
         }
         files.retain(|f| f.before.as_deref() != Some(f.after.as_str()));
         for f in &mut files {
-            f.attributed = Some(!self.others.contains(&path_key(&f.path)));
+            f.shared = names(&self.others, &path_key(&f.path));
+            f.attributed = Some(!f.shared);
         }
         files
     }
@@ -1009,12 +1095,18 @@ mod tests {
         // Outside a turn, nothing is recorded.
         t.touched_by_other(&p("a.luau"));
         t.begin_turn("go", None);
-        t.record_write(&p("a.luau"), Some("a1\n".into()), "a2\n");
+        // Every file holds "new\n" at the turn's end.
+        t.record_write(&p("a.luau"), Some("a1\n".into()), "new\n");
+        // Something else wrote over this one after AtomaCode wrote it for the thread.
+        t.record_write(&p("w.luau"), Some("old\n".into()), "w2\n");
         let mut edit = ToolCall::new("t1", "Edit");
         edit.kind = ToolKind::Edit;
-        edit.content = vec![ToolCallContent::Diff(
-            Diff::new(p("b.luau"), "b2\n").old_text("b1\n".to_string()),
-        )];
+        edit.content = vec![
+            ToolCallContent::Diff(Diff::new(p("b.luau"), "b2\n").old_text("b1\n".to_string())),
+            // Whole-file diffs: one the file still holds (line ends aside), one it doesn't.
+            ToolCallContent::Diff(Diff::new(p("e.luau"), "new\r\n").old_text("old\n".to_string())),
+            ToolCallContent::Diff(Diff::new(p("d.luau"), "d2\n")),
+        ];
         edit.locations = vec![ToolCallLocation::new(p("m.luau"))];
         t.apply(SessionUpdate::ToolCall(edit));
         // A read's location changes nothing.
@@ -1024,11 +1116,15 @@ mod tests {
         t.apply(SessionUpdate::ToolCall(read));
         let mut told = t.take_touched();
         told.sort();
-        assert_eq!(told, [p("a.luau"), p("b.luau"), p("m.luau")]);
+        assert_eq!(
+            told,
+            ["a.luau", "b.luau", "d.luau", "e.luau", "m.luau", "w.luau"].map(p)
+        );
         assert!(t.take_touched().is_empty());
-        // Another thread wrote o.luau, and b.luau too.
+        // Another thread wrote o.luau, and b.luau too; the user renamed the folder dir.
         t.touched_by_other(&p("o.luau"));
         t.touched_by_other(&p("b.luau"));
+        t.touched_by_other(&p("dir"));
         let diff = |n: &str, before: Option<&str>| FileDiff {
             path: p(n),
             before: before.map(|b| b.as_bytes().to_vec()),
@@ -1037,10 +1133,14 @@ mod tests {
         let files = [
             "a.luau",
             "b.luau",
+            "d.luau",
+            "dir/f.luau",
+            "e.luau",
             "m.luau",
             "o.luau",
             "r.luau",
             "shell.out",
+            "w.luau",
         ]
         .map(|n| diff(n, (n != "shell.out").then_some("old\n")))
         .to_vec();
@@ -1058,23 +1158,42 @@ mod tests {
             .iter()
             .map(|f| {
                 let name = f.path.file_name().unwrap().to_string_lossy().into_owned();
-                (name, f.is_own(), f.ours)
+                (name, f.is_own(), f.ours, f.shared)
             })
             .collect();
-        let row = |n: &str, own, ours| (n.to_owned(), own, ours);
+        let row = |n: &str, own, ours, shared| (n.to_owned(), own, ours, shared);
         assert_eq!(
             got,
             [
-                row("a.luau", true, true),
-                row("b.luau", false, false),
-                row("m.luau", true, false),
-                row("r.luau", false, false),
-                row("shell.out", false, false),
+                row("a.luau", true, true, false),
+                row("b.luau", false, false, true),
+                row("d.luau", false, false, false),
+                row("e.luau", true, false, false),
+                row("m.luau", true, false, false),
+                row("r.luau", false, false, false),
+                row("shell.out", false, false, false),
+                row("w.luau", false, true, false),
             ]
         );
+        // Another thread's report of a.luau heard just after the turn: it is shared now.
+        let n = t.items.len() - 2;
+        t.dirty.clear();
+        t.touched_by_other(&p("a.luau"));
+        let Item::Changes { files, .. } = &t.items[n] else {
+            panic!()
+        };
+        assert!(!files[0].is_own() && files[0].shared);
+        assert!(t.dirty.contains(&n));
+        // Once that is long ago, a report changes nothing.
+        t.ended = t.ended.map(|(i, at)| (i, at - LATE - LATE));
+        t.touched_by_other(&p("m.luau"));
+        let Item::Changes { files, .. } = &t.items[n] else {
+            panic!()
+        };
+        assert!(files[4].is_own());
         // The next turn starts with no one else's files.
         t.begin_turn("again", None);
-        assert!(t.others.is_empty());
+        assert!(t.others.is_empty() && t.ended.is_none());
     }
 
     /// A thread saved before attribution: AtomaCode's own writes, and every row of a turn

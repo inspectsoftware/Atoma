@@ -211,9 +211,10 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Apply to folder is all or nothing.** If the folder changed in the same lines since the worktree was made, nothing applies and the message says so; there is no 3-way merge.
 - **Reject hunk** is offered for text files that existed before and after the turn, and only for the thread's own files. Created, deleted, binary and not-attributed files are rejected whole.
 - **The Changes card lists only the thread's own changes, plus rows marked not attributed** (ADR 0016, amended 2026-11-16, user study item B6). Fixed 2026-11-16: before, the card and Restore all took the turn's whole checkpoint diff as the thread's, so with two threads in one folder, Restore all on one put back the other's edits and deleted a file the user had made [found by a tester's git replay; the test `restore_all_takes_back_only_this_threads_changes` covers it]. Limits:
-  - **What an agent changes with a shell command is not attributed:** ACP doesn't say which files a command wrote. Such files are listed apart, Restore all leaves them, and Reject file asks first.
-  - **Only saves and Replace all in AtomaCode count as the user's.** A file the user changes in another program, or through the Files tree or Source control, during a turn shows as not attributed (never left out, never put back without asking).
-  - **A write another thread reports in the same frame a turn ends** can be heard too late, and shows as not attributed for that turn.
+  - **What an agent changes with a shell command is not attributed:** ACP doesn't say which files a command wrote. Such files are listed apart. Restore all puts them back only when the user ticks them on its sheet, where they are named, and Reject file asks first. A new one goes to the Recycle Bin, not away for good (amendment B6 follow-up).
+  - **A file the user changes in another program** during a turn is not attributed, and is offered on Restore all's sheet with the command files: AtomaCode can't tell the two apart. Saves, Replace all, the Files tree and Save as in AtomaCode count as the user's.
+  - **An outside write, during the turn, to a file the thread also edited is caught only when AtomaCode wrote that file, or the thread's last reported diff of it was of the whole file** (the checkpoint's after then differs from the thread's text). After a snippet diff it isn't seen, the row stays the thread's own, and Restore all would put the file back, dropping that write [from the code; not seen with a real agent].
+  - **A report heard more than 10 s after a turn ended** doesn't change that turn's rows. Within 10 s it marks them shared, so the order the panel polls threads in doesn't matter (test `a_report_heard_as_the_turn_ends_still_counts`).
   - **An 8.3 short path or a symlinked folder** compares as a different file, so its row shows as not attributed.
   - **Rows saved before 2026-11-16:** a checkpoint row AtomaCode didn't write for the agent loads as not attributed.
 - **Checkpoints skip symlinks and submodules,** and record every file as `100644` on Windows. Restore writes content only.
@@ -287,7 +288,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Not run with real Claude, Codex or Gemini yet.**
   - What has run: the in-process fake agent in tests, and the S1 spike's custom agent in the release build.
   - The real run is M5c's manual check, which also finishes S1.
-- **Without checkpoints, the Changes card misses what an agent changes from a shell command.** It lists AtomaCode's own writes for the agent and the diffs the agent reports in its tool calls. With M10's git checkpoints those files show, as not attributed (ADR 0016, amended 2026-11-16).
+- **Without checkpoints, the Changes card misses what an agent changes from a shell command.** It lists AtomaCode's own writes for the agent and the diffs the agent reports in its tool calls. With M10's git checkpoints those files show, as not attributed, and Restore all can put them back when the user ticks them (ADR 0016, amended 2026-11-16).
 - **An agent-reported diff may hold only the edited snippet, not the whole file** [H: not seen yet with a real agent].
   - Then the card's diff shows the snippet only.
   - `Reject file` refuses it, because the file never equals the snippet. That is safe, but it isn't useful.

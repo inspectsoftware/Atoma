@@ -278,9 +278,11 @@ pub struct App {
     bottom_h: f32,
     /// The Replace all confirmation (§4.23) while open: (matches, files).
     confirm_replace: Option<(usize, usize)>,
-    /// `Reject file`'s confirmation (§4.26) while open: (item, file, name, created,
-    /// attributed).
-    confirm_reject: Option<(usize, usize, String, bool, bool)>,
+    /// `Reject file`'s or Restore all's confirmation (§4.26) while open: (item, file, name,
+    /// created, attributed, the unclaimed files Restore all can also put back, whether it
+    /// will).
+    #[allow(clippy::type_complexity)]
+    confirm_reject: Option<(usize, usize, String, bool, bool, Vec<String>, bool)>,
     /// The Delete confirmation (§4.32) while open: what goes to the Recycle Bin.
     confirm_delete: Option<PathBuf>,
     /// The trust question is open (§4.22): after a folder the user was never asked about
@@ -316,9 +318,9 @@ const SETTINGS_PANEL: [f32; 2] = [920.0, 680.0];
 
 /// Where deleted files go, by its name on this OS.
 #[cfg(windows)]
-const BIN: &str = "Recycle Bin";
+pub(crate) const BIN: &str = "Recycle Bin";
 #[cfg(not(windows))]
-const BIN: &str = "Trash";
+pub(crate) const BIN: &str = "Trash";
 
 const INFO_STATUS: Duration = Duration::from_secs(3);
 const ERROR_STATUS: Duration = Duration::from_secs(4);
@@ -1351,7 +1353,12 @@ impl App {
                     name,
                     created,
                     attributed,
-                } => self.confirm_reject = Some((item, file, name, created, attributed)),
+                    also,
+                } => {
+                    let with_also = file == crate::agent_ui::EVERY_FILE;
+                    self.confirm_reject =
+                        Some((item, file, name, created, attributed, also, with_also));
+                }
                 PanelEvent::ConfirmDelete { path, title } => {
                     self.confirm_thread = Some((path, title));
                 }
@@ -3709,8 +3716,12 @@ impl App {
     }
 
     /// The tree reads these paths again now, rather than when the watcher reports them, and
-    /// shows `show`.
+    /// shows `show`. Every caller is a change the user made (the Files tree, Save as), so a
+    /// running agent turn doesn't claim these paths (ADR 0016, amended 2026-11-16).
     fn files_changed(&mut self, paths: &[PathBuf], show: Option<&Path>) {
+        for p in paths {
+            self.editors.user_wrote(p);
+        }
         if let Some(f) = self.folder.as_mut() {
             f.files.on_changed(paths);
             if let Some(p) = show {
@@ -4752,53 +4763,138 @@ impl App {
         }
     }
 
-    /// `Reject file`'s confirmation (§4.26 Changes card), in the agent window.
+    /// `Reject file`'s and Restore all's confirmation (§4.26 Changes card), in the agent
+    /// window.
     fn confirm_reject_ui(&mut self, ctx: &egui::Context) {
-        let Some((item, file, name, created, attributed)) = self.confirm_reject.clone() else {
+        use crate::agent_ui::{ALL_FILES, EVERY_FILE};
+        let Some((item, file, name, created, attributed, also, mut with_also)) =
+            self.confirm_reject.clone()
+        else {
             return;
         };
-        // ADR 0016, amended 2026-11-16: a file nothing ties to this thread alone says so.
-        let (title, body) = if file == crate::agent_ui::ALL_FILES {
+        let restore = file == ALL_FILES || file == EVERY_FILE;
+        let count = |n: usize| format!("{n} {}", if n == 1 { "file" } else { "files" });
+        // ADR 0016, amended 2026-11-16: a file nothing ties to this thread alone says so,
+        // and one it may not have made goes to the bin, never away for good.
+        let unclaimed = format!(
+            "No other thread and no edit of yours in AtomaCode touched them during the turn: \
+             most likely a command this thread ran changed them, but another program may have. \
+             New ones go to the {BIN}."
+        );
+        let (title, body, verb) = if file == EVERY_FILE {
+            (
+                format!(
+                    "Put back {} not attributed to this thread?",
+                    count(also.len())
+                ),
+                format!(
+                    "{unclaimed} Files changed since the turn are left as they are. The \
+                     conversation stays."
+                ),
+                "Put back".to_owned(),
+            )
+        } else if restore {
             (
                 format!("Restore this thread's {name} to before this turn?"),
                 "Files changed since the turn, and files not attributed to this thread, are \
-                 left as they are. The conversation stays.",
+                 left as they are. The conversation stays."
+                    .to_owned(),
+                "Restore".to_owned(),
             )
         } else if created && !attributed {
             (
-                format!("Delete {name}?"),
-                "It appeared during this turn, but AtomaCode can't tell that this thread \
-                 created it: a command it ran, another program, another thread or you may \
-                 have. Deleting it can't be undone here.",
+                format!("Move {name} to the {BIN}?"),
+                format!(
+                    "It appeared during this turn, but AtomaCode can't tell that this thread \
+                     created it: a command it ran, another program, another thread or you may \
+                     have. It goes to the {BIN}, where you can restore it."
+                ),
+                format!("Move to {BIN}"),
             )
         } else if !attributed {
             (
                 format!("Put {name} back to before this turn?"),
                 "It changed during this turn, but AtomaCode can't tell that this thread \
                  changed it, or only this thread: a command it ran, another program, another \
-                 thread or you may have. Every change made to it during the turn goes.",
+                 thread or you may have. Every change made to it during the turn goes."
+                    .to_owned(),
+                "Reject".to_owned(),
             )
         } else if created {
             (
                 format!("Delete {name}?"),
-                "The agent created it in this turn.",
+                "The agent created it in this turn.".to_owned(),
+                "Reject".to_owned(),
             )
         } else {
             (
                 format!("Reject the agent's changes to {name}?"),
-                "It goes back to how it was before this turn.",
+                "It goes back to how it was before this turn.".to_owned(),
+                "Reject".to_owned(),
             )
         };
-        let verb = if file == crate::agent_ui::ALL_FILES {
-            "Restore"
-        } else {
-            "Reject"
+        let label = if restore { "Restore" } else { "Reject" };
+        // Enter doesn't put back files that may not be the thread's.
+        let enter = !with_also;
+        let names = |ui: &mut Ui| {
+            for n in also.iter().take(6) {
+                ui.label(RichText::new(n).color(theme::TEXT_CODE()));
+            }
+            if also.len() > 6 {
+                ui.label(
+                    RichText::new(format!("and {} more", also.len() - 6)).color(theme::TEXT_CODE()),
+                );
+            }
         };
-        if let Some(reject) = confirm_sheet(ctx, "reject-sheet", verb, &title, body, verb) {
-            self.confirm_reject = None;
-            if reject {
-                let ev = self.agent.reject(item, file, &mut self.editors);
-                self.panel_events(ev);
+        let extra = |ui: &mut Ui| {
+            if file == EVERY_FILE {
+                ui.add_space(6.0);
+                names(ui);
+            } else if restore && !also.is_empty() {
+                // The explicit second choice: never put back silently.
+                ui.add_space(10.0);
+                ui.checkbox(
+                    &mut with_also,
+                    format!(
+                        "Also put back {} not attributed to this thread:",
+                        count(also.len())
+                    ),
+                );
+                names(ui);
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&unclaimed)
+                        .font(theme::ui_font(12.0))
+                        .color(theme::TEXT_MUTED()),
+                );
+            }
+        };
+        let answer = sheet_with(
+            ctx,
+            "reject-sheet",
+            label,
+            (&title, &body),
+            (&verb, "Cancel"),
+            enter,
+            extra,
+        );
+        match answer {
+            None => {
+                if let Some(s) = &mut self.confirm_reject {
+                    s.6 = with_also;
+                }
+            }
+            Some(yes) => {
+                self.confirm_reject = None;
+                if yes {
+                    let file = match restore {
+                        true if with_also => EVERY_FILE,
+                        true => ALL_FILES,
+                        false => file,
+                    };
+                    let ev = self.agent.reject(item, file, &mut self.editors);
+                    self.panel_events(ev);
+                }
             }
         }
     }
@@ -5334,6 +5430,27 @@ fn sheet(
     (confirm, cancel): (&str, &str),
     enter_confirms: bool,
 ) -> Option<bool> {
+    sheet_with(
+        ctx,
+        id,
+        label,
+        (title, body),
+        (confirm, cancel),
+        enter_confirms,
+        |_| {},
+    )
+}
+
+/// [`sheet`] with `extra` drawn under the body (a list of files, a checkbox).
+fn sheet_with(
+    ctx: &egui::Context,
+    id: &str,
+    label: &str,
+    (title, body): (&str, &str),
+    (confirm, cancel): (&str, &str),
+    enter_confirms: bool,
+    extra: impl FnOnce(&mut Ui),
+) -> Option<bool> {
     let id = Id::unique(id);
     let frame = Frame::NONE
         .fill(theme::BG_SURFACE())
@@ -5358,6 +5475,7 @@ fn sheet(
             );
             ui.add_space(8.0);
             ui.label(RichText::new(body).color(theme::TEXT_SECONDARY()));
+            extra(ui);
             ui.add_space(20.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -5651,6 +5769,22 @@ mod tests {
         assert_eq!(frame(Some(Key::Escape), false), Some(false));
         assert_eq!(frame(None, true), None);
         assert_eq!(frame(Some(Key::Enter), true), Some(true));
+        // Restore all's sheet draws its file list and checkbox under the body.
+        let mut drawn = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let extra = |ui: &mut Ui| drawn = ui.checkbox(&mut true, "Also").rect.height() > 0.0;
+            let _ = sheet_with(
+                ui.ctx(),
+                "r",
+                "Restore",
+                ("T", "B"),
+                ("Restore", "Cancel"),
+                false,
+                extra,
+            );
+        });
+        out.textures_delta.clear();
+        assert!(drawn);
     }
 
     #[test]
