@@ -38,12 +38,24 @@ pub struct Meta {
     /// The worktree's first checkpoint: its work is the diff from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_base: Option<String>,
+    /// The worktree's checkpoint last applied to the folder (Apply to folder). `None` before
+    /// the first Apply, and in files written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_applied: Option<String>,
 }
 
 impl Meta {
     /// Where the agent works: its worktree, or the folder.
     pub fn work_folder(&self) -> &Path {
         self.worktree.as_deref().unwrap_or(&self.folder)
+    }
+
+    /// What the worktree's work not yet in the folder is measured from: the last Apply, or
+    /// the worktree's base.
+    pub fn worktree_from(&self) -> Option<&str> {
+        self.worktree_applied
+            .as_deref()
+            .or(self.worktree_base.as_deref())
     }
 }
 
@@ -242,8 +254,8 @@ impl Item {
 enum Line {
     /// Item `set` now has this state.
     Set { set: usize, item: Box<Item> },
-    /// The thread's fields changed (the session id, the mode).
-    Meta { meta: Meta },
+    /// The thread's fields changed (the session id, the mode, the worktree's base).
+    Meta { meta: Box<Meta> },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -319,6 +331,7 @@ impl Thread {
                 mode: None,
                 worktree: None,
                 worktree_base: None,
+                worktree_applied: None,
             },
             items: Vec::new(),
             turn_start: None,
@@ -354,7 +367,7 @@ impl Thread {
                 Ok(Line::Set { set, item }) => {
                     by_index.insert(set, *item);
                 }
-                Ok(Line::Meta { meta: m }) => meta = m,
+                Ok(Line::Meta { meta: m }) => meta = *m,
                 Err(_) => skipped += 1,
             }
         }
@@ -662,6 +675,14 @@ impl Thread {
             Some((w, b)) => (Some(w), Some(b)),
             None => (None, None),
         };
+        self.meta.worktree_applied = None;
+        self.meta_dirty = true;
+    }
+
+    /// The worktree's checkpoint `commit` was applied to the folder: the next Apply and
+    /// Remove measure from it (ADR 0016, amended 2026-11-16).
+    pub fn set_applied(&mut self, commit: String) {
+        self.meta.worktree_applied = Some(commit);
         self.meta_dirty = true;
     }
 
@@ -869,7 +890,7 @@ impl Thread {
             out.push('\n');
         } else if self.meta_dirty {
             out += &line(&Line::Meta {
-                meta: self.meta.clone(),
+                meta: Box::new(self.meta.clone()),
             })?;
             out.push('\n');
         }
@@ -1295,6 +1316,32 @@ mod tests {
         assert_eq!(back.meta, t.meta);
         assert_eq!(back.items, t.items);
         assert_eq!(Thread::list(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR 0016, amended 2026-11-16: the snapshot last applied from a worktree is kept, and a
+    /// file from before it was (no `worktree_applied`) measures from the worktree's base.
+    #[test]
+    fn the_applied_worktree_base_round_trips() {
+        let dir = temp_dir("applied");
+        let mut t = Thread::new("claude", Path::new("/p"), Some(&dir));
+        t.begin_turn("go", None);
+        t.end_turn(Ok(StopReason::EndTurn), None);
+        t.set_worktree(Some((PathBuf::from("/wt/x"), "base1".into())));
+        t.flush().unwrap();
+        let path = t.file().unwrap().to_path_buf();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("worktree_applied"), "{text}");
+        let (old, _) = Thread::load(&path).unwrap();
+        assert_eq!(old.meta.worktree_from(), Some("base1"));
+        t.set_applied("applied2".into());
+        t.flush().unwrap();
+        let (back, _) = Thread::load(&path).unwrap();
+        assert_eq!(back.meta.worktree_applied.as_deref(), Some("applied2"));
+        assert_eq!(back.meta.worktree_from(), Some("applied2"));
+        // Removing the worktree forgets both.
+        t.set_worktree(None);
+        assert_eq!(t.meta.worktree_from(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

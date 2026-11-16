@@ -64,6 +64,14 @@ pub enum PanelEvent {
     Save(PathBuf),
     /// `Delete thread…` was picked: ask first, then call [`AgentPanel::delete_thread`].
     ConfirmDelete { path: PathBuf, title: String },
+    /// The worktree strip's `Remove`: ask first, then call
+    /// [`AgentPanel::remove_worktree_confirmed`] (ADR 0016, amended 2026-11-16).
+    ConfirmRemoveWorktree {
+        /// Files that differ in the worktree from what was last applied (or its base).
+        unapplied: usize,
+        /// Apply to folder ran before, so `unapplied` counts from it.
+        applied_before: bool,
+    },
     /// Esc in the composer with no turn running: back to the editor.
     FocusEditor,
     /// `Reject file` was clicked on a file that still matches the agent's text, or Restore
@@ -811,33 +819,108 @@ impl AgentPanel {
         }
     }
 
-    /// `Apply to folder`: the worktree's changes since its base, as one patch.
-    fn apply_worktree(&mut self, out: &mut Vec<PanelEvent>) {
-        let Some(s) = &self.session else { return };
-        let m = &s.thread.meta;
-        let (Some(work), Some(base)) = (&m.worktree, &m.worktree_base) else {
-            return;
-        };
-        out.push(match crate::worktree::apply(&m.folder, work, base, &m.id) {
-            Ok(0) => PanelEvent::Status("The worktree has no changes to apply".into(), false),
-            Ok(n) => PanelEvent::Status(
-                format!(
-                    "Applied {n} {} from the worktree",
-                    if n == 1 { "file" } else { "files" }
-                ),
-                false,
-            ),
-            Err(e) => PanelEvent::Status(e, true),
-        });
+    /// The worktree strip's buttons run git: in a folder that isn't trusted they ask the
+    /// trust question instead (ADR 0007, amended 2026-11-15). `true` when they may run.
+    fn worktree_git(&self, what: &str, out: &mut Vec<PanelEvent>) -> bool {
+        if !self.trusted {
+            let text = format!("Trust this folder to {what}: it runs git.");
+            out.push(PanelEvent::Status(text, false));
+            out.push(PanelEvent::AskTrust);
+        }
+        self.trusted
     }
 
-    /// `Remove`: deletes the worktree; the thread's history stays readable, and a new
-    /// thread starts in the folder.
+    /// `Apply to folder`: the worktree's changes since the last Apply (or its base), as one
+    /// patch; what was applied is then the base (ADR 0016, amended 2026-11-16). `true` when
+    /// it applied, or there was nothing new to.
+    fn apply_worktree(&mut self, out: &mut Vec<PanelEvent>) -> bool {
+        if self.running() || !self.worktree_git("apply the worktree", out) {
+            return false;
+        }
+        let Some(s) = &mut self.session else {
+            return false;
+        };
+        let m = &s.thread.meta;
+        let (Some(work), Some(from)) = (&m.worktree, m.worktree_from()) else {
+            return false;
+        };
+        let again = m.worktree_applied.is_some();
+        let from = from.to_owned();
+        match crate::worktree::apply(&m.folder, work, &from, &m.id) {
+            Ok((n, now)) => {
+                if now != from {
+                    s.thread.set_applied(now);
+                    if let Err(e) = s.thread.flush() {
+                        out.push(PanelEvent::Log(Level::Error, e));
+                    }
+                }
+                let text = match n {
+                    0 if again => "Nothing new to apply since the last Apply".to_owned(),
+                    0 => "The worktree has no changes to apply".to_owned(),
+                    1 => "Applied 1 file from the worktree".to_owned(),
+                    n => format!("Applied {n} files from the worktree"),
+                };
+                out.push(PanelEvent::Status(text, false));
+                true
+            }
+            Err(e) => {
+                out.push(PanelEvent::Status(e, true));
+                false
+            }
+        }
+    }
+
+    /// `Remove` on the worktree strip: asks first, saying how many files would go unapplied.
+    /// A worktree whose folder was deleted by hand is forgotten at once; one that can't be
+    /// read stays, and the status says why.
+    fn ask_remove_worktree(&mut self, out: &mut Vec<PanelEvent>) {
+        if self.running() || !self.worktree_git("remove the worktree", out) {
+            return;
+        }
+        let Some(s) = &self.session else { return };
+        let m = &s.thread.meta;
+        let (Some(work), Some(from)) = (&m.worktree, m.worktree_from()) else {
+            return;
+        };
+        if !work.exists() {
+            self.remove_worktree(out);
+            return;
+        }
+        match crate::worktree::unapplied(work, from, &m.id) {
+            Ok(unapplied) => out.push(PanelEvent::ConfirmRemoveWorktree {
+                unapplied,
+                applied_before: m.worktree_applied.is_some(),
+            }),
+            Err(e) => out.push(PanelEvent::Status(
+                format!("Couldn't read the worktree, so it stays: {e}"),
+                true,
+            )),
+        }
+    }
+
+    /// The Remove sheet's answer: `Remove worktree`, or `Apply, then remove` (`apply`
+    /// first; nothing is removed if that fails).
+    pub fn remove_worktree_confirmed(&mut self, apply: bool) -> Vec<PanelEvent> {
+        let mut out = Vec::new();
+        if self.running() || !self.worktree_git("remove the worktree", &mut out) {
+            self.note(&out);
+            return out;
+        }
+        if !apply || self.apply_worktree(&mut out) {
+            self.remove_worktree(&mut out);
+        }
+        self.note(&out);
+        out
+    }
+
+    /// Deletes the worktree; the thread's history stays readable, and a new thread starts
+    /// in the folder.
     fn remove_worktree(&mut self, out: &mut Vec<PanelEvent>) {
         let Some(s) = &mut self.session else { return };
         let Some(work) = s.thread.meta.worktree.clone() else {
             return;
         };
+        let gone = !work.exists();
         let folder = s.thread.meta.folder.clone();
         // Only this thread's agent stops; background threads keep running.
         if s.is_live() {
@@ -853,7 +936,12 @@ impl AgentPanel {
                 }
                 let agent = self.current.clone();
                 self.new_thread(&agent, out);
-                out.push(PanelEvent::Status("Removed the worktree".into(), false));
+                let text = if gone {
+                    "The worktree's folder was already gone; the thread forgets it"
+                } else {
+                    "Removed the worktree"
+                };
+                out.push(PanelEvent::Status(text.into(), false));
             }
             Err(e) => out.push(PanelEvent::Status(
                 format!("Couldn't remove the worktree: {e}"),
@@ -1727,7 +1815,10 @@ impl AgentPanel {
                                 PillKind::Ghost
                             };
                             if paint::pill(ui, "Remove", kind, PillSize::Inline)
-                                .on_hover_text("Delete the worktree and its files")
+                                .on_hover_text(
+                                    "Delete the worktree and its files; asks first, saying \
+                                     what isn't applied yet",
+                                )
                                 .clicked()
                                 && !running
                             {
@@ -1735,7 +1826,8 @@ impl AgentPanel {
                             }
                             if paint::pill(ui, "Apply to folder", kind, PillSize::Inline)
                                 .on_hover_text(
-                                    "Bring the worktree's changes into this folder, all or nothing",
+                                    "Bring the worktree's changes since the last Apply into this \
+                                     folder, all or nothing",
                                 )
                                 .clicked()
                                 && !running
@@ -1855,8 +1947,10 @@ impl AgentPanel {
                 }
             }
             Click::NewWorktreeThread(id) => self.new_worktree_thread(&id, out),
-            Click::ApplyWorktree => self.apply_worktree(out),
-            Click::RemoveWorktree => self.remove_worktree(out),
+            Click::ApplyWorktree => {
+                self.apply_worktree(out);
+            }
+            Click::RemoveWorktree => self.ask_remove_worktree(out),
             Click::RejectHunk(item, file, hunk) => {
                 out.push(PanelEvent::RejectHunk { item, file, hunk });
             }
@@ -4273,6 +4367,154 @@ mod tests {
         let out = p.delete_thread(&checkpointed);
         assert!(!checkpointed.exists(), "{out:?}");
         assert!(!crate::checkpoint::ref_on_disk(&folder, &id));
+        window(&ctx, &mut p, &mut e);
+        let _ = std::fs::remove_dir_all(&state);
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    /// ADR 0016, amended 2026-11-16: Apply to folder moves the worktree's base, which the
+    /// thread file keeps, so it works every time; Remove asks first and removes nothing
+    /// until answered, `Apply, then remove` applies first; neither runs during a turn or in
+    /// a folder that isn't trusted; a worktree deleted by hand is forgotten.
+    #[test]
+    fn worktree_apply_moves_its_base_and_remove_asks_first() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("wt-strip");
+        let git = |args: &[&str]| crate::git::run(&folder, args, None).unwrap();
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "t@example.com"]);
+        std::fs::write(folder.join("a.luau"), "a\n").unwrap();
+        git(&["add", "a.luau"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let state =
+            std::env::temp_dir().join(format!("atomacode-wt-strip-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        let dir = threads_dir(&state, &folder);
+        let made = |p: &mut AgentPanel| {
+            let mut t = Thread::new("claude", &folder, Some(&dir));
+            // A thread with no items isn't written.
+            t.begin_turn("task", None);
+            t.end_turn(Ok(StopReason::EndTurn), None);
+            let wts = state.join("worktrees");
+            let (work, base) = crate::worktree::create(&folder, &wts, &t.meta.id).unwrap();
+            t.set_worktree(Some((work.clone(), base)));
+            t.flush().unwrap();
+            p.session = Some(Session::new(t));
+            work
+        };
+        let status = |text: &str, error: bool| PanelEvent::Status(text.into(), error);
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state.clone()));
+        p.set_trusted(true);
+        let mut e = Editors::new();
+        let mut click = |p: &mut AgentPanel, c: Click| {
+            let mut out = Vec::new();
+            p.apply(c, &ctx, &mut e, &mut out);
+            out
+        };
+
+        // Apply, then Apply again after another turn: each sends what is new.
+        let work = made(&mut p);
+        std::fs::write(work.join("a.luau"), "a\nb\n").unwrap();
+        let out = click(&mut p, Click::ApplyWorktree);
+        assert_eq!(out, [status("Applied 1 file from the worktree", false)]);
+        let file = p
+            .session
+            .as_ref()
+            .unwrap()
+            .thread
+            .file()
+            .unwrap()
+            .to_path_buf();
+        let (back, _) = Thread::load(&file).unwrap();
+        let applied = back
+            .meta
+            .worktree_applied
+            .clone()
+            .expect("the new base is saved");
+        assert_eq!(back.meta.worktree_from(), Some(applied.as_str()));
+        let out = click(&mut p, Click::ApplyWorktree);
+        assert_eq!(
+            out,
+            [status("Nothing new to apply since the last Apply", false)]
+        );
+        std::fs::write(work.join("a.luau"), "a\nb\nc\n").unwrap();
+        let out = click(&mut p, Click::ApplyWorktree);
+        assert_eq!(out, [status("Applied 1 file from the worktree", false)]);
+        assert_eq!(std::fs::read(folder.join("a.luau")).unwrap(), b"a\nb\nc\n");
+
+        // Remove asks, saying what isn't applied, and removes nothing yet.
+        std::fs::write(work.join("new.luau"), "n\n").unwrap();
+        let out = click(&mut p, Click::RemoveWorktree);
+        assert_eq!(
+            out,
+            [PanelEvent::ConfirmRemoveWorktree {
+                unapplied: 1,
+                applied_before: true
+            }]
+        );
+        assert!(work.exists());
+        // `Apply, then remove` applies first.
+        let out = p.remove_worktree_confirmed(true);
+        assert_eq!(out.last(), Some(&status("Removed the worktree", false)));
+        assert_eq!(std::fs::read(folder.join("new.luau")).unwrap(), b"n\n");
+        assert!(!work.exists());
+        assert!(p.session.as_ref().unwrap().thread.meta.worktree.is_none());
+        let (back, _) = Thread::load(&file).unwrap();
+        assert!(back.meta.worktree.is_none() && back.meta.worktree_from().is_none());
+
+        // `Remove worktree` deletes what wasn't applied.
+        let work = made(&mut p);
+        std::fs::write(work.join("lost.luau"), "x\n").unwrap();
+        let out = click(&mut p, Click::RemoveWorktree);
+        assert_eq!(
+            out,
+            [PanelEvent::ConfirmRemoveWorktree {
+                unapplied: 1,
+                applied_before: false
+            }]
+        );
+        let _ = p.remove_worktree_confirmed(false);
+        assert!(!work.exists() && !folder.join("lost.luau").exists());
+
+        // Not during a turn, and not in a folder that isn't trusted.
+        let work = made(&mut p);
+        std::fs::write(work.join("a.luau"), "turn\n").unwrap();
+        p.session.as_mut().unwrap().thread.begin_turn("go", None);
+        assert!(click(&mut p, Click::ApplyWorktree).is_empty());
+        assert!(click(&mut p, Click::RemoveWorktree).is_empty());
+        assert!(p.remove_worktree_confirmed(false).is_empty());
+        let s = p.session.as_mut().unwrap();
+        s.thread.end_turn(Ok(StopReason::EndTurn), None);
+        p.set_trusted(false);
+        for c in [Click::ApplyWorktree, Click::RemoveWorktree] {
+            assert!(click(&mut p, c).contains(&PanelEvent::AskTrust));
+        }
+        assert!(
+            p.remove_worktree_confirmed(false)
+                .contains(&PanelEvent::AskTrust)
+        );
+        assert!(work.exists());
+        assert_eq!(std::fs::read(folder.join("a.luau")).unwrap(), b"a\nb\nc\n");
+
+        // Deleted by hand: Apply says so, and Remove forgets it without asking.
+        p.set_trusted(true);
+        std::fs::remove_dir_all(&work).unwrap();
+        let out = click(&mut p, Click::ApplyWorktree);
+        assert_eq!(out, [status(crate::worktree::GONE, true)]);
+        let out = click(&mut p, Click::RemoveWorktree);
+        assert_eq!(
+            out.last(),
+            Some(&status(
+                "The worktree's folder was already gone; the thread forgets it",
+                false
+            ))
+        );
+        let list = git(&["worktree", "list"]);
+        assert_eq!(String::from_utf8_lossy(&list).lines().count(), 1);
         window(&ctx, &mut p, &mut e);
         let _ = std::fs::remove_dir_all(&state);
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());

@@ -47,7 +47,6 @@ pub struct Checkpoints {
     /// The thread folder inside the repository: `sub/`, or empty for the top.
     prefix: String,
     reference: String,
-    head: Option<String>,
     /// Hashes of unchanged files, by repository path: (size, modified, blob).
     cache: HashMap<String, (u64, SystemTime, String)>,
     /// Whether a ref under `refs/atomacode/` existed when the thread started.
@@ -116,10 +115,6 @@ impl Checkpoints {
         let root = PathBuf::from(lines.next()?.trim());
         let prefix = lines.next().unwrap_or("").trim().to_owned();
         let reference = reference(thread_id);
-        let head = git(&root, &["rev-parse", "--verify", "-q", &reference])
-            .ok()
-            .map(text)
-            .filter(|s| !s.is_empty());
         let had_refs = !git(
             &root,
             &[
@@ -136,7 +131,6 @@ impl Checkpoints {
             root,
             prefix,
             reference,
-            head,
             cache: HashMap::new(),
             had_refs,
         })
@@ -234,19 +228,28 @@ impl Checkpoints {
         .and_then(|_| run_env(&self.root, &["write-tree"], None, &env).map(text));
         let _ = std::fs::remove_file(&index);
         let tree = tree?;
-        if let Some(head) = &self.head
-            && git(&self.root, &["rev-parse", &format!("{head}^{{tree}}")]).map(text)
-                == Ok(tree.clone())
+        // The ref is read each time, not kept: another snapshot of the thread (Apply to
+        // folder takes one, ADR 0016) may have moved it, and a checkpoint that didn't chain
+        // on it would leave that one unreachable for `git gc`.
+        let ref_tree = format!("{}^{{tree}}", self.reference);
+        let head = git(&self.root, &["rev-parse", &self.reference, &ref_tree, "--"])
+            .map(text)
+            .ok()
+            .and_then(|o| {
+                let mut lines = o.lines();
+                Some((lines.next()?.to_owned(), lines.next()?.to_owned()))
+            });
+        if let Some((commit, at)) = &head
+            && *at == tree
         {
-            return Ok(head.clone());
+            return Ok(commit.clone());
         }
         let mut args = vec!["commit-tree", tree.as_str(), "-m", message];
-        if let Some(h) = &self.head {
+        if let Some((h, _)) = &head {
             args.extend(["-p", h.as_str()]);
         }
         let commit = text(run_env(&self.root, &args, None, &IDENTITY)?);
         git(&self.root, &["update-ref", &self.reference, &commit])?;
-        self.head = Some(commit.clone());
         Ok(commit)
     }
 

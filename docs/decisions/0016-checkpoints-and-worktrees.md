@@ -3,6 +3,7 @@
 - Status: **accepted**. The owner chose hidden refs in the user's repository, with a one-time notice and a files-only restore, on 2026-11-14.
 - Amended 2026-11-15: checkpoints and worktree threads run git, so they are off in a folder that isn't trusted (ADR 0007 decision 2, amendment B1). A turn there lists only the changes the agent reported.
 - Amended 2026-11-16: the Changes card, Reject and Restore all act only on the thread's own changes (amendment B6, below), and again the same day after its review (amendment B6 follow-up, below).
+- Amended 2026-11-16: Apply to folder moves the worktree's base, and Remove asks first (amendment agent-02, below).
 - Date: 2026-11-14
 - Decided by: project owner
 - Evidence: roadmap M10; ADR 0010 (the harness, the Changes card); ADR 0014 (git through the CLI).
@@ -35,8 +36,8 @@
 7. **Worktrees (M10b):**
    - **Where and how:** "New thread in a worktree", in the agent menu, makes a detached `git worktree` under AtomaCode's state folder (`worktrees/<thread id>`). The thread's agent works there: its `cwd`, its write boundary and its terminals.
    - **Its base is a checkpoint of the folder as it is now,** not HEAD. The worktree is first made to match it byte for byte, uncommitted files included. So a patch back always matches the folder's real bytes, whatever checkout did to line endings.
-   - **Apply to folder** applies `git diff --binary <base> <now>` with one `git apply`, all or nothing. Nothing is committed: the work lands as uncommitted changes in the folder.
-   - **Remove** deletes the worktree and prunes git's record. The thread's history stays readable, and a new thread starts in the folder.
+   - **Apply to folder** applies `git diff --binary <base> <now>` with one `git apply`, all or nothing. Nothing is committed: the work lands as uncommitted changes in the folder. Since amendment agent-02, `<base>` is the snapshot the last Apply applied.
+   - **Remove** deletes the worktree and prunes git's record. The thread's history stays readable, and a new thread starts in the folder. Since amendment agent-02 it asks first.
 8. **Reject hunk (M10b):** each hunk header of a text file in the Changes card can put that hunk back alone, through the buffer as one undo step, under the same "still holds the agent's text" check. A file whose last hunk goes back counts as rejected. Created, deleted and binary files are whole-file only.
 
 ## Amendment B6 (2026-11-16): only the thread's own changes
@@ -82,6 +83,21 @@ Restore acts on these as follows:
 - A report heard more than 10 s after the turn ended changes nothing. The "changed since the turn" check still refuses a file written after the turn's last checkpoint.
 - An own row's file that the user saves in AtomaCode within 10 s of the turn's end becomes shared too: conservative, as that check would refuse it anyway.
 - An unclaimed file may still be another program's. It is put back only when the user ticks it with its name shown, and a new one goes to the bin.
+
+## Amendment agent-02 (2026-11-16): Apply works every time, Remove asks first
+
+**Why.** A user study found two faults in decision 7, both confirmed from the code:
+- **Apply worked once.** It diffed the worktree's first base against now every time, so a second Apply sent the first one's hunks again, `git apply` refused them, and the thread could never bring more work back.
+- **Remove deleted at once.** One click ran `git worktree remove --force`, deleting work never applied, with no question.
+
+**Decision.**
+1. **The applied snapshot is the new base.** A successful Apply returns the snapshot it applied. The thread keeps it as `worktree_applied` in its file, and the next Apply and Remove measure from it. A thread file without the field (written before) measures from `worktree_base`. With nothing new since, Apply says `Nothing new to apply since the last Apply`.
+2. **Git keeps it.** Apply's snapshot moves the thread's checkpoint ref to it. A snapshot now reads the ref each time instead of keeping the last commit it made itself, so the agent session's next checkpoint chains on the applied one, which stays reachable for `git gc`. Before this, a second `Checkpoints` of the same thread would have moved the ref off it.
+3. **A conflict is unchanged:** a main-folder change in the same lines still fails the whole Apply with the same message, and nothing changes.
+4. **Remove asks first,** in the agent window: `Remove the worktree?`, with how many files differ from the last Apply (or from the base, if it never ran), from a fresh snapshot. Its buttons are `Remove worktree` (danger), `Apply, then remove` (only when something isn't applied) and `Cancel`. Enter answers nothing. `Apply, then remove` removes nothing when the Apply fails.
+5. **Edge cases.** Apply and Remove do nothing while a turn runs. In a folder that isn't trusted both ask the trust question instead (they run git). A worktree whose folder was deleted by hand: Apply says `The worktree is gone`, and Remove forgets it without asking (git's record is pruned). A snapshot that fails opens no question, says why, and removes nothing.
+
+**Limits.** Remove still deletes the worktree with `--force` once confirmed; the count is of files, not hunks. The snapshot for the count runs git on the UI thread for one click, as Apply does.
 
 ## Consequences
 

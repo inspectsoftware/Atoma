@@ -242,6 +242,9 @@ pub struct App {
     agent_save: Option<PathBuf>,
     /// `Delete thread…`'s confirmation while open: the thread's file and title.
     confirm_thread: Option<(PathBuf, String)>,
+    /// The worktree strip's Remove confirmation while open: the files not applied yet, and
+    /// whether Apply to folder ran before.
+    confirm_worktree: Option<(usize, bool)>,
     /// The window icon, for the agent window too.
     icon: std::sync::Arc<egui::IconData>,
     /// The `[agents]` settings problems last shown, so a reload adds no repeated rows.
@@ -410,6 +413,7 @@ impl App {
             main_front: false,
             agent_save: None,
             confirm_thread: None,
+            confirm_worktree: None,
             icon: std::sync::Arc::new(
                 eframe::icon_data::from_png_bytes(crate::ICON).unwrap_or_default(),
             ),
@@ -1372,6 +1376,10 @@ impl App {
                 PanelEvent::ConfirmDelete { path, title } => {
                     self.confirm_thread = Some((path, title));
                 }
+                PanelEvent::ConfirmRemoveWorktree {
+                    unapplied,
+                    applied_before,
+                } => self.confirm_worktree = Some((unapplied, applied_before)),
                 PanelEvent::Save(path) => self.agent_save = Some(path),
                 PanelEvent::RejectHunk { item, file, hunk } => {
                     let ev = self.agent.reject_hunk(item, file, hunk, &mut self.editors);
@@ -2676,6 +2684,7 @@ impl App {
             || self.confirm_replace.is_some()
             || self.confirm_reject.is_some()
             || self.confirm_thread.is_some()
+            || self.confirm_worktree.is_some()
             || self.confirm_delete.is_some()
             || self.disk_conflict.is_some()
         {
@@ -4553,6 +4562,7 @@ impl App {
         self.show_agent = false;
         self.confirm_reject = None;
         self.confirm_thread = None;
+        self.confirm_worktree = None;
     }
 
     /// The agent window (§4.35, ADR 0022): a second OS window drawn from this frame, or a
@@ -4583,6 +4593,7 @@ impl App {
             self.panel_events(events);
             self.confirm_reject_ui(&ctx);
             self.confirm_thread_ui(&ctx);
+            self.confirm_worktree_ui(&ctx);
             self.disk_conflict_ui(&ctx, true);
             if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
                 self.agent_size = [r.width(), r.height()];
@@ -4828,6 +4839,21 @@ impl App {
             self.confirm_thread = None;
             if delete {
                 let ev = self.agent.delete_thread(&path);
+                self.panel_events(ev);
+            }
+        }
+    }
+
+    /// The worktree strip's Remove confirmation (§4.35, ADR 0016 amended 2026-11-16), in
+    /// the agent window.
+    fn confirm_worktree_ui(&mut self, ctx: &egui::Context) {
+        let Some((unapplied, applied_before)) = self.confirm_worktree else {
+            return;
+        };
+        if let Some(answer) = remove_worktree_sheet(ctx, unapplied, applied_before) {
+            self.confirm_worktree = None;
+            if let Some(apply_first) = answer {
+                let ev = self.agent.remove_worktree_confirmed(apply_first);
                 self.panel_events(ev);
             }
         }
@@ -5724,6 +5750,57 @@ fn choice_sheet(
     choice
 }
 
+/// The Remove question's body (§4.35), and whether it offers `Apply, then remove`: only
+/// when something in the worktree isn't in the folder yet.
+fn remove_worktree_words(unapplied: usize, applied_before: bool) -> (String, bool) {
+    let since = if applied_before {
+        "since the last Apply to folder"
+    } else {
+        "and never applied to the folder"
+    };
+    let body = match unapplied {
+        0 if applied_before => "Everything in it has been applied. The conversation stays.".into(),
+        0 => "It holds no changes. The conversation stays.".into(),
+        1 => {
+            format!("1 file changed there {since} will be deleted with it. The conversation stays.")
+        }
+        n => format!(
+            "{n} files changed there {since} will be deleted with it. The conversation stays."
+        ),
+    };
+    (body, unapplied > 0)
+}
+
+/// The worktree strip's Remove question (§4.35): `Remove worktree` (danger), `Apply, then
+/// remove` while something isn't applied, and `Cancel`. Enter answers nothing.
+/// `Some(Some(apply_first))` to remove, `Some(None)` cancelled, `None` still open.
+fn remove_worktree_sheet(
+    ctx: &egui::Context,
+    unapplied: usize,
+    applied_before: bool,
+) -> Option<Option<bool>> {
+    let (body, offer_apply) = remove_worktree_words(unapplied, applied_before);
+    let mut buttons = vec![("Remove worktree", PillKind::Danger)];
+    if offer_apply {
+        buttons.push(("Apply, then remove", PillKind::Outlined));
+    }
+    buttons.push(("Cancel", PillKind::Ghost));
+    let title = "Remove the worktree?";
+    let chosen = choice_sheet(
+        ctx,
+        "worktree-sheet",
+        "Remove",
+        (title, &body),
+        &buttons,
+        |_| {},
+    )?;
+    Some(match buttons[chosen].0 {
+        "Remove worktree" => Some(false),
+        "Apply, then remove" => Some(true),
+        _ => None,
+    })
+}
+
 /// The save before a run (`path` is the active file): a change on disk comes back
 /// unwritten, and then nothing may run.
 fn save_first(
@@ -6100,6 +6177,61 @@ mod tests {
         frame(vec![]);
         assert_eq!(frame(vec![]), 96.0, "it never had its height");
         assert_eq!(drag(&frame, 96.0), 96.0, "and it snapped back after a drag");
+    }
+
+    /// The worktree's Remove question (§4.35): it counts what isn't applied, offers Apply
+    /// first only then, and Enter doesn't remove anything.
+    #[test]
+    fn the_remove_worktree_question_counts_and_ignores_enter() {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let frame = |key: Option<Key>| {
+            let events = key.map(|key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(900.0, 600.0),
+                )),
+                events: events.into_iter().collect(),
+                ..Default::default()
+            };
+            let mut answer = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                answer = remove_worktree_sheet(ui.ctx(), 3, true);
+            });
+            out.textures_delta.clear();
+            answer
+        };
+        assert_eq!(frame(None), None);
+        assert_eq!(frame(Some(Key::Enter)), None, "Enter removes nothing");
+        assert_eq!(frame(Some(Key::Escape)), Some(None), "Esc cancels");
+        assert_eq!(
+            remove_worktree_words(3, true),
+            (
+                "3 files changed there since the last Apply to folder will be deleted with it. \
+                 The conversation stays."
+                    .into(),
+                true
+            )
+        );
+        assert_eq!(
+            remove_worktree_words(1, false).0,
+            "1 file changed there and never applied to the folder will be deleted with it. \
+             The conversation stays."
+        );
+        assert_eq!(
+            remove_worktree_words(0, true),
+            (
+                "Everything in it has been applied. The conversation stays.".into(),
+                false
+            )
+        );
     }
 
     /// The trust question is not answered by Enter; other confirmations are (§4.22).

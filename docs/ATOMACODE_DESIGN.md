@@ -1096,6 +1096,12 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - The conversation column of the agent window (§4.35), fill bg.panel.
 - From top to bottom: the header, the worktree strip when the thread has a worktree, the transcript, then the composer.
 
+**Worktree strip** (30px, 12px side padding; ADR 0016, amended 2026-11-16).
+- The micro label `WORKTREE` in text.muted (tooltip: the worktree's path), and at the right the ghost pills `APPLY TO FOLDER` and `REMOVE`, both disabled while a turn runs.
+- **Apply to folder** brings what changed in the worktree since the last Apply (or since it was made) into the folder, all or nothing. Status: `Applied {n} files from the worktree`; `Nothing new to apply since the last Apply`; `The worktree has no changes to apply`; the conflict, `The worktree's changes don't apply to the folder: {error}. Nothing changed.`; `The worktree is gone: its folder was deleted. Remove forgets it.`
+- **Remove** asks first (§4.35 Confirmations). A worktree whose folder is gone is forgotten without asking: `The worktree's folder was already gone; the thread forgets it`. Done: `Removed the worktree`, and a new thread starts in the folder.
+- In a folder that isn't trusted, both say `Trust this folder to apply the worktree: it runs git.` (or `remove`) and ask the trust question.
+
 **Header** (36px; 12px side padding, 8px gaps).
 - **The agent chip:** 24px tall, radius 12, bg.raised, 1px line.strong.
   - Contents: a 6px status dot, the agent name in 12px text.primary, then a down chevron.
@@ -1742,8 +1748,9 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 
 **Footer,** 24px: the window's last status message for 10 seconds, in 12px text.secondary, or the error colour for an error.
 
-**Confirmations.** `Reject file`, `Restore all` (§4.26) and `Delete thread…` ask in this window, in the sheet of §4.19.
+**Confirmations.** `Reject file`, `Restore all` (§4.26), `Delete thread…` and the worktree strip's `Remove` ask in this window, in the sheet of §4.19.
 - Delete: label `DELETE`, title `Delete the thread “{title}”?`, body `Its conversation, its checkpoints and its worktree go. The files it changed in this folder stay as they are.`, buttons `Cancel` and `Delete`.
+- Remove (ADR 0016, amended 2026-11-16): label `REMOVE`, title `Remove the worktree?`, body `{n} files changed there since the last Apply to folder will be deleted with it. The conversation stays.` (`and never applied to the folder` before the first Apply; `Everything in it has been applied.` or `It holds no changes.` when there is nothing). Buttons from the right: `Remove worktree` (danger), `Apply, then remove` (outlined, only when something isn't applied) and `Cancel`. Enter answers nothing. The count comes from a snapshot taken on the click; if it fails, no sheet opens and the status says `Couldn't read the worktree, so it stays: {error}`.
 - Closing the window drops an open question.
 
 **Status messages:** `Deleted the thread`; `Couldn't delete the thread: {error}`.
