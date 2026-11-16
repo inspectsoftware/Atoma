@@ -125,6 +125,326 @@ pub struct Status {
     pub ahead: u32,
     pub behind: u32,
     pub changes: Vec<Change>,
+    /// A merge, rebase, cherry-pick or revert that stopped part-way (not in the porcelain:
+    /// read from the files git keeps for it).
+    pub progress: Option<Progress>,
+}
+
+/// A git command that stopped part-way, for conflicts or by request (ADR 0014, amended
+/// 2026-11-16).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Progress {
+    /// `other` (as `MERGE_MSG` names it) into the branch; `head` is `MERGE_HEAD`, and
+    /// `message` is `MERGE_MSG` without its comment lines.
+    Merging {
+        other: String,
+        head: String,
+        message: String,
+    },
+    /// `branch` onto `onto` (a ref pointing at it, else its short hash), at step `n` of `m`.
+    Rebasing {
+        branch: String,
+        onto: String,
+        step: Option<(u32, u32)>,
+    },
+    /// The short hash of the commit being picked or reverted.
+    CherryPicking(String),
+    Reverting(String),
+}
+
+/// The git command a [`Progress`] belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+/// What can be done to a stopped [`Op`]: `git <op> --abort`, `--continue` or `--skip`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Abort,
+    Continue,
+    Skip,
+}
+
+impl Op {
+    /// The git command, which is also the word the UI uses.
+    pub fn command(self) -> &'static str {
+        match self {
+            Op::Merge => "merge",
+            Op::Rebase => "rebase",
+            Op::CherryPick => "cherry-pick",
+            Op::Revert => "revert",
+        }
+    }
+}
+
+impl Progress {
+    pub fn op(&self) -> Op {
+        match self {
+            Progress::Merging { .. } => Op::Merge,
+            Progress::Rebasing { .. } => Op::Rebase,
+            Progress::CherryPicking(_) => Op::CherryPick,
+            Progress::Reverting(_) => Op::Revert,
+        }
+    }
+
+    /// The banner's line: `Merging feature/x into main`, `Rebasing main onto origin/main
+    /// (step 2 of 5)`, `Cherry-picking abc1234`, `Reverting abc1234`.
+    pub fn title(&self, branch: &str) -> String {
+        match self {
+            Progress::Merging { other, .. } => format!("Merging {other} into {branch}"),
+            Progress::Rebasing { branch, onto, step } => match step {
+                Some((n, m)) => format!("Rebasing {branch} onto {onto} (step {n} of {m})"),
+                None => format!("Rebasing {branch} onto {onto}"),
+            },
+            Progress::CherryPicking(c) => format!("Cherry-picking {c}"),
+            Progress::Reverting(c) => format!("Reverting {c}"),
+        }
+    }
+}
+
+/// Runs git with these arguments in the repository's top folder.
+type GitIn<'a> = dyn Fn(&[&str]) -> Result<Vec<u8>, String> + 'a;
+
+/// Where git keeps the state of a stopped command (`git rev-parse --git-path`, so a linked
+/// worktree's own are found).
+struct GitPaths {
+    merge_head: PathBuf,
+    merge_msg: PathBuf,
+    rebase_merge: PathBuf,
+    rebase_apply: PathBuf,
+    cherry_pick_head: PathBuf,
+    revert_head: PathBuf,
+}
+
+impl GitPaths {
+    /// Asks git once; its paths are relative to `root` or absolute.
+    fn ask(root: &Path, run: &GitIn<'_>) -> Option<GitPaths> {
+        let names = [
+            "MERGE_HEAD",
+            "MERGE_MSG",
+            "rebase-merge",
+            "rebase-apply",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+        ];
+        let mut args = vec!["rev-parse"];
+        for n in names {
+            args.extend(["--git-path", n]);
+        }
+        let out = String::from_utf8_lossy(&run(&args).ok()?).into_owned();
+        let mut p = out.lines().map(|l| root.join(l.trim()));
+        Some(GitPaths {
+            merge_head: p.next()?,
+            merge_msg: p.next()?,
+            rebase_merge: p.next()?,
+            rebase_apply: p.next()?,
+            cherry_pick_head: p.next()?,
+            revert_head: p.next()?,
+        })
+    }
+
+    /// The command that stopped, if any. `run` names a rebase's `onto` (one more git call,
+    /// only while rebasing).
+    fn progress(&self, run: &GitIn<'_>) -> Option<Progress> {
+        let read = |p: &Path| std::fs::read_to_string(p).ok();
+        let short = |s: &str| s.trim().chars().take(7).collect::<String>();
+        for dir in [&self.rebase_merge, &self.rebase_apply] {
+            // `rebase-apply` with `applying` in it is `git am`'s, not a rebase.
+            if !dir.is_dir() || dir.join("applying").exists() {
+                continue;
+            }
+            let file = |n: &str| read(&dir.join(n)).map(|s| s.trim().to_owned());
+            let branch = file("head-name").unwrap_or_else(|| "HEAD".to_owned());
+            let branch = branch
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&branch)
+                .to_owned();
+            let sha = file("onto").unwrap_or_default();
+            let named = run(&[
+                "for-each-ref",
+                "--points-at",
+                &sha,
+                "--format=%(refname:short)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ])
+            .ok()
+            .and_then(|o| {
+                let o = String::from_utf8_lossy(&o).into_owned();
+                o.lines().next().map(str::to_owned)
+            })
+            .filter(|n| !n.is_empty());
+            let num = |a: &str, b: &str| Some((file(a)?.parse().ok()?, file(b)?.parse().ok()?));
+            return Some(Progress::Rebasing {
+                branch,
+                onto: named.unwrap_or_else(|| short(&sha)),
+                step: num("msgnum", "end").or_else(|| num("next", "last")),
+            });
+        }
+        if let Some(head) = read(&self.merge_head) {
+            let msg = read(&self.merge_msg).unwrap_or_default();
+            let head = head.lines().next().unwrap_or_default().trim().to_owned();
+            // shortcut: `#` is taken as the comment char; a repo with another
+            // core.commentChar keeps its comment lines in the prefilled message.
+            let message: Vec<&str> = msg.lines().filter(|l| !l.starts_with('#')).collect();
+            return Some(Progress::Merging {
+                other: merge_name(&msg).unwrap_or_else(|| short(&head)),
+                message: format!("{}\n", message.join("\n").trim()),
+                head,
+            });
+        }
+        if let Some(c) = read(&self.cherry_pick_head) {
+            return Some(Progress::CherryPicking(short(&c)));
+        }
+        read(&self.revert_head).map(|c| Progress::Reverting(short(&c)))
+    }
+}
+
+/// What a merge message's first line merges: `Merge branch 'x' into y` gives `x`, as do
+/// `Merge remote-tracking branch 'x'`, `Merge tag 'x'` and `Merge commit 'x'`.
+fn merge_name(msg: &str) -> Option<String> {
+    let first = msg.lines().next()?;
+    let (_, rest) = first.split_once('\'')?;
+    let (name, _) = rest.split_once('\'')?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// One complete conflict block in a file (`<<<<<<<`, optional diff3 `|||||||`, `=======`,
+/// `>>>>>>>`): its markers' 0-based lines and the names after the outer two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub start: usize,
+    pub base: Option<usize>,
+    pub mid: usize,
+    pub end: usize,
+    /// The current side's name (`HEAD`), and the incoming side's (`feature/x`).
+    pub current: String,
+    pub incoming: String,
+}
+
+/// Which side of a [`Conflict`] to keep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    Current,
+    Incoming,
+    Both,
+}
+
+/// The name after a 7-char marker of `c` that starts `line` (line break taken off), or
+/// `None` when it isn't one. A marker is the chars alone or followed by a space.
+fn marker(line: &str, c: u8) -> Option<&str> {
+    let b = line.as_bytes();
+    if b.len() < 7 || b[..7].iter().any(|&x| x != c) {
+        return None;
+    }
+    let rest = &line[7..];
+    if rest.is_empty() {
+        Some("")
+    } else {
+        rest.strip_prefix(' ').map(str::trim)
+    }
+}
+
+/// The complete conflict blocks of `text`, in order. A block missing a marker is left out,
+/// and a `<<<<<<<` inside one starts again from there.
+// shortcut: the markers are git's default 7 chars; a `conflict-marker-size` attribute
+// isn't read. Lone-CR line breaks aren't split. Upgrade if users ask.
+pub fn conflict_blocks(text: &str) -> Vec<Conflict> {
+    let mut out = Vec::new();
+    let mut open: Option<Conflict> = None;
+    for (i, l) in text.split('\n').enumerate() {
+        let l = l.strip_suffix('\r').unwrap_or(l);
+        if let Some(name) = marker(l, b'<') {
+            open = Some(Conflict {
+                start: i,
+                base: None,
+                mid: usize::MAX,
+                end: usize::MAX,
+                current: name.to_owned(),
+                incoming: String::new(),
+            });
+            continue;
+        }
+        let Some(c) = &mut open else {
+            continue;
+        };
+        if c.mid == usize::MAX {
+            if c.base.is_none() && marker(l, b'|').is_some() {
+                c.base = Some(i);
+            } else if l == "=======" {
+                c.mid = i;
+            } else if marker(l, b'>').is_some() {
+                open = None;
+            }
+        } else if let Some(name) = marker(l, b'>') {
+            c.end = i;
+            c.incoming = name.to_owned();
+            out.extend(open.take());
+        }
+    }
+    out
+}
+
+/// How many conflict blocks `text` still has, counting `<<<<<<<` and `>>>>>>>` lines (the
+/// larger), so a block missing a marker counts too.
+pub fn marker_count(text: &str) -> usize {
+    let lines = || text.lines();
+    let starts = lines().filter(|l| marker(l, b'<').is_some()).count();
+    let ends = lines().filter(|l| marker(l, b'>').is_some()).count();
+    starts.max(ends)
+}
+
+/// Resolving block `c` of `text` (`c` from [`conflict_blocks`] of the same text): the char
+/// range of its lines, markers included, and the lines kept, with their own line breaks.
+pub fn accept(text: &str, c: &Conflict, take: Take) -> (Range<usize>, String) {
+    let ls = lines(text);
+    let chars = |ls: &[&str]| ls.iter().map(|l| l.chars().count()).sum::<usize>();
+    let start = chars(&ls[..c.start]);
+    let end = start + chars(&ls[c.start..=c.end]);
+    let current = ls[c.start + 1..c.base.unwrap_or(c.mid)].concat();
+    let incoming = ls[c.mid + 1..c.end].concat();
+    let mut kept = match take {
+        Take::Current => current,
+        Take::Incoming => incoming,
+        Take::Both => current + &incoming,
+    };
+    // The block ended the file with no line break: so does what replaces it.
+    if !ls[c.end].ends_with('\n') {
+        let trimmed = kept.trim_end_matches('\n').trim_end_matches('\r').len();
+        kept.truncate(trimmed);
+    }
+    (start..end, kept)
+}
+
+/// The code view's tinted bands for `blocks` (§4.31): the current side green, the incoming
+/// side indigo, a diff3 base grey, each marker line stronger than its side.
+pub fn conflict_bands(blocks: &[Conflict]) -> Vec<(Range<usize>, egui::Color32)> {
+    let (cur, inc, base) = (
+        crate::theme::GLYPH_LOCAL(),
+        crate::theme::LINK(),
+        crate::theme::TEXT_MUTED(),
+    );
+    let (soft, strong) = (0.12, 0.30);
+    let mut out = Vec::new();
+    for c in blocks {
+        let split = c.base.unwrap_or(c.mid);
+        out.push((c.start..c.start + 1, cur.gamma_multiply(strong)));
+        out.push((c.start + 1..split, cur.gamma_multiply(soft)));
+        if let Some(b) = c.base {
+            out.push((b..b + 1, base.gamma_multiply(strong)));
+            out.push((b + 1..c.mid, base.gamma_multiply(soft)));
+        }
+        out.push((c.mid..c.mid + 1, base.gamma_multiply(strong)));
+        out.push((c.mid + 1..c.end, inc.gamma_multiply(soft)));
+        out.push((c.end..c.end + 1, inc.gamma_multiply(strong)));
+    }
+    out.retain(|(r, _)| !r.is_empty());
+    out
 }
 
 /// `git version 2.56.0.windows.4` as (2, 56).
@@ -314,6 +634,13 @@ enum Job {
     },
     /// HEAD's text of a path, for `Diff against HEAD`.
     Head(String),
+    /// `git <op> --abort`, `--continue` or `--skip`, with no editor to wait for.
+    Step(Op, Step),
+    /// A conflicted path marked resolved: `git add`, or `git rm` to take its deletion.
+    Resolve {
+        path: String,
+        delete: bool,
+    },
 }
 
 /// A command that talks to a remote.
@@ -488,6 +815,8 @@ impl Git {
                 }
             };
             send(Done::State(GitState::Ready, Some((root.clone(), prefix))));
+            let in_root = |args: &[&str]| run(&root, args, None);
+            let paths = GitPaths::ask(&root, &in_root);
             let status = |root: &Path| {
                 run(
                     root,
@@ -500,7 +829,11 @@ impl Git {
                     ],
                     None,
                 )
-                .map(|o| parse_status(&o))
+                .map(|o| {
+                    let mut s = parse_status(&o);
+                    s.progress = paths.as_ref().and_then(|p| p.progress(&in_root));
+                    s
+                })
             };
             send(Done::Status(status(&root)));
             while let Ok(job) = jobs.recv() {
@@ -615,6 +948,44 @@ impl Git {
                         send(Done::Head(path, text));
                         continue;
                     }
+                    Job::Step(op, step) => {
+                        let flag = match step {
+                            Step::Abort => "--abort",
+                            Step::Continue => "--continue",
+                            Step::Skip => "--skip",
+                        };
+                        // `true` as the editor: a continue keeps the message git has, and
+                        // nothing waits for a window that will never open.
+                        let r = run_env_with(
+                            program,
+                            &root,
+                            &[op.command(), flag],
+                            None,
+                            &[("GIT_EDITOR", "true")],
+                        );
+                        let what = match step {
+                            Step::Abort => format!("Aborted the {}", op.command()),
+                            Step::Continue => format!("Continued the {}", op.command()),
+                            Step::Skip => "Skipped the commit".to_owned(),
+                        };
+                        let r = r.map(|o| String::from_utf8_lossy(&o).into_owned());
+                        send(Done::Did(what, r));
+                        send(Done::Status(status(&root)));
+                        continue;
+                    }
+                    Job::Resolve { path, delete } => {
+                        let args: &[&str] = if delete {
+                            &["rm", "-q", "--", &path]
+                        } else {
+                            &["add", "--", &path]
+                        };
+                        let what = if delete {
+                            "Deleted, and marked resolved"
+                        } else {
+                            "Marked resolved"
+                        };
+                        (what, run(&root, args, None))
+                    }
                 };
                 let result = result.map(|o| String::from_utf8_lossy(&o).into_owned());
                 send(Done::Did(what.to_owned(), result));
@@ -684,6 +1055,18 @@ impl Git {
     pub fn commit(&mut self, message: String, amend: bool) {
         self.busy += 1;
         let _ = self.tx.send(Job::Commit { message, amend });
+    }
+
+    /// Aborts, continues or skips the stopped merge, rebase, cherry-pick or revert.
+    pub fn step(&mut self, op: Op, step: Step) {
+        self.busy += 1;
+        let _ = self.tx.send(Job::Step(op, step));
+    }
+
+    /// Marks conflicted repository path `path` resolved: as it is on disk, or deleted.
+    pub fn resolve(&mut self, path: String, delete: bool) {
+        self.busy += 1;
+        let _ = self.tx.send(Job::Resolve { path, delete });
     }
 
     /// The path relative to the repository's top, `/`-separated: the folder's place in the
@@ -1079,6 +1462,15 @@ mod tests {
             ),
             "Not committed yet"
         );
+        assert_eq!(
+            merge_name("Merge branch 'feature/discount'\n\n# Conflicts:\n"),
+            Some("feature/discount".to_owned())
+        );
+        assert_eq!(
+            merge_name("Merge remote-tracking branch 'origin/main' into main"),
+            Some("origin/main".to_owned())
+        );
+        assert_eq!(merge_name("Merge abc"), None);
         assert!(needs_auth(
             "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
         ));
@@ -1258,6 +1650,235 @@ mod tests {
         };
         assert_eq!(index.as_deref(), Some("local a = 1\n"));
         assert!(gutter(index.as_deref().unwrap(), "local a = 1\r\n").is_empty());
+        drop(git);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `text` with block `i` resolved by `take`.
+    fn resolved(text: &str, i: usize, take: Take) -> String {
+        let blocks = conflict_blocks(text);
+        let (range, kept) = accept(text, &blocks[i], take);
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.splice(range, kept.chars());
+        chars.into_iter().collect()
+    }
+
+    #[test]
+    fn conflict_blocks_two_way_diff3_crlf_and_malformed() {
+        // Two-way, with a second block, and markers that only look like ones.
+        let text = "a\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature/x\nb\n\
+                    <<<<<<<< not a marker\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> feature/x\n";
+        let blocks = conflict_blocks(text);
+        assert_eq!(blocks.len(), 2);
+        let c = &blocks[0];
+        assert_eq!((c.start, c.base, c.mid, c.end), (1, None, 3, 5));
+        assert_eq!(
+            (c.current.as_str(), c.incoming.as_str()),
+            ("HEAD", "feature/x")
+        );
+        assert_eq!((blocks[1].start, blocks[1].end), (8, 12));
+        assert_eq!(marker_count(text), 2);
+        assert_eq!(
+            resolved(text, 0, Take::Current),
+            "a\nours\nb\n<<<<<<<< not a marker\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> feature/x\n"
+        );
+        assert!(resolved(text, 0, Take::Incoming).starts_with("a\ntheirs\nb\n"));
+        assert!(resolved(text, 1, Take::Both).ends_with("b\n<<<<<<<< not a marker\n1\n2\n"));
+        // diff3: the base is neither side.
+        let d3 = "<<<<<<< HEAD\nours\n||||||| base\nold\n=======\ntheirs\n>>>>>>> topic\n";
+        let c = &conflict_blocks(d3)[0];
+        assert_eq!((c.base, c.mid, c.end), (Some(2), 4, 6));
+        assert_eq!(resolved(d3, 0, Take::Current), "ours\n");
+        assert_eq!(resolved(d3, 0, Take::Both), "ours\ntheirs\n");
+        let bands = conflict_bands(&conflict_blocks(d3));
+        let lines: Vec<Range<usize>> = bands.iter().map(|(r, _)| r.clone()).collect();
+        assert_eq!(lines, [0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 6..7]);
+        // CRLF stays CRLF, and a block at the end with no line break leaves none.
+        let crlf = "x\r\n<<<<<<< HEAD\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> b\r\ny\r\n";
+        assert_eq!(
+            resolved(crlf, 0, Take::Both),
+            "x\r\nours\r\ntheirs\r\ny\r\n"
+        );
+        let eof = "x\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b";
+        assert_eq!(resolved(eof, 0, Take::Incoming), "x\ntheirs");
+        // Non-ASCII before a block: char offsets, not bytes.
+        let wide = "café ☕\n<<<<<<< HEAD\nä\n=======\nö\n>>>>>>> b\n";
+        assert_eq!(resolved(wide, 0, Take::Incoming), "café ☕\nö\n");
+        // Malformed: no `=======`, no end, an end before the middle. None are blocks, but
+        // each still counts as one left.
+        for bad in [
+            "<<<<<<< HEAD\nours\n>>>>>>> b\n",
+            "<<<<<<< HEAD\nours\n=======\ntheirs\n",
+            "ours\n=======\ntheirs\n>>>>>>> b\n",
+        ] {
+            assert!(conflict_blocks(bad).is_empty(), "{bad}");
+            assert_eq!(marker_count(bad), 1, "{bad}");
+        }
+        // A start inside an unfinished block starts again from there.
+        let again = "<<<<<<< HEAD\nx\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b\n";
+        assert_eq!(conflict_blocks(again)[0].start, 2);
+    }
+
+    /// A temp repository with `main` and `feature/discount` changing one line of `cart.js`
+    /// both ways, `main` checked out.
+    fn conflict_repo(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("atomacode-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| run(&dir, args, None).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        for (k, v) in [
+            ("user.name", "AtomaCode Test"),
+            ("user.email", "test@example.invalid"),
+            ("core.autocrlf", "false"),
+            ("merge.conflictStyle", "merge"),
+            ("commit.gpgSign", "false"),
+        ] {
+            g(&["config", k, v]);
+        }
+        std::fs::write(dir.join("cart.js"), "let total = 0;\nlet discount = 0;\n").unwrap();
+        g(&["add", "."]);
+        g(&["commit", "-q", "-m", "base"]);
+        g(&["switch", "-q", "-c", "feature/discount"]);
+        std::fs::write(dir.join("cart.js"), "let total = 0;\nlet discount = 10;\n").unwrap();
+        g(&["commit", "-q", "-am", "ten off"]);
+        g(&["switch", "-q", "main"]);
+        std::fs::write(dir.join("cart.js"), "let total = 0;\nlet discount = 5;\n").unwrap();
+        g(&["commit", "-q", "-am", "five off"]);
+        dir
+    }
+
+    /// Polls `git` until `done`, failing after 30 s (so a git that waits for an editor fails
+    /// the test rather than hanging it). An error status fails it too.
+    fn wait_for(git: &mut Git, done: &dyn Fn(&Git) -> bool) {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            for e in git.poll() {
+                if let GitEvent::Status(m, true) = e {
+                    panic!("{m}");
+                }
+            }
+            if git.busy == 0 && done(git) {
+                return;
+            }
+            assert!(Instant::now() < until, "timed out: {:?}", git.status);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A conflicting merge through the worker: the banner's names, accept incoming, mark
+    /// resolved, and a commit with MERGE_MSG's message and two parents; then a second
+    /// merge aborted, back where it was.
+    #[test]
+    fn a_conflicting_merge_is_resolved_or_aborted() {
+        let dir = conflict_repo("merge");
+        let g = |args: &[&str]| run(&dir, args, None);
+        assert!(g(&["merge", "feature/discount"]).is_err(), "it conflicts");
+        let mut git = Git::open(&dir, None, true);
+        wait_for(&mut git, &|g| g.status.progress.is_some());
+        let p = git.status.progress.clone().unwrap();
+        assert_eq!(
+            p.title(&git.status.branch),
+            "Merging feature/discount into main"
+        );
+        let Progress::Merging { message, .. } = &p else {
+            panic!("{p:?}")
+        };
+        assert_eq!(message, "Merge branch 'feature/discount'\n");
+        let cart = dir.join("cart.js");
+        assert!(git.change_at(&cart).is_some_and(Change::conflicted));
+        let text = std::fs::read_to_string(&cart).unwrap();
+        let c = &conflict_blocks(&text)[0];
+        assert_eq!(
+            (c.current.as_str(), c.incoming.as_str()),
+            ("HEAD", "feature/discount")
+        );
+        let (range, kept) = accept(&text, c, Take::Incoming);
+        let mut chars: Vec<char> = text.chars().collect();
+        chars.splice(range, kept.chars());
+        std::fs::write(&cart, chars.into_iter().collect::<String>()).unwrap();
+        git.resolve("cart.js".into(), false);
+        wait_for(&mut git, &|g| {
+            g.status.changes.iter().all(|c| !c.conflicted())
+        });
+        git.commit(message.clone(), false);
+        wait_for(&mut git, &|g| g.status.progress.is_none());
+        let parents =
+            String::from_utf8(g(&["rev-list", "--parents", "-n", "1", "HEAD"]).unwrap()).unwrap();
+        assert_eq!(parents.split_whitespace().count(), 3, "{parents}");
+        let subject = String::from_utf8(g(&["log", "-1", "--format=%s"]).unwrap()).unwrap();
+        assert_eq!(subject.trim(), "Merge branch 'feature/discount'");
+        assert_eq!(
+            std::fs::read_to_string(&cart).unwrap(),
+            "let total = 0;\nlet discount = 10;\n"
+        );
+        // Another conflicting merge, aborted: HEAD and the file are as before.
+        g(&["reset", "-q", "--hard", "HEAD~1"]).unwrap();
+        let head = g(&["rev-parse", "HEAD"]).unwrap();
+        assert!(g(&["merge", "feature/discount"]).is_err());
+        git.touch();
+        wait_for(&mut git, &|g| g.status.progress.is_some());
+        git.step(Op::Merge, Step::Abort);
+        wait_for(&mut git, &|g| g.status.progress.is_none());
+        assert_eq!(g(&["rev-parse", "HEAD"]).unwrap(), head);
+        assert!(git.status.changes.is_empty(), "{:?}", git.status);
+        drop(git);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A conflicting rebase and cherry-pick through the worker: each shows its banner, and
+    /// after the file is resolved, Continue finishes with no editor waited for.
+    #[test]
+    fn a_rebase_and_a_cherry_pick_continue_after_a_conflict() {
+        let dir = conflict_repo("rebase");
+        let g = |args: &[&str]| run(&dir, args, None);
+        let ours = "let total = 0;\nlet discount = 5;\n";
+        g(&["switch", "-q", "feature/discount"]).unwrap();
+        assert!(g(&["rebase", "main"]).is_err(), "it conflicts");
+        let mut git = Git::open(&dir, None, true);
+        wait_for(&mut git, &|g| g.status.progress.is_some());
+        assert_eq!(
+            git.status
+                .progress
+                .as_ref()
+                .unwrap()
+                .title(&git.status.branch),
+            "Rebasing feature/discount onto main (step 1 of 1)"
+        );
+        std::fs::write(dir.join("cart.js"), "let total = 0;\nlet discount = 15;\n").unwrap();
+        git.resolve("cart.js".into(), false);
+        wait_for(&mut git, &|g| {
+            g.status.changes.iter().all(|c| !c.conflicted())
+        });
+        git.step(Op::Rebase, Step::Continue);
+        wait_for(&mut git, &|g| g.status.progress.is_none());
+        assert_eq!(git.status.branch, "feature/discount");
+        let log = String::from_utf8(g(&["log", "--format=%s"]).unwrap()).unwrap();
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            ["ten off", "five off", "base"]
+        );
+        // A cherry-pick of main's commit onto a branch that changed the line too.
+        g(&["switch", "-q", "-c", "other", "HEAD~1"]).unwrap();
+        std::fs::write(dir.join("cart.js"), "let total = 0;\nlet discount = 1;\n").unwrap();
+        g(&["commit", "-q", "-am", "one off"]).unwrap();
+        let pick = String::from_utf8(g(&["rev-parse", "--short=7", "main"]).unwrap()).unwrap();
+        assert!(g(&["cherry-pick", "main"]).is_err(), "it conflicts");
+        git.touch();
+        wait_for(&mut git, &|g| g.status.progress.is_some());
+        assert_eq!(
+            git.status.progress,
+            Some(Progress::CherryPicking(pick.trim().to_owned()))
+        );
+        std::fs::write(dir.join("cart.js"), ours).unwrap();
+        git.resolve("cart.js".into(), false);
+        wait_for(&mut git, &|g| {
+            g.status.changes.iter().all(|c| !c.conflicted())
+        });
+        git.step(Op::CherryPick, Step::Continue);
+        wait_for(&mut git, &|g| g.status.progress.is_none());
+        let subject = String::from_utf8(g(&["log", "-1", "--format=%s"]).unwrap()).unwrap();
+        assert_eq!(subject.trim(), "five off");
         drop(git);
         let _ = std::fs::remove_dir_all(&dir);
     }

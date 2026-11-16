@@ -1018,7 +1018,7 @@ Added 2026-11-12 (roadmap M3, ADR 0007). Settings are TOML files. Since 2026-11-
 **Restricted (ADR 0007, amended 2026-11-15).** While the open folder isn't trusted, AtomaCode runs no git in it (a repository's own config names programs git runs), agent checkpoints and worktree threads are off, the known language servers that can run the folder's code wait (§4.28), and the folder's own `[editor] font` and `[window] font` are ignored:
 - **Status bar:** a `Restricted` chip right after the folder chip, warn wash, warn line and warn text with a warn dot. Tooltip: what is off until trust, then `Click to decide.` A click opens the trust question. It is there for as long as the folder isn't trusted.
 - **Source control (§4.31):** the empty state with the micro label `RESTRICTED`, `Git is off until you trust this folder.`, `A repository's own settings can name programs git runs, so AtomaCode runs no git in a folder you haven't trusted.`, and the outlined pill `TRUST THIS FOLDER`, which opens the trust question.
-- **Git commands** (stage or discard hunk, blame, diff against HEAD, switch branch, fetch, pull, push) open the trust question instead.
+- **Git commands** (stage or discard hunk, the conflict commands, blame, diff against HEAD, switch branch, fetch, pull, push) open the trust question instead.
 - **Agent window (§4.26):** under the thread header, a 30px strip: the micro label `RESTRICTED` in warn, then `No checkpoints or worktree threads until you trust this folder.` in muted small text. `New thread in a worktree` is disabled, with the tooltip `Off until you trust this folder: worktrees run git, and git runs programs the repository names.` `Delete thread…` on a thread with a worktree or checkpoints shows no delete confirmation: the status `Trust this folder to delete the thread: removing its worktree and checkpoints runs git.` and the trust question in the main window, which comes forward. The thread stays. A thread with neither is deleted as anywhere else.
 
 **The trust question (owner request, 2026-11-15).** A sheet in the unsaved-changes sheet's frame (§4.19):
@@ -1460,15 +1460,20 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.31 Source control (M9)
 
-**Status:** M9a built (ADR 0014). Hunks, branches, remotes, blame, diff and conflicts come in M9b.
+**Status:** M9a built (ADR 0014). Hunks, branches, remotes, blame, diff and conflicts come in M9b. Resolving conflicts and the stopped-command banner added 2026-11-16 (ADR 0014, amended).
 
 **The view** is the side panel's fourth: the branch glyph, `Source control (Ctrl+Shift+G)`.
 - **Label row:** `SOURCE CONTROL · {branch}`.
-- **Message box:** 3 rows, hint `Message (Ctrl+Enter commits)`. Below it, `Commit` (primary; disabled without a message or staged changes) and `Amend` (ghost; needs a message). While git works, `Working…` in text.muted.
+- **Banner** (added 2026-11-16, ADR 0014 decision 3 amended), above the message box while a merge, rebase, cherry-pick or revert is stopped:
+  - the title in semibold body size, warn colour: `Merging {other} into {branch}`, `Rebasing {branch} onto {onto} (step {n} of {m})` (no step when git keeps none), `Cherry-picking {hash7}`, `Reverting {hash7}`;
+  - a line in 12px text.muted: merge `Resolve the conflicts, then commit.` or `Commit to finish the merge.`; the others `Resolve the conflicts, then Continue.` or `Continue when you're ready.`;
+  - inline pills: `Continue` (primary; not for a merge; disabled while a conflict is left or git works), `Skip` (ghost; rebase only), `Abort` (ghost). Abort and Skip ask first, in the confirmation sheet with the tag `GIT` and Enter not answering: `Abort the {merge|rebase|cherry-pick|revert}?` / `The branch and the files go back to how they were before it started. Your conflict fixes are lost.` / `Abort`; `Skip this commit?` / `The rebase goes on without it: its changes, and your fixes to its conflicts, are dropped.` / `Skip`.
+- **Message box:** 3 rows, hint `Message (Ctrl+Enter commits)`. Below it, `Commit` (primary; disabled without a message or staged changes, except while merging with no conflict left) and `Amend` (ghost; needs a message). While git works, `Working…` in text.muted. While merging, an empty box takes `MERGE_MSG` without its `#` lines, once per merge.
 - **Sections:** `CONFLICTS n`, `STAGED n`, `CHANGES n`, as micro labels. Each row is 22px:
   - the file name in its status colour, then its folder in 11.5px text.muted;
   - the status letter at the right, in semibold 11px;
   - on hover, a `+` (stage) or `−` (unstage) button. The section header has one for all its files.
+  - A Conflicts row's `+` is `Mark resolved` (no header button). It asks first, with the tag `GIT`, when the file still has `<<<<<<<` or `>>>>>>>` lines: `{name} still has {n} conflict blocks. Mark it resolved anyway?` (`a conflict block` for one) / `Git takes the file as it is, markers and all.` / `Mark resolved`. A tab with unsaved edits says `Save {name} first: git marks the file resolved as it is on disk.` (status, error) instead. A file one side deleted asks `{name} was deleted on one side and changed on the other.` / `Keep file keeps it as it is on disk. Delete file deletes it.` with `Keep file` (primary), `Delete file` (ghost) and `Cancel`.
   - A click opens the file.
 - **Colours:** M amber (warn), A and U mint, D and conflicts red (error), R and C blue (link).
 - **States:**
@@ -1489,6 +1494,8 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - a red wedge at the top of the line below deleted lines.
 
 It compares against the index, line breaks as LF, redone 300 ms after the text last changed. Untracked files have none.
+
+**Conflict blocks** (added 2026-11-16). In a file git lists as conflicted, each complete block gets full-width bands under the text, over the caret's band: the current side GLYPH_LOCAL at 12%, its `<<<<<<<` line at 30%; the incoming side LINK at 12%, its `>>>>>>>` line at 30%; a diff3 base (`|||||||` to `=======`) and the `=======` line TEXT_MUTED at 12% and 30%. Markers in a file git doesn't list get no bands. The Git menu and the palette have `Accept current change`, `Accept incoming change`, `Accept both changes`, `Next conflict` and `Previous conflict` (no default keys). Status messages: `Accepted the change from {name}` / `Accepted both changes, {current} first`, then `{n} conflicts left.` or `No conflict left: save, then mark the file resolved.`; `Conflict {k} of {n}` (Next and Previous go round the file); refusals `No complete conflict block at the caret.`, `No complete conflict block in this file.`, `Git lists no conflict in this file.`
 
 **Branch chip.** In the status bar, after the link chip: the branch, then `↑{ahead}` and `↓{behind}` when not zero. The tooltip is `Branch {b} · tracking {upstream}` (or `· no upstream`), then `Click to show Source control.`
 

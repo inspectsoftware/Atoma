@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use egui::{Align2, Id, Key, Modifiers, Rect, RichText, Sense, TextEdit, Ui, pos2, vec2};
 
 use crate::files::{empty_state, label_row};
-use crate::git::{Change, Git, GitState, letter_colour};
+use crate::git::{Change, Git, GitState, Op, Progress, Step, letter_colour};
 use crate::paint::{self, PillKind, PillSize};
 use crate::theme;
 
@@ -21,6 +21,12 @@ pub enum ScmAction {
     },
     /// `Trust this folder`: open the trust question.
     Trust,
+    /// The banner's Abort, Continue or Skip for the stopped command (the app asks first
+    /// for Abort and Skip).
+    Step(Op, Step),
+    /// A conflict row's `+`: mark this repository path resolved (the app checks for
+    /// markers left, and asks Keep or Delete for a delete/modify conflict).
+    Resolve(String),
 }
 
 const ROW_H: f32 = 22.0;
@@ -28,6 +34,8 @@ const ROW_H: f32 = 22.0;
 #[derive(Default)]
 pub struct ScmView {
     message: String,
+    /// The `MERGE_HEAD` whose message was put in the box, so it is put there once.
+    filled: Option<String>,
 }
 
 impl ScmView {
@@ -117,6 +125,21 @@ impl ScmView {
         let staged: Vec<&Change> = changes.iter().filter(|c| c.staged()).collect();
         let unstaged: Vec<&Change> = changes.iter().filter(|c| c.unstaged()).collect();
         let conflicts: Vec<&Change> = changes.iter().filter(|c| c.conflicted()).collect();
+        let progress = git.status.progress.as_ref();
+        if let Some(p) = progress {
+            action = banner(ui, p, branch, conflicts.is_empty(), git.busy > 0);
+        }
+        // A merge's message, once, into an empty box.
+        if let Some(Progress::Merging { head, message, .. }) = progress
+            && self.message.trim().is_empty()
+            && self.filled.as_ref() != Some(head)
+        {
+            self.message = message.clone();
+            self.filled = Some(head.clone());
+        }
+        // A merge with every conflict resolved commits even with nothing new staged.
+        let merged = matches!(progress, Some(Progress::Merging { .. })) && conflicts.is_empty();
+        let to_commit = !staged.is_empty() || merged;
 
         // The message box, then Commit and Amend.
         ui.add_space(4.0);
@@ -133,7 +156,7 @@ impl ScmView {
             crate::paint::name_input(&edit, "Commit message");
             let send =
                 edit.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-            if send && !self.message.trim().is_empty() && !staged.is_empty() {
+            if send && !self.message.trim().is_empty() && to_commit {
                 action = Some(ScmAction::Commit {
                     message: self.message.clone(),
                     amend: false,
@@ -144,15 +167,12 @@ impl ScmView {
         ui.horizontal(|ui| {
             ui.add_space(8.0);
             let can = !self.message.trim().is_empty() && git.busy == 0;
-            let kind = if can && !staged.is_empty() {
+            let kind = if can && to_commit {
                 PillKind::Primary
             } else {
                 PillKind::Disabled
             };
-            if paint::pill(ui, "Commit", kind, PillSize::Inline).clicked()
-                && can
-                && !staged.is_empty()
-            {
+            if paint::pill(ui, "Commit", kind, PillSize::Inline).clicked() && can && to_commit {
                 action = Some(ScmAction::Commit {
                     message: self.message.clone(),
                     amend: false,
@@ -185,7 +205,7 @@ impl ScmView {
         // One flat list of equal rows, so only the visible ones are laid out (50,000 changes
         // stay under a frame, roadmap M9).
         let sections = [
-            Section::new("Conflicts", conflicts, None, None),
+            Section::new("Conflicts", conflicts, Some('+'), None),
             Section::new("Staged", staged, Some('−'), Some(false)),
             Section::new("Changes", unstaged, Some('+'), Some(true)),
         ];
@@ -214,8 +234,69 @@ impl ScmView {
     }
 }
 
+/// The stopped command's banner (§4.31): what it is, what to do next, and its buttons:
+/// Continue (not for a merge, which ends with Commit) once no conflict is left, Skip for a
+/// rebase, and Abort.
+fn banner(
+    ui: &mut Ui,
+    p: &Progress,
+    branch: &str,
+    resolved: bool,
+    busy: bool,
+) -> Option<ScmAction> {
+    let op = p.op();
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(p.title(branch))
+                .font(theme::semibold(theme::BODY))
+                .color(theme::WARN()),
+        );
+    });
+    let next = match (op, resolved) {
+        (Op::Merge, false) => "Resolve the conflicts, then commit.",
+        (Op::Merge, true) => "Commit to finish the merge.",
+        (_, false) => "Resolve the conflicts, then Continue.",
+        (_, true) => "Continue when you're ready.",
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(next)
+                .color(theme::TEXT_MUTED())
+                .size(theme::SMALL),
+        );
+    });
+    ui.add_space(4.0);
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        let kind = |on: bool, k: PillKind| if on { k } else { PillKind::Disabled };
+        let mut button = |label: &str, on: bool, k: PillKind, step: Step| {
+            if paint::pill(ui, label, kind(on, k), PillSize::Inline).clicked() && on {
+                action = Some(ScmAction::Step(op, step));
+            }
+        };
+        if op != Op::Merge {
+            button(
+                "Continue",
+                resolved && !busy,
+                PillKind::Primary,
+                Step::Continue,
+            );
+        }
+        if op == Op::Rebase {
+            button("Skip", !busy, PillKind::Ghost, Step::Skip);
+        }
+        button("Abort", !busy, PillKind::Ghost, Step::Abort);
+    });
+    ui.add_space(4.0);
+    action
+}
+
 /// A section of the list. `stage`: `Some(true)` rows stage, `Some(false)` unstage, `None`
-/// (conflicts) neither.
+/// (conflicts) mark resolved.
 struct Section<'a> {
     title: &'static str,
     items: Vec<&'a Change>,
@@ -235,6 +316,15 @@ impl<'a> Section<'a> {
             items,
             button,
             stage,
+        }
+    }
+
+    /// What the row's button says on hover.
+    fn tip(&self) -> &'static str {
+        match self.stage {
+            Some(true) => "Stage",
+            Some(false) => "Unstage",
+            None => "Mark resolved",
         }
     }
 
@@ -261,8 +351,16 @@ impl<'a> Section<'a> {
             g,
             theme::TEXT_MUTED(),
         );
+        // Conflicts have none: each file is checked for markers left on its own.
         if let (Some(b), Some(_)) = (self.button, self.stage)
-            && action_button(ui, head, b, resp.hovered(), (self.title, usize::MAX))
+            && action_button(
+                ui,
+                head,
+                b,
+                self.tip(),
+                resp.hovered(),
+                (self.title, usize::MAX),
+            )
         {
             *action = Some(self.act(self.items.iter().map(|c| c.path.clone()).collect()));
         }
@@ -308,9 +406,12 @@ impl<'a> Section<'a> {
             theme::semibold(11.0),
             colour,
         );
-        let clicked_button = match (button, stage) {
-            (Some(b), Some(_)) if action_button(ui, r, b, resp.hovered(), (title, i)) => {
-                *action = Some(self.act(vec![c.path.clone()]));
+        let clicked_button = match button {
+            Some(b) if action_button(ui, r, b, self.tip(), resp.hovered(), (title, i)) => {
+                *action = Some(match stage {
+                    Some(_) => self.act(vec![c.path.clone()]),
+                    None => ScmAction::Resolve(c.path.clone()),
+                });
                 true
             }
             _ => false,
@@ -322,9 +423,16 @@ impl<'a> Section<'a> {
     }
 }
 
-/// The stage or unstage button at a row's right, shown while the row is hovered. Returns
-/// whether it was clicked.
-fn action_button(ui: &mut Ui, row: Rect, glyph: char, hovered: bool, key: (&str, usize)) -> bool {
+/// The stage, unstage or mark-resolved button at a row's right, shown while the row is
+/// hovered. Returns whether it was clicked.
+fn action_button(
+    ui: &mut Ui,
+    row: Rect,
+    glyph: char,
+    tip: &str,
+    hovered: bool,
+    key: (&str, usize),
+) -> bool {
     let r = Rect::from_center_size(pos2(row.right() - 30.0, row.center().y), vec2(18.0, 18.0));
     let resp = ui.interact(r, Id::unique(("scm-button", key.0, key.1)), Sense::click());
     if hovered || resp.hovered() {
@@ -339,8 +447,105 @@ fn action_button(ui: &mut Ui, row: Rect, glyph: char, hovered: bool, key: (&str,
             theme::ui_font(theme::BODY),
             theme::TEXT_SECONDARY(),
         );
-        let tip = if glyph == '+' { "Stage" } else { "Unstage" };
         return resp.on_hover_text(tip).clicked();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::Status;
+
+    /// One frame of the view: its buttons (name, enabled), and the action.
+    fn frame(view: &mut ScmView, git: &Git) -> (Vec<(String, bool)>, Option<ScmAction>) {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        ctx.enable_accesskit();
+        let mut action = None;
+        let root = PathBuf::from("repo");
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            action = view.ui(ui, git, &root);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit is on");
+        let buttons = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::Button)
+            .filter_map(|(_, n)| Some((n.label()?.to_owned(), !n.is_disabled())))
+            .collect();
+        (buttons, action)
+    }
+
+    fn change(path: &str, x: char, y: char) -> Change {
+        Change {
+            path: path.into(),
+            x,
+            y,
+            from: None,
+        }
+    }
+
+    /// A git that runs nothing, showing `status` as ready.
+    fn showing(status: Status) -> Git {
+        let mut git = Git::open(Path::new("repo"), None, false);
+        git.state = GitState::Ready;
+        git.status = status;
+        git
+    }
+
+    /// The banner's buttons follow the stopped command and the conflicts left; a merge's
+    /// message fills an empty box once, and Commit finishes a merge with nothing staged.
+    #[test]
+    fn the_banner_and_a_merge_commit() {
+        let merging = Some(Progress::Merging {
+            other: "feature/discount".into(),
+            head: "abc".into(),
+            message: "Merge branch 'feature/discount'\n".into(),
+        });
+        let mut status = Status {
+            branch: "main".into(),
+            changes: vec![change("src/cart.js", 'U', 'U')],
+            progress: merging.clone(),
+            ..Status::default()
+        };
+        let mut view = ScmView::default();
+        let (buttons, _) = frame(&mut view, &showing(status.clone()));
+        assert_eq!(view.message, "Merge branch 'feature/discount'\n");
+        let has = |b: &[(String, bool)], name: &str| b.iter().find(|(n, _)| n == name).map(|b| b.1);
+        assert_eq!(has(&buttons, "Abort"), Some(true));
+        assert_eq!(has(&buttons, "Continue"), None, "a merge ends with Commit");
+        assert_eq!(has(&buttons, "Commit"), Some(false), "a conflict is left");
+        // Resolved, nothing new staged: Commit can finish the merge.
+        status.changes.clear();
+        let (buttons, _) = frame(&mut view, &showing(status.clone()));
+        assert_eq!(has(&buttons, "Commit"), Some(true));
+        // A cleared box isn't filled again for the same merge.
+        view.message.clear();
+        frame(&mut view, &showing(status.clone()));
+        assert!(view.message.is_empty());
+        // Outside a merge nothing staged still means no Commit.
+        view.message = "x".into();
+        status.progress = None;
+        let (buttons, _) = frame(&mut view, &showing(status.clone()));
+        assert_eq!(has(&buttons, "Commit"), Some(false));
+        assert_eq!(has(&buttons, "Abort"), None);
+        // A rebase: Continue once nothing conflicts, and Skip.
+        status.progress = Some(Progress::Rebasing {
+            branch: "main".into(),
+            onto: "origin/main".into(),
+            step: Some((2, 5)),
+        });
+        status.changes = vec![change("a.rs", 'U', 'U')];
+        let (buttons, _) = frame(&mut view, &showing(status.clone()));
+        assert_eq!(has(&buttons, "Continue"), Some(false));
+        assert_eq!(has(&buttons, "Skip"), Some(true));
+        status.changes.clear();
+        let (buttons, _) = frame(&mut view, &showing(status));
+        assert_eq!(has(&buttons, "Continue"), Some(true));
+    }
 }

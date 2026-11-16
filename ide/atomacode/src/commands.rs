@@ -85,6 +85,12 @@ pub enum Command {
     SwitchBranch,
     BlameLine,
     DiffHead,
+    /// A conflicted file's blocks (§4.31): keep a side or both, and move between them.
+    AcceptCurrent,
+    AcceptIncoming,
+    AcceptBoth,
+    NextConflict,
+    PrevConflict,
     /// Pick one of the agent's slash commands (M11).
     AgentSlash,
     /// Pick a task to run (M12).
@@ -258,6 +264,12 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
                 None,
                 Some(StageHunk),
                 Some(DiscardHunk),
+                None,
+                Some(AcceptCurrent),
+                Some(AcceptIncoming),
+                Some(AcceptBoth),
+                Some(NextConflict),
+                Some(PrevConflict),
                 None,
                 Some(GitFetch),
                 Some(GitPull),
@@ -703,6 +715,36 @@ pub const COMMANDS: &[Entry] = &[
         command: Command::DiffHead,
         id: "diff_head",
         title: "Diff against HEAD",
+        keys: &[],
+    },
+    Entry {
+        command: Command::AcceptCurrent,
+        id: "accept_current_change",
+        title: "Accept current change",
+        keys: &[],
+    },
+    Entry {
+        command: Command::AcceptIncoming,
+        id: "accept_incoming_change",
+        title: "Accept incoming change",
+        keys: &[],
+    },
+    Entry {
+        command: Command::AcceptBoth,
+        id: "accept_both_changes",
+        title: "Accept both changes",
+        keys: &[],
+    },
+    Entry {
+        command: Command::NextConflict,
+        id: "next_conflict",
+        title: "Next conflict",
+        keys: &[],
+    },
+    Entry {
+        command: Command::PrevConflict,
+        id: "previous_conflict",
+        title: "Previous conflict",
         keys: &[],
     },
     Entry {

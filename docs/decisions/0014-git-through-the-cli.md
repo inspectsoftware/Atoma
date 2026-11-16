@@ -2,6 +2,7 @@
 
 - Status: **accepted**. The owner approved it on 2026-11-14: git 2.25 as the minimum, an installer notice that doesn't block, and background remotes with a terminal fallback.
 - Amended 2026-11-15: git runs only in a trusted folder (ADR 0007 decision 2, amendment B1). Source control shows `Restricted` until then.
+- Amended 2026-11-16 (user study item tools-01): a merge, rebase, cherry-pick or revert that stopped on conflicts can be finished or aborted from the UI (decisions 3 and 5).
 - Date: 2026-11-14
 - Decided by: project owner
 - Evidence: roadmap M9; ADR 0008 (the Source control view's slot, glyph and Ctrl+Shift+G); ADR 0009 (processes, the edit journal, `diff.rs` on `imara-diff`).
@@ -35,11 +36,17 @@
 3. **Status** comes from `git status --porcelain=v1 -z --untracked-files=all`, refreshed after the watcher sees a change (debounced 300 ms), after each git action, and when the window gets focus.
    - The Files tree tints names and shows a letter: M, A, D, U, R, C. Conflicted files are flagged.
    - The Source control view lists `Staged` and `Changes`, then `Conflicts` when there are any.
+   - **Amended 2026-11-16 (user study item tools-01): a stopped command is shown.** A tester found that after a conflicting merge nothing said the repository was merging, and nothing in the UI could finish or abort it. The porcelain doesn't say, so each status refresh also looks at the files git keeps, found once per folder with `git rev-parse --git-path` (so a linked worktree's own are used): `rebase-merge/` or `rebase-apply/` (not `git am`'s), then `MERGE_HEAD`, `CHERRY_PICK_HEAD` and `REVERT_HEAD`. A rebase's target is named by one `git for-each-ref --points-at` call, only while rebasing. A banner above the message box says `Merging {other} into {branch}` (the name `MERGE_MSG` gives, else the short hash), `Rebasing {branch} onto {onto} (step n of m)`, `Cherry-picking {hash}` or `Reverting {hash}`, with **Abort** (`git <op> --abort`, after a confirmation), **Continue** for a rebase, cherry-pick or revert once no conflict is left, and **Skip** for a rebase (after a confirmation). Each runs with `GIT_EDITOR=true`, so git keeps its own message and never waits for an editor. A merge finishes with Commit.
 4. **Gutter:** the buffer's text against the index's text (`git show :path`, cached per file and index change), diffed with `imara-diff` off the UI thread. It is redone 300 ms after the last edit. Added, changed and deleted lines get a 3px bar in the gutter's lane, through the decorations seam (ADR 0012 decision 6).
 5. **Staging:**
    - A file: `git add` / `git restore --staged`.
    - A hunk: a patch built from the gutter's hunk, given to `git apply --cached` (unstage: `--reverse`).
    - Discarding a hunk edits the buffer as one undo step (a `ChangeSet`). Discarding a whole file confirms first, then `git restore` on it.
+   - **Amended 2026-11-16 (user study item tools-01): resolving conflicts.** Before, a conflicted file couldn't be staged from the UI (its row had no button, and Stage hunk said it wasn't in the index), so a merge could only be finished in a terminal.
+     - **Mark resolved:** each Conflicts row has `+`, which runs `git add`. When the file still has lines starting `<<<<<<<` or `>>>>>>>` (its open tab's text, else the disk's; a tab with unsaved edits must be saved first, as `git add` takes the disk's), it asks first. A file one side deleted and the other changed (`DU`, `UD`) asks **Keep file** (`git add`) or **Delete file** (`git rm`); one both deleted is removed at once.
+     - **The merge commit:** while merging, an empty message box takes `MERGE_MSG` without its comment lines, once per merge, and Commit is enabled once no conflict is left even with nothing new staged (`git commit -F -` then makes the merge commit).
+     - **In the editor:** a file git lists as conflicted gets tinted bands over its blocks (current side green, incoming indigo, a diff3 or zdiff3 base grey), and the commands Accept current change, Accept incoming change, Accept both changes, Next conflict and Previous conflict (palette and Git menu). An accept replaces the block at the caret as one undo step, keeping the file's own line endings; messages name the sides by the names on the markers, not ours and theirs. The blocks are found by a pure parser (`git::conflict_blocks`) that skips incomplete blocks.
+     - **Not a 3-way merge editor:** that stays out of v1 (`docs/ROADMAP.md`).
 6. **Commits:** a message box in the view. `Commit` runs `git commit -F -` with the message on stdin, and `Amend` adds `--amend`. Hooks run as git runs them, and their output goes to an Output channel named `Git`.
 7. **Branches:** a branch chip in the status bar. A click opens a palette of local branches and `Create branch…`, which run `git switch` and `git switch -c`.
 8. **Remotes:** `Fetch`, `Pull` and `Push` run in the background with no prompt (decision 2), and with `git push -u` when the branch has no upstream. An authentication failure says so, and offers `Run in terminal`, which opens a terminal tab (ADR 0013) with the same command, so prompts can be answered there.
@@ -55,7 +62,8 @@
 - Temp-repo tests in CI on each OS:
   - status, stage and unstage a file and a hunk, commit, amend, branch switch and create;
   - `core.autocrlf=true`;
-  - git missing.
+  - git missing;
+  - (2026-11-16) a conflicting merge resolved and committed with two parents, a merge aborted, a rebase and a cherry-pick continued after a conflict.
 - Status for a 50,000-file repo never blocks the UI: no frame over 16 ms while it runs (benchmark).
 
 ## Alternatives considered

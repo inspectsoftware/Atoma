@@ -73,6 +73,22 @@ enum Sheet {
     Quit,
 }
 
+/// A Source control question (§4.31, ADR 0014 amended 2026-11-16). Paths are the
+/// repository's; `name` is the file's name.
+#[derive(Clone, Debug, PartialEq)]
+enum GitAsk {
+    /// Abort or Skip: neither can be taken back.
+    Step(crate::git::Op, crate::git::Step),
+    /// Mark resolved, though `blocks` conflict blocks are left.
+    Resolve {
+        path: String,
+        name: String,
+        blocks: usize,
+    },
+    /// One side deleted the file, the other changed it: keep it or delete it.
+    KeepOrDelete { path: String, name: String },
+}
+
 /// What a save the disk check stopped was for: it goes on once the conflict sheet is
 /// answered with Overwrite or Reload and discard (ADR 0007 decision 5, amended 2026-11-16).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -204,6 +220,11 @@ pub struct App {
     was_focused: bool,
     /// A git remote command that wanted credentials: offered to run in a terminal.
     git_auth: Option<String>,
+    /// A Source control question waiting (§4.31): abort or skip, a file marked resolved
+    /// with markers left, or keep or delete a file one side deleted.
+    confirm_git: Option<GitAsk>,
+    /// The conflict bands: what they were last found for (path, revision, git generation).
+    bands_for: Option<(PathBuf, u64, u64)>,
     /// `Diff against HEAD`: its title and unified rows (§4.31).
     diff_view: Option<(String, Vec<(char, String)>)>,
     /// The gutter: what it was last computed for (path, revision, git generation), when
@@ -397,6 +418,8 @@ impl App {
             terminals: Default::default(),
             was_focused: true,
             git_auth: None,
+            confirm_git: None,
+            bands_for: None,
             diff_view: None,
             gutter_for: None,
             gutter_seen: None,
@@ -1252,6 +1275,243 @@ impl App {
         Ok((rel, index, text, h))
     }
 
+    /// Accept current, incoming or both changes, and Next or Previous conflict (§4.31), in
+    /// the active file, which git must list as conflicted. An accept is one undo step. The
+    /// status message, or why not.
+    fn conflict_command(&mut self, command: Command) -> Result<String, String> {
+        use crate::git::Take;
+        let f = self.folder.as_ref().ok_or("Open a folder first.")?;
+        let b = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+            .ok_or("Open a file first.")?;
+        if !f.git.ready() {
+            return Err("Git isn't available for this folder.".into());
+        }
+        if !f
+            .git
+            .change_at(&b.path)
+            .is_some_and(crate::git::Change::conflicted)
+        {
+            return Err("Git lists no conflict in this file.".into());
+        }
+        let text = b.text.text();
+        let blocks = crate::git::conflict_blocks(&text);
+        let line = b
+            .text
+            .rope()
+            .char_to_line(b.text.selections().primary().head);
+        let take = match command {
+            Command::AcceptCurrent => Take::Current,
+            Command::AcceptIncoming => Take::Incoming,
+            Command::AcceptBoth => Take::Both,
+            _ => {
+                // Next or previous, round the file.
+                let next = command == Command::NextConflict;
+                let target = if next {
+                    let first = (!blocks.is_empty()).then_some(0);
+                    blocks.iter().position(|c| c.start > line).or(first)
+                } else {
+                    let last = blocks.len().checked_sub(1);
+                    blocks.iter().rposition(|c| c.start < line).or(last)
+                }
+                .ok_or("No complete conflict block in this file.")?;
+                b.view.jump(&mut b.text, blocks[target].start + 1, 1);
+                return Ok(format!("Conflict {} of {}", target + 1, blocks.len()));
+            }
+        };
+        let c = blocks
+            .iter()
+            .find(|c| (c.start..=c.end).contains(&line))
+            .ok_or("No complete conflict block at the caret.")?;
+        let (range, kept) = crate::git::accept(&text, c, take);
+        let len = b.text.rope().len_chars();
+        if let Some(cs) = crate::buffer::ChangeSet::replace(len, [(range, kept)]) {
+            b.text.edit(cs, crate::buffer::EditKind::Other, 0.0);
+            b.dirty = true;
+        }
+        // The sides by the names git wrote on the markers.
+        let name = |n: &str, or: &str| if n.is_empty() { or } else { n }.to_owned();
+        let (cur, inc) = (
+            name(&c.current, "the current side"),
+            name(&c.incoming, "the incoming side"),
+        );
+        let did = match take {
+            Take::Current => format!("Accepted the change from {cur}"),
+            Take::Incoming => format!("Accepted the change from {inc}"),
+            Take::Both => format!("Accepted both changes, {cur} first"),
+        };
+        Ok(match blocks.len() - 1 {
+            0 => format!("{did}. No conflict left: save, then mark the file resolved."),
+            1 => format!("{did}. 1 conflict left."),
+            n => format!("{did}. {n} conflicts left."),
+        })
+    }
+
+    /// The active file's conflict bands (§4.31), found again when its text or git's status
+    /// changes, and only in a file git lists as conflicted.
+    fn update_conflict_bands(&mut self) {
+        let Some(b) = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+        else {
+            return;
+        };
+        let git = self.folder.as_ref().map(|f| &f.git);
+        let generation = git.map_or(0, |g| g.generation);
+        if let Some((p, r, g)) = &self.bands_for
+            && *p == b.path
+            && *r == b.text.revision()
+            && *g == generation
+        {
+            return;
+        }
+        let conflicted = git.is_some_and(|g| {
+            g.ready()
+                && g.change_at(&b.path)
+                    .is_some_and(crate::git::Change::conflicted)
+        });
+        b.view.decorations.bands = if conflicted {
+            crate::git::conflict_bands(&crate::git::conflict_blocks(&b.text.text()))
+        } else {
+            Vec::new()
+        };
+        self.bands_for = Some((b.path.clone(), b.text.revision(), generation));
+    }
+
+    /// A Conflicts row's `+` (§4.31): marks the file resolved, but asks first when it still
+    /// has conflict markers (in its open tab, else on disk) or when one side deleted it.
+    fn resolve_conflict(&mut self, path: String) {
+        let Some(f) = self.folder.as_mut() else {
+            return;
+        };
+        let Some(c) = f.git.status.changes.iter().find(|c| c.path == path) else {
+            return;
+        };
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        match (c.x, c.y) {
+            ('D', 'U') | ('U', 'D') => {
+                self.confirm_git = Some(GitAsk::KeepOrDelete { path, name });
+                return;
+            }
+            // Both deleted it: nothing to keep.
+            ('D', 'D') => return f.git.resolve(path, true),
+            _ => {}
+        }
+        let git = &f.git;
+        let open = self
+            .editors
+            .bufs
+            .iter()
+            .find(|b| git.rel(&b.path).as_deref() == Some(path.as_str()));
+        let text = match open {
+            // `git add` takes the disk's text, not the tab's.
+            Some(b) if b.dirty => {
+                let why =
+                    format!("Save {name} first: git marks the file resolved as it is on disk.");
+                return self.set_status(why, true);
+            }
+            Some(b) => Some(b.text.text()),
+            None => {
+                let disk = git.root.as_ref().map(|r| r.join(&path));
+                // A huge file (most often binary) isn't read just to count markers.
+                disk.filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= 64 << 20))
+                    .and_then(|p| std::fs::read(p).ok())
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+            }
+        };
+        let blocks = text.map_or(0, |t| crate::git::marker_count(&t));
+        if blocks > 0 {
+            self.confirm_git = Some(GitAsk::Resolve { path, name, blocks });
+        } else if let Some(f) = self.folder.as_mut() {
+            f.git.resolve(path, false);
+        }
+    }
+
+    /// The Source control questions (§4.31): Abort, Skip, Mark resolved with markers left,
+    /// and Keep or Delete a file one side deleted.
+    fn confirm_git_ui(&mut self, ctx: &egui::Context) {
+        use crate::git::Step;
+        let Some(ask) = self.confirm_git.clone() else {
+            return;
+        };
+        // (repository path, delete) to resolve, or a step to take.
+        let mut resolve = None;
+        let mut step = None;
+        match &ask {
+            GitAsk::Step(op, s) => {
+                let (title, body, yes) = if *s == Step::Skip {
+                    (
+                        "Skip this commit?".to_owned(),
+                        "The rebase goes on without it: its changes, and your fixes to its \
+                         conflicts, are dropped.",
+                        "Skip",
+                    )
+                } else {
+                    (
+                        format!("Abort the {}?", op.command()),
+                        "The branch and the files go back to how they were before it \
+                         started. Your conflict fixes are lost.",
+                        "Abort",
+                    )
+                };
+                // Neither can be taken back, so Enter doesn't answer.
+                match sheet(
+                    ctx,
+                    "git-sheet",
+                    "Git",
+                    &title,
+                    body,
+                    (yes, "Cancel"),
+                    false,
+                ) {
+                    Some(true) => step = Some((*op, *s)),
+                    Some(false) => {}
+                    None => return,
+                }
+            }
+            GitAsk::Resolve { path, name, blocks } => {
+                let title = match blocks {
+                    1 => format!("{name} still has a conflict block. Mark it resolved anyway?"),
+                    n => format!("{name} still has {n} conflict blocks. Mark it resolved anyway?"),
+                };
+                let body = "Git takes the file as it is, markers and all.";
+                match confirm_sheet(ctx, "git-sheet", "Git", &title, body, "Mark resolved") {
+                    Some(true) => resolve = Some((path.clone(), false)),
+                    Some(false) => {}
+                    None => return,
+                }
+            }
+            GitAsk::KeepOrDelete { path, name } => {
+                let title = format!("{name} was deleted on one side and changed on the other.");
+                let body = "Keep file keeps it as it is on disk. Delete file deletes it.";
+                let buttons = [
+                    ("Keep file", PillKind::Primary),
+                    ("Delete file", PillKind::Ghost),
+                    ("Cancel", PillKind::Ghost),
+                ];
+                match choice_sheet(ctx, "git-sheet", "Git", (&title, body), &buttons, |_| {}) {
+                    Some(0) => resolve = Some((path.clone(), false)),
+                    Some(1) => resolve = Some((path.clone(), true)),
+                    Some(_) => {}
+                    None => return,
+                }
+            }
+        }
+        self.confirm_git = None;
+        let Some(f) = self.folder.as_mut() else {
+            return;
+        };
+        if let Some((op, s)) = step {
+            f.git.step(op, s);
+        }
+        if let Some((path, delete)) = resolve {
+            f.git.resolve(path, delete);
+        }
+    }
+
     /// A git remote command that wanted credentials (ADR 0014 decision 8): offer to run it
     /// in a terminal, where it can ask.
     fn git_auth_ui(&mut self, ctx: &egui::Context) {
@@ -1740,6 +2000,7 @@ impl App {
         // Questions about the old folder's thread go: their answers would act on the new one.
         self.confirm_worktree = None;
         self.confirm_reject = None;
+        self.confirm_git = None;
         let ev = self
             .agent
             .set_folder(Some(root.clone()), self.state.clone());
@@ -2743,6 +3004,7 @@ impl App {
             || self.confirm_worktree.is_some()
             || self.confirm_delete.is_some()
             || self.disk_conflict.is_some()
+            || self.confirm_git.is_some()
         {
             return;
         }
@@ -2814,6 +3076,11 @@ impl App {
                 | Command::SwitchBranch
                 | Command::BlameLine
                 | Command::DiffHead
+                | Command::AcceptCurrent
+                | Command::AcceptIncoming
+                | Command::AcceptBoth
+                | Command::NextConflict
+                | Command::PrevConflict
         );
         if needs_git
             && self
@@ -2922,6 +3189,13 @@ impl App {
                     }
                 }
                 Err(e) => self.set_status(e, false),
+            },
+            Command::AcceptCurrent
+            | Command::AcceptIncoming
+            | Command::AcceptBoth
+            | Command::NextConflict
+            | Command::PrevConflict => match self.conflict_command(command) {
+                Ok(done) | Err(done) => self.set_status(done, false),
             },
             Command::GitFetch | Command::GitPull | Command::GitPush => {
                 if let Some(f) = self.folder.as_mut()
@@ -3713,6 +3987,7 @@ impl App {
         let active = self.editors.active_path().map(Path::to_path_buf);
         let editors = &self.editors;
         let mut file_action = None;
+        let mut resolve = None;
         let open = match self.side_tab {
             0 => {
                 let git = &folder.git;
@@ -3757,10 +4032,25 @@ impl App {
                         self.ask_trust = true;
                         None
                     }
+                    Some(crate::scm::ScmAction::Step(op, crate::git::Step::Continue)) => {
+                        folder.git.step(op, crate::git::Step::Continue);
+                        None
+                    }
+                    Some(crate::scm::ScmAction::Step(op, step)) => {
+                        self.confirm_git = Some(GitAsk::Step(op, step));
+                        None
+                    }
+                    Some(crate::scm::ScmAction::Resolve(path)) => {
+                        resolve = Some(path);
+                        None
+                    }
                     None => None,
                 }
             }
         };
+        if let Some(path) = resolve {
+            self.resolve_conflict(path);
+        }
         if let Some(p) = open {
             self.open_file(&p);
         }
@@ -5571,6 +5861,7 @@ impl eframe::App for App {
             b.view.decorations.breakpoints = self.debugger.lines(&b.path);
             b.view.decorations.stopped = self.debugger.stopped_at(&b.path);
         }
+        self.update_conflict_bands();
         // A refused Ctrl+/ or Shift+Alt+A says why (§4.29).
         let note = self
             .editors
@@ -5591,6 +5882,7 @@ impl eframe::App for App {
         self.watch_install(&ctx);
         self.confirm_edit_ui(&ctx);
         self.git_auth_ui(&ctx);
+        self.confirm_git_ui(&ctx);
         self.diff_view_ui(&ctx);
         let folder_query = (self.palette.open && self.palette.mode() == Mode::WorkspaceSymbols)
             .then(|| self.palette.query().to_owned());

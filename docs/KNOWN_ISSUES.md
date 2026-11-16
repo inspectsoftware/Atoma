@@ -240,6 +240,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Folders in the Files tree aren't marked** when files under them changed. The `.git` folder is left out by `[files] exclude` since 2026-11-16 (user study item B5); with it shown, it is dimmed, as `node_modules` is. Other gitignored files are not dimmed.
 - **Every status refresh drops the index text cache,** so the active file's gutter asks git for it again (`git show :path`) after each change on disk.
 - **A folder inside a repository** shows the whole repository's changes in Source control, but marks in the tree only the files inside the folder.
+- **Conflicts (user study item tools-01, fixed 2026-11-16):** before, a conflicted file couldn't be marked resolved, nothing said the repository was merging, and a merge could only be finished or aborted in a terminal [found by a tester, confirmed in the code]. Now the banner, Mark resolved, the merge message and the accept commands do it (ADR 0014, amended 2026-11-16). What is left:
+  - **No three-way merge editor,** and the bands and accept commands work in the main window's editor only, not in the agent window's Code column.
+  - **Conflict markers are git's default 7 characters.** A `conflict-marker-size` attribute isn't read, and a file with lone-CR line breaks shows no blocks (`git::conflict_blocks`, `shortcut:`).
+  - **The prefilled merge message drops lines starting `#`,** whatever `core.commentChar` says.
+  - **The bands are found again on every edit of a conflicted file,** by reading its whole text on the UI thread: fine for source files, slow for a conflicted file of many megabytes [not measured].
+  - **A binary file in conflict** can only be marked resolved as it is on disk, or kept or deleted; there is no way to pick a side from the UI. Mark resolved doesn't read a file over 64 MB to count its markers.
+  - **When git refuses Continue or Skip** (its own checks, a hook), the status bar and the Git Output channel show git's message; AtomaCode adds no advice of its own [the refusal path was not tried].
+  - **`git am` in progress isn't shown.**
 
 ## AtomaCode terminal (ADR 0013)
 

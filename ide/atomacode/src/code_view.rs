@@ -232,6 +232,9 @@ pub struct Decorations {
     /// stopped at (ADR 0021 decision 7).
     pub breakpoints: Vec<usize>,
     pub stopped: Option<usize>,
+    /// Lines tinted across the view, under the caret's band: a conflicted file's conflict
+    /// blocks (§4.31). 0-based line ranges, sorted, and their translucent colour.
+    pub bands: Vec<(Range<usize>, egui::Color32)>,
 }
 
 /// A fold chevron centred at `c`: pointing right when folded, down when open (§4.29).
@@ -1683,6 +1686,10 @@ impl CodeView {
                     0.0,
                     theme::code(theme::Code::CurrentLine),
                 );
+            }
+            // Translucent, so the caret's band still shows through.
+            if let Some((_, tint)) = self.decorations.bands.iter().find(|(r, _)| r.contains(&l)) {
+                painter.rect_filled(band(y, h, clip.left()..clip.right()), 0.0, *tint);
             }
             let g = self.galley(ui, rope, l, &m.font);
             widest = widest.max(g.width());
