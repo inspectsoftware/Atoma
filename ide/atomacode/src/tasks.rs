@@ -265,11 +265,51 @@ pub fn order(tasks: &[Task], name: &str) -> Result<Vec<Task>, String> {
     Ok(out)
 }
 
-/// The Python on `PATH`: `python`, else `python3` (`python` when neither is found, so the
-/// failure names it).
+/// The Python that Debug and Test start, chosen as F5 chooses one ([`pick`]): `python`,
+/// `python3` or `py` (`python` when none is found, so the failure names it).
 pub fn python() -> &'static str {
-    first_found(&["python", "python3"])
+    pick(&["python", "python3", "py"], &|p| crate::proc::find(p)).map_or("python", |(n, _)| n)
 }
+
+/// The first of the command lines `lines` whose program `find` finds outside the folder of
+/// the Microsoft Store's app aliases ([`in_store_apps`]), else the first found in it, with
+/// where it was found. An alias there may be the Store's stand-in that only offers to
+/// install the program (`python` is one), but a program installed from the Store is there
+/// too, so it is the last resort, not refused.
+fn pick<'a>(
+    lines: &[&'a str],
+    find: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<(&'a str, PathBuf)> {
+    let mut store = None;
+    for line in lines {
+        let Some(found) = find(line.split_whitespace().next().unwrap_or_default()) else {
+            continue;
+        };
+        if !in_store_apps(&found) {
+            return Some((line, found));
+        }
+        store.get_or_insert((*line, found));
+    }
+    store
+}
+
+/// Whether `path` is in `%LOCALAPPDATA%\Microsoft\WindowsApps`, where Windows keeps the
+/// Microsoft Store's app aliases. Compared by its start, ignoring case; never off Windows.
+fn in_store_apps(path: &Path) -> bool {
+    let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|l| cfg!(windows) && !l.is_empty())
+    else {
+        return false;
+    };
+    let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    lower(path).starts_with(lower(
+        &Path::new(&local).join("Microsoft").join("WindowsApps"),
+    ))
+}
+
+/// What F5 says, once, when the only Python it found is a Store alias.
+const STORE_PYTHON: &str = "The python on your PATH may be the Microsoft Store's installer \
+     stand-in. If the terminal asks you to install Python, install it from python.org and tick \
+     \"Add python.exe to PATH\".";
 
 /// The first of `names` found on `PATH`; the first name when none is.
 fn first_found(names: &[&'static str]) -> &'static str {
@@ -552,6 +592,8 @@ struct Lang {
     /// marks the file that holds the program's start. The build then takes every file of the
     /// language in that folder that has no start of its own.
     start: Option<&'static str>,
+    /// What F5 says once when the tool it found is a Microsoft Store alias ([`pick`]).
+    store_note: Option<&'static str>,
 }
 
 /// The start of a C, C++ or CUDA program: `main(`.
@@ -576,16 +618,20 @@ const fn builds(
         then,
         matcher: "generic",
         start: None,
+        store_note: None,
     }
 }
 
 /// The languages a lone file is run in. Only the tools on this machine were run for real
 /// (`docs/STATUS.md` says which); the other command lines are from each tool's documentation.
 const LANGS: &[Lang] = &[
-    runs(
-        &["py", "pyw"],
-        &["python {file}", "python3 {file}", "py {file}"],
-    ),
+    Lang {
+        store_note: Some(STORE_PYTHON),
+        ..runs(
+            &["py", "pyw"],
+            &["python {file}", "python3 {file}", "py {file}"],
+        )
+    },
     runs(
         &["js", "mjs", "cjs"],
         &["node {file}", "bun {file}", "deno run {file}"],
@@ -772,9 +818,10 @@ fn any_of(names: &[&str]) -> String {
 
 /// The steps that run one file (ADR 0021 decision 2), for F5 with no run task: its
 /// interpreter, or its compiler and then the program that made. `build_only` stops after the
-/// compiler. The error is a sentence for the status bar: AtomaCode knows no way to run the
-/// file, or none of its language's tools is on `PATH`.
-pub fn file_runner(file: &Path, build_only: bool) -> Result<Vec<Task>, String> {
+/// compiler. With them, a note for the status bar when the tool may be a stand-in (the
+/// Store's `python`). The error is a sentence for the status bar: AtomaCode knows no way to
+/// run the file, or none of its language's tools is on `PATH`.
+pub fn file_runner(file: &Path, build_only: bool) -> Result<FileRun, String> {
     // What a compiler writes goes to a folder of its own in the temp folder, not beside the
     // source.
     let key = crate::files::fnv1a(file.to_string_lossy().as_bytes());
@@ -784,13 +831,16 @@ pub fn file_runner(file: &Path, build_only: bool) -> Result<Vec<Task>, String> {
     file_steps(file, build_only, &dir, &|p| crate::proc::find(p))
 }
 
+/// What [`file_runner`] gives: the steps, and a note for the status bar.
+pub type FileRun = (Vec<Task>, Option<&'static str>);
+
 /// [`file_runner`] with the build folder and the `PATH` lookup given.
 fn file_steps(
     file: &Path,
     build_only: bool,
     dir: &Path,
     find: &dyn Fn(&str) -> Option<PathBuf>,
-) -> Result<Vec<Task>, String> {
+) -> Result<FileRun, String> {
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -810,19 +860,16 @@ fn file_steps(
         return Err(format!("{name} needs no build: Run runs it."));
     }
     let program = |t: &str| t.split_whitespace().next().unwrap_or_default().to_owned();
-    let (tool, found) = lang
-        .tools
-        .iter()
-        .find_map(|t| Some((*t, find(&program(t))?)))
-        .ok_or_else(|| {
-            let mut names: Vec<String> = lang.tools.iter().map(|t| program(t)).collect();
-            names.dedup();
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            format!(
-                "To run {name}, AtomaCode needs {} on PATH: none was found.",
-                any_of(&names)
-            )
-        })?;
+    let (tool, found) = pick(lang.tools, find).ok_or_else(|| {
+        let mut names: Vec<String> = lang.tools.iter().map(|t| program(t)).collect();
+        names.dedup();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        format!(
+            "To run {name}, AtomaCode needs {} on PATH: none was found.",
+            any_of(&names)
+        )
+    })?;
+    let note = lang.store_note.filter(|_| in_store_apps(&found));
     let files: Vec<String> = sources(file, lang)
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -848,14 +895,14 @@ fn file_steps(
         task
     };
     if lang.then.is_empty() {
-        return Ok(vec![step("Run", tool, Some(lang.matcher))]);
+        return Ok((vec![step("Run", tool, Some(lang.matcher))], note));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
     let mut steps = vec![step("Build", tool, Some(lang.matcher))];
     if !build_only {
         steps.push(step("Run", lang.then, None));
     }
-    Ok(steps)
+    Ok((steps, note))
 }
 
 /// Whether `program` is a Windows batch file. Windows starts one through cmd.exe, so it
@@ -1732,6 +1779,69 @@ depends_on = ["build"]
         );
     }
 
+    /// F5, Debug and Test take the first Python found outside the Microsoft Store's app
+    /// aliases, then `py`; a Store alias only as the last resort, which F5 runs and warns about.
+    #[test]
+    fn python_is_not_the_store_stand_in() {
+        let out = Path::new("/no/build");
+        let file = Path::new("/work/a.py");
+        // A fake PATH: each program and where the first of it is.
+        let on = |found: Vec<(&'static str, PathBuf)>| {
+            move |p: &str| found.iter().find(|(n, _)| *n == p).map(|(_, f)| f.clone())
+        };
+        let run = |find: &dyn Fn(&str) -> Option<PathBuf>| {
+            let (steps, note) = file_steps(file, false, out, find).unwrap();
+            (steps[0].program.clone().unwrap(), note)
+        };
+        let real = PathBuf::from(r"C:\Python313\python.exe");
+        let venv = PathBuf::from(r"C:\work\.venv\Scripts\python.exe");
+        let py = PathBuf::from(r"C:\Windows\py.exe");
+        // Off Windows there are no Store aliases: the first found wins, as before.
+        let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|_| cfg!(windows)) else {
+            let both = on(vec![("python", real), ("py", py)]);
+            assert_eq!(run(&both), ("python".to_owned(), None));
+            return;
+        };
+        // The folder is matched in any case.
+        let apps =
+            PathBuf::from(local.to_string_lossy().to_uppercase()).join(r"microsoft\WindowsApps");
+        let stub = apps.join("python.exe");
+        let stub3 = apps.join("python3.exe");
+
+        // Only the stand-in: it runs, and F5 says what to do if it asks to install Python.
+        let only = on(vec![("python", stub.clone()), ("python3", stub3.clone())]);
+        assert_eq!(run(&only), ("python".to_owned(), Some(STORE_PYTHON)));
+        // With the launcher: py.
+        let with_py = on(vec![("python", stub.clone()), ("py", py.clone())]);
+        assert_eq!(run(&with_py), ("py".to_owned(), None));
+        // A venv's python first on PATH still wins.
+        let venv_first = on(vec![
+            ("python", venv),
+            ("python3", stub3),
+            ("py", py.clone()),
+        ]);
+        assert_eq!(run(&venv_first), ("python".to_owned(), None));
+        // py alone.
+        assert_eq!(run(&on(vec![("py", py)])), ("py".to_owned(), None));
+        // A real python is not passed over.
+        assert_eq!(
+            run(&on(vec![("python", real)])),
+            ("python".to_owned(), None)
+        );
+        // None: the message names all three.
+        assert_eq!(
+            file_steps(file, false, out, &on(vec![])).unwrap_err(),
+            "To run a.py, AtomaCode needs python, python3 or py on PATH: none was found."
+        );
+        // Debug and Test choose with the same function.
+        let names = ["python", "python3", "py"];
+        assert_eq!(pick(&names, &with_py).map(|(n, _)| n), Some("py"));
+        assert_eq!(pick(&names, &only).map(|(n, _)| n), Some("python"));
+        assert!(!in_store_apps(
+            &apps.with_file_name("WindowsAppsX").join("python.exe")
+        ));
+    }
+
     /// F5 with no run task runs the open file, in the file's folder: an interpreter runs it;
     /// a compiler builds it into the build folder, and the program runs next.
     #[test]
@@ -1747,7 +1857,8 @@ depends_on = ["build"]
             }
         };
         let file = Path::new("/work/tools/gen.js");
-        let steps = file_steps(file, false, &out, &have(&["node", "deno"])).unwrap();
+        let (steps, note) = file_steps(file, false, &out, &have(&["node", "deno"])).unwrap();
+        assert_eq!(note, None);
         assert_eq!(
             lines(&steps),
             [format!("Run gen.js|node {}|", file.to_string_lossy())]
@@ -1759,14 +1870,16 @@ depends_on = ["build"]
         assert!(!out.exists(), "an interpreter needs no build folder");
         // The first of the language's tools that is installed; the ending in any case.
         let ts = Path::new("/work/a.TS");
-        let steps = file_steps(ts, false, &out, &have(&["node", "deno"])).unwrap();
+        let steps = file_steps(ts, false, &out, &have(&["node", "deno"]))
+            .unwrap()
+            .0;
         assert_eq!(steps[0].program.as_deref(), Some("deno"));
         assert_eq!(steps[0].args[0], "run");
 
         // A compiler, then the program it built.
         let file = Path::new("/work/main.rs");
         let exe = out.join(format!("main{}", std::env::consts::EXE_SUFFIX));
-        let steps = file_steps(file, false, &out, &have(&["rustc"])).unwrap();
+        let steps = file_steps(file, false, &out, &have(&["rustc"])).unwrap().0;
         assert_eq!(
             lines(&steps),
             [
@@ -1785,7 +1898,7 @@ depends_on = ["build"]
         assert_eq!(steps[1].problem_matcher, None);
         assert!(out.is_dir(), "the build folder is made");
         // Build alone is the compiler; a file that isn't compiled has nothing to build.
-        let steps = file_steps(file, true, &out, &have(&["rustc"])).unwrap();
+        let steps = file_steps(file, true, &out, &have(&["rustc"])).unwrap().0;
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].name, "Build main.rs");
         let py = Path::new("/work/a.py");
@@ -1850,7 +1963,7 @@ depends_on = ["build"]
         let out = dir.0.join("out");
         let gcc = |p: &str| (p == "gcc").then(|| PathBuf::from("/bin/gcc"));
         let build = |file: &str| {
-            let steps = file_steps(&dir.0.join(file), true, &out, &gcc).unwrap();
+            let steps = file_steps(&dir.0.join(file), true, &out, &gcc).unwrap().0;
             let names: Vec<String> = steps[0]
                 .args
                 .iter()
@@ -1887,7 +2000,9 @@ depends_on = ["build"]
         assert_eq!(build("util.c").1[..2], ["util.c", "-o"]);
         // C++ files are not C files, and the other way round.
         let gpp = |p: &str| (p == "g++").then(|| PathBuf::from("/bin/g++"));
-        let steps = file_steps(&dir.0.join("view.cpp"), true, &out, &gpp).unwrap();
+        let steps = file_steps(&dir.0.join("view.cpp"), true, &out, &gpp)
+            .unwrap()
+            .0;
         assert_eq!(steps[0].args.len(), 3, "{:?}", steps[0].args);
         // Microsoft's compiler writes its object files into the build folder.
         let files = ["a.c".to_owned(), "b.c".to_owned()];
@@ -1946,13 +2061,17 @@ depends_on = ["build"]
         );
         let file = dir.0.join("hello.rs");
         let find = |p: &str| crate::proc::find(p);
-        let steps = file_steps(&file, false, &dir.0.join("out"), &find).unwrap();
+        let steps = file_steps(&file, false, &dir.0.join("out"), &find)
+            .unwrap()
+            .0;
         let (ok, output) = run_chain(steps, &dir.0);
         assert!(ok, "{output:?}");
         assert!(output["Run hello.rs"].contains("sum 42"), "{output:?}");
 
         dir.write("hello.rs", "fn main() {\n    let n: u8 = \"no\";\n}\n");
-        let steps = file_steps(&file, false, &dir.0.join("out"), &find).unwrap();
+        let steps = file_steps(&file, false, &dir.0.join("out"), &find)
+            .unwrap()
+            .0;
         let matcher = steps[0].problem_matcher.clone().unwrap();
         let (ok, output) = run_chain(steps, &dir.0);
         assert!(!ok && !output.contains_key("Run hello.rs"), "{output:?}");

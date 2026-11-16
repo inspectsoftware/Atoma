@@ -19,7 +19,7 @@ pub enum Adapter {
     LldbDap,
     /// `gdb --interpreter=dap` (GDB 14 or newer, built with Python).
     Gdb,
-    /// `python -m debugpy.adapter`.
+    /// `python -m debugpy.adapter`, in the Python [`crate::tasks::python`] chooses.
     Debugpy,
 }
 
@@ -976,6 +976,12 @@ pub(crate) mod tests {
         let py = Adapter::Debugpy.launch(&t);
         assert_eq!(py["redirectOutput"], true);
         assert_eq!(Adapter::Gdb.command(), ("gdb", &["--interpreter=dap"][..]));
+        // debugpy runs in the Python F5 and Test choose, `py` among them.
+        let debugpy = Adapter::Debugpy.command();
+        assert_eq!(
+            debugpy,
+            (crate::tasks::python(), &["-m", "debugpy.adapter"][..])
+        );
     }
 
     /// A real session with debugpy, the Python debug adapter: a breakpoint, the call stack,

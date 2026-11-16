@@ -203,7 +203,8 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **`.v`, `.cl`, `.pp` and `.sc` files have no Run:** each ending belongs to two languages.
   - **`cl` (Microsoft's C++ compiler) is found only in a shell set up for it,** such as the Developer Command Prompt that AtomaCode was started from.
   - **A file whose path has `& | < > ^ % !` in it is not run by a tool that is a batch file** (Kotlin's, Scala's and Groovy's on Windows).
-  - **With `python` being the Microsoft Store's stand-in,** Run opens the Store's message in the terminal and does not try `python3` or `py`.
+  - **A Microsoft Store alias is told by its folder only** (`%LOCALAPPDATA%\Microsoft\WindowsApps`), not by reading the alias: AtomaCode can't tell the Store's install stand-in from a Python installed from the Store, so with nothing else on `PATH` it runs it and warns once a session. Only F5 warns: Debug and the test runner use the same Python and don't. That Rust's `is_file()` sees an alias as a file was measured on one alias (`store.exe`) on the development machine, which has no `python` alias: the stand-in itself was not run.
+  - **Only the first of each name on `PATH` is looked at.** A stand-in `python` ahead of a real one in a later `PATH` folder is passed over for `python3` or `py`, not for that real `python`.
 - **The `tsc` matcher on `dotnet build` output and the `go` matcher were checked against lines from the tools' documentation,** not against a run: neither toolchain is on the development machine.
 - **The test runner (ADR 0021 decision 6):**
   - **Only cargo's and node's output were read from a real run.** Go and pytest follow their documentation; vitest, jest and mocha were not run at all. A tool that prints differently gives no marks, and the run still shows in its terminal.
