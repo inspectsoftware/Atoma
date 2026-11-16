@@ -3873,8 +3873,8 @@ impl App {
                 .editors
                 .active_path()
                 .and_then(|p| self.lsp.missing(p))
-                .map(str::to_owned);
-            if let Some(name) = missing {
+                .map(|s| (s.name.clone(), s.label.clone()));
+            if let Some((name, label)) = missing {
                 let style = ChipStyle {
                     fill: theme::BG_RAISED(),
                     border: theme::LINE_STRONG(),
@@ -3882,7 +3882,7 @@ impl App {
                     hover_fill: Some(theme::BG_PILL()),
                 };
                 let glyph = ChipGlyph::Dot(theme::WARN());
-                let text = format!("{name} not installed");
+                let text = server_chip_text(&label, false);
                 let tip = "Tooltips for functions, completion and problems in this file come from \
                            this language server. Click to see how to install it.";
                 if paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
@@ -3898,8 +3898,8 @@ impl App {
                 .editors
                 .active_path()
                 .and_then(|p| self.lsp.waiting(p))
-                .map(str::to_owned);
-            if let Some(name) = waiting {
+                .map(|s| s.label.clone());
+            if let Some(label) = waiting {
                 let style = ChipStyle {
                     fill: theme::BG_RAISED(),
                     border: theme::LINE_STRONG(),
@@ -3907,7 +3907,7 @@ impl App {
                     hover_fill: Some(theme::BG_PILL()),
                 };
                 let glyph = ChipGlyph::Dot(theme::WARN());
-                let text = format!("{name} waits for trust");
+                let text = server_chip_text(&label, true);
                 let tip = "This language server can run the folder's own code (build scripts, \
                            its toolchain), so it starts once you trust the folder. Click to \
                            decide.";
@@ -3920,27 +3920,6 @@ impl App {
             }
 
             ui.add_space(8.0);
-            // Message slot (§4.2).
-            if let Some((s, at)) = &self.status {
-                let life = if s.error { ERROR_STATUS } else { INFO_STATUS };
-                let age = at.elapsed();
-                if age < life {
-                    let c = if s.error {
-                        theme::ERROR()
-                    } else {
-                        theme::TEXT_MUTED()
-                    };
-                    ui.label(
-                        RichText::new(&s.text)
-                            .font(theme::ui_font(theme::SMALL))
-                            .color(c),
-                    );
-                    ctx.request_repaint_after(life - age);
-                } else {
-                    self.status = None;
-                }
-            }
-
             let caret = self.caret.filter(|_| self.editors.active.is_some());
             // Right to left: the panel toggles (§4.32), then Ln/Col, then the file's
             // indentation, line ending and encoding (§4.29).
@@ -3959,6 +3938,42 @@ impl App {
                 let enc = if bom { "UTF-8 with BOM" } else { "UTF-8" };
                 [enc.to_owned(), eol.to_owned(), indent]
             });
+            // Message slot (§4.2). It ends where the right side starts: a long message is cut
+            // with `…` (the whole of it on hover), not drawn under Ln/Col.
+            if let Some((s, at)) = &self.status {
+                let life = if s.error { ERROR_STATUS } else { INFO_STATUS };
+                let age = at.elapsed();
+                if age < life {
+                    let c = if s.error {
+                        theme::ERROR()
+                    } else {
+                        theme::TEXT_MUTED()
+                    };
+                    let font = theme::ui_font(theme::SMALL);
+                    let width = |t: String| {
+                        let g = ui.painter().layout_no_wrap(t, font.clone(), c);
+                        g.size().x
+                    };
+                    // The toggles, then Ln/Col and the facts, as laid out below.
+                    let mut right = 3.0 * 22.0 + 2.0 * 2.0 + 10.0;
+                    if let Some((l, col)) = caret {
+                        right += width(format!("Ln {l}, Col {col}")) + 8.0;
+                        for f in facts.iter().flatten() {
+                            right += width(f.clone()) + 12.0 + 2.0 * 8.0;
+                        }
+                    }
+                    let room = (ui.available_width() - right - 16.0).max(0.0);
+                    let text = RichText::new(&s.text).font(font).color(c);
+                    ui.allocate_ui_with_layout(
+                        vec2(room, ui.available_height()),
+                        Layout::left_to_right(Align::Center),
+                        |ui| ui.add(egui::Label::new(text).truncate()),
+                    );
+                    ctx.request_repaint_after(life - age);
+                } else {
+                    self.status = None;
+                }
+            }
             let mut toggle = None;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -4317,15 +4332,20 @@ impl App {
         };
         let known = self.extensions.iter().filter(|e| e.builtin);
         let program = known.flat_map(|e| &e.programs).find(|p| p.name == name);
-        let (command, help) = match program {
-            Some(p) => (p.install.clone(), p.install_help.clone()),
-            None => (None, None),
+        let (command, help, label, program) = match program {
+            Some(p) => (
+                p.install.clone(),
+                p.install_help.clone(),
+                p.label.clone(),
+                p.command.clone(),
+            ),
+            None => (None, None, name.clone(), name.clone()),
         };
         // The tool the command starts with (npm, cargo, go, rustup) must be there to run it.
         let tool = command.as_deref().and_then(|c| c.split_whitespace().next());
         let runnable = tool.is_some_and(|t| crate::proc::find(t).is_some());
         let about = format!(
-            "{name} is the language server for this file: it explains functions when you hover them, completes names and reports problems."
+            "The {label} language server, {program}, explains functions in this file when you hover them, completes names and reports problems."
         );
         let (body, confirm) = match (&command, runnable) {
             (Some(c), true) => (
@@ -4344,7 +4364,7 @@ impl App {
                 "OK",
             ),
         };
-        let title = format!("Install {name}?");
+        let title = format!("Install the {label} language server?");
         let answer = sheet(
             ctx,
             "install-sheet",
@@ -4371,7 +4391,7 @@ impl App {
                 self.install_watch = Some((now, now));
                 self.set_status(
                     format!(
-                        "Installing {name} in the terminal. It starts by itself when that is done."
+                        "Installing the {label} language server in the terminal. It starts by itself when that is done."
                     ),
                     false,
                 );
@@ -6406,6 +6426,16 @@ fn emath_cubic_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+/// The status-bar chip of the file's known language server when it isn't running (§4.28):
+/// not installed, or waiting for trust. By its label, not its `[lsp.<name>]` key.
+fn server_chip_text(label: &str, waits: bool) -> String {
+    if waits {
+        format!("{label} server waits for trust")
+    } else {
+        format!("{label} server not installed")
+    }
+}
+
 /// The link chip's look and text for each state (§4.4).
 fn link_chip(
     status: &LinkStatus,
@@ -6939,5 +6969,24 @@ mod tests {
         let (_, _, t, _, s) = link_chip(&LinkStatus::PortBusy, 5, None);
         assert_eq!(t, "Port 5 busy · Retry");
         assert_eq!(s, Sense::click());
+    }
+
+    /// A known server's chip names it by its label: a `.js` file without its server says
+    /// `JavaScript and TypeScript`, not `typescript` (user study item lang-03).
+    #[test]
+    fn a_missing_server_chip_names_it_by_its_label() {
+        let builtin = crate::ext::builtin();
+        let label = |name: &str| {
+            let mut programs = builtin.iter().flat_map(|e| &e.programs);
+            programs.find(|p| p.name == name).unwrap().label.clone()
+        };
+        assert_eq!(
+            server_chip_text(&label("typescript"), false),
+            "JavaScript and TypeScript server not installed"
+        );
+        assert_eq!(
+            server_chip_text(&label("rust-analyzer"), true),
+            "Rust (rust-analyzer) server waits for trust"
+        );
     }
 }

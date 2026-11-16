@@ -40,7 +40,7 @@ The window writes plain files, and you can edit them yourself too: **Open settin
 - **Folder:** `.atomacode/settings.toml` in the project. It overrides the user file.
   - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder. So do its `[editor] font` and `[window] font`, since a font can be a path to another computer.
 - **Trust:** AtomaCode asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger, a git command). **Not now** keeps the folder open for reading and editing, in Restricted mode:
-  - Until you trust the folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git at all (no Source control, gutter marks, blame or branch), because a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; no language server that can run the folder's code (rust-analyzer, gopls, clangd, typescript, pyright, zls and the bash server: the status bar says `rust-analyzer waits for trust`, and a click asks the trust question); and none of the language servers, formatter, agents, shell or fonts named in the folder's own settings file. The JSON, HTML, CSS, YAML, TOML and Markdown servers, and Luau's, start in any folder.
+  - Until you trust the folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git at all (no Source control, gutter marks, blame or branch), because a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; no language server that can run the folder's code (rust-analyzer, gopls, clangd, typescript, pyright, zls and the bash server: the status bar says `Rust (rust-analyzer) server waits for trust`, and a click asks the trust question); and none of the language servers, formatter, agents, shell or fonts named in the folder's own settings file. The JSON, HTML, CSS, YAML, TOML and Markdown servers, and Luau's, start in any folder.
   - A **Restricted** chip in the status bar shows the mode for as long as it lasts. Click it, or **Trust this folder** in Source control or the command palette, to trust the folder. Git starts at once; you don't need to reopen the folder.
   - The terminal still opens, with your own shell. What you type there runs as you typed it.
 
@@ -135,9 +135,11 @@ The theme applies to the code at once. The panels around the code keep AtomaCode
 
 AtomaCode knows 13 common language servers and starts one when you open a file of its language, if the program is installed and on your `PATH`.
 
-**In a folder you haven't trusted,** the servers that can run the folder's own code (Rust, Go, C and C++, Python, TypeScript and JavaScript, Zig and shell scripts: build scripts, the project's toolchain, programs found in the folder) don't start. The status bar shows `{name} waits for trust`, for example `rust-analyzer waits for trust`; click it to answer the trust question. Once you trust the folder the server starts. A server of your own in `[lsp.<name>]` that takes the place of one of these, by its name or for its files (`[lsp.rust-analyzer]` with other arguments, or another server for `.rs`), waits the same way. A server of your own for other files starts in any folder.
+**In a folder you haven't trusted,** the servers that can run the folder's own code (Rust, Go, C and C++, Python, TypeScript and JavaScript, Zig and shell scripts: build scripts, the project's toolchain, programs found in the folder) don't start. The status bar shows `{server} server waits for trust`, for example `Rust (rust-analyzer) server waits for trust`; click it to answer the trust question. Once you trust the folder the server starts. A server of your own in `[lsp.<name>]` that takes the place of one of these, by its name or for its files (`[lsp.rust-analyzer]` with other arguments, or another server for `.rs`), waits the same way. A server of your own for other files starts in any folder.
 
-**When the server is missing,** the status bar shows `{name} not installed`, for example `pyright not installed` on a Python file. Click it: AtomaCode shows the install command and, when you choose **Run in terminal**, types it into a terminal tab. When the install is done the server starts by itself. AtomaCode itself downloads nothing.
+**When the server is missing,** the status bar shows `{server} server not installed`, for example `Python (pyright) server not installed` on a Python file, or `JavaScript and TypeScript server not installed` on a `.js` or `.ts` file. Click it: AtomaCode shows the install command and, when you choose **Run in terminal**, types it into a terminal tab. When the install is done the server starts by itself. AtomaCode itself downloads nothing.
+
+**When a server can't start,** the status bar says why in the server's own words for a few seconds (a long reason is cut with `…`: rest the mouse on it to read it all), and so does its channel in Output, where it stays. A server that started and then refused, as the JavaScript and TypeScript server does, keeps a chip that shows it stopped: click it to try again after the fix. For JavaScript and TypeScript the usual reason is TypeScript 7, which has no `tsserver` yet: the status bar then says `TypeScript 7 has no tsserver yet: run npm install -g typescript@6`, and the server's own words are in Output › JavaScript and TypeScript. AtomaCode's install command already installs TypeScript 6. A project's own TypeScript in its `node_modules` is used first when it works.
 
 | Language | Install this program |
 |---|---|
@@ -145,7 +147,7 @@ AtomaCode knows 13 common language servers and starts one when you open a file o
 | Go | `gopls` |
 | C and C++ | `clangd` |
 | Python | `pyright-langserver` |
-| TypeScript and JavaScript | `typescript-language-server` |
+| TypeScript and JavaScript | `typescript-language-server`, with TypeScript 6 (`npm install -g typescript-language-server typescript@6`) |
 | JSON, HTML, CSS | `vscode-json-language-server`, `vscode-html-language-server`, `vscode-css-language-server` |
 | YAML, TOML | `yaml-language-server`, `taplo` |
 | Zig, Markdown, shell scripts | `zls`, `marksman`, `bash-language-server` |

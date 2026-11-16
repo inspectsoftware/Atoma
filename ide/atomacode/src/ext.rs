@@ -373,6 +373,9 @@ pub struct Program {
     pub kind: ProgramKind,
     /// A server's name: its Output channel and its `[lsp.<name>]` key. Empty for a formatter.
     pub name: String,
+    /// A server's name as people read it (`label`, else its name): its status-bar chip, its
+    /// install sheet and its Output channel. `JavaScript and TypeScript` for `typescript`.
+    pub label: String,
     pub command: String,
     pub args: Vec<String>,
     /// File endings it is for (no dot, lower case), each with its LSP language id.
@@ -776,6 +779,7 @@ struct RawAtoma {
 #[serde(default, rename_all = "camelCase")]
 struct RawProgram {
     name: String,
+    label: Option<String>,
     command: String,
     args: Vec<String>,
     /// Language ids: every file ending the installed extensions give them.
@@ -1138,9 +1142,15 @@ fn program(kind: ProgramKind, raw: RawProgram) -> Result<Program, String> {
     if raw.languages.is_empty() && raw.extensions.is_empty() {
         return Err(format!("{what} needs languages or extensions"));
     }
+    let name = raw.name.trim().to_owned();
     Ok(Program {
         kind,
-        name: raw.name.trim().to_owned(),
+        label: raw
+            .label
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| name.clone()),
+        name,
         command: command.to_owned(),
         args: raw.args,
         files: raw
@@ -1871,9 +1881,47 @@ pub mod tests {
             install("rust-analyzer"),
             "rustup component add rust-analyzer"
         );
+        // TypeScript 7 has no tsserver.js, which typescript-language-server needs (measured
+        // 2026-11-16 with typescript 7.0.2): the line pins 6.
+        assert_eq!(
+            install("typescript"),
+            "npm install -g typescript-language-server typescript@6"
+        );
         // An installed extension's own entries keep theirs out of the offer: only this
         // list's are used, and the app checks `builtin`.
         assert!(list.builtin);
+    }
+
+    /// Each known server has a label people read; its name stays the `[lsp.<name>]` key. A
+    /// program without a label is shown by its name.
+    #[test]
+    fn a_server_is_shown_by_its_label() {
+        let all = builtin();
+        let list = all
+            .iter()
+            .find(|e| e.id == "atomacode.language-servers")
+            .unwrap();
+        let label = |name: &str| {
+            let p = list.programs.iter().find(|p| p.name == name).unwrap();
+            p.label.as_str()
+        };
+        assert_eq!(label("typescript"), "JavaScript and TypeScript");
+        assert_eq!(label("pyright"), "Python (pyright)");
+        assert!(
+            list.programs.iter().all(|p| p.label != p.name),
+            "each has one"
+        );
+        let raw = |label: &str| RawProgram {
+            name: " srv ".into(),
+            label: Some(label.into()),
+            command: "srv".into(),
+            languages: vec!["x".into()],
+            ..RawProgram::default()
+        };
+        let p = program(ProgramKind::Server, raw(" Srv ")).unwrap();
+        assert_eq!((p.name.as_str(), p.label.as_str()), ("srv", "Srv"));
+        let p = program(ProgramKind::Server, raw("  ")).unwrap();
+        assert_eq!(p.label, "srv");
     }
 
     /// Each known server says whether it runs the folder's code, and those that do wait for

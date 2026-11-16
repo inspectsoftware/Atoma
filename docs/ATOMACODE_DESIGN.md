@@ -502,6 +502,7 @@ Meshes get no automatic anti-aliasing. Every mesh edge therefore carries an extr
 - 12px. Text.muted for information, error colour for errors.
 - One message at a time; a new message replaces the old one.
 - It clears after 3 s (information) or 4 s (errors), with no fade.
+- One line, ending where the right side (the file's facts, Ln/Col, the panel toggles) starts. A longer message is cut with `…`; hovering it shows the whole (2026-11-16: before, a long message ran under the right side).
 
 **egui notes.**
 - Message expiry is one `ctx.request_repaint_after(Duration)` call, with no animation loop.
@@ -1316,15 +1317,18 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - **The palette** also has `Restart language server` (every server) and `Show Problems`.
 
 **A language server that is not installed (owner, 2026-11-15).** For the file on screen, when its known server's program is not on `PATH`:
-- **Chip:** after the server chips, 18px, bg.raised, 1px line.strong, a warn dot, `{name} not installed` in 12px text.secondary; hover fill bg.pill. Tooltip: `Tooltips for functions, completion and problems in this file come from this language server. Click to see how to install it.`
-- **A click** opens a sheet in the unsaved-changes sheet's frame (§4.19). Label `LANGUAGE SERVER` in warn. Title `Install {name}?`. The body starts with `{name} is the language server for this file: it explains functions when you hover them, completes names and reports problems.` Then one of:
+- **Its label (2026-11-16):** each known server has a `label` in `builtin/servers/package.json`, for people: `JavaScript and TypeScript` (typescript), `Python (pyright)`, `Rust (rust-analyzer)`, `Go (gopls)`, `C and C++ (clangd)`, `JSON`, `HTML`, `CSS`, `YAML`, `TOML (taplo)`, `Zig (zls)`, `Markdown (marksman)`, `Bash`. Its chip, Output channel, install sheet and the chips below use the label; `{name}` stays the `[lsp.<name>]` key. A server without a label is shown by its name.
+- **Chip:** after the server chips, 18px, bg.raised, 1px line.strong, a warn dot, `{label} server not installed` in 12px text.secondary; hover fill bg.pill. Tooltip: `Tooltips for functions, completion and problems in this file come from this language server. Click to see how to install it.`
+- **A click** opens a sheet in the unsaved-changes sheet's frame (§4.19). Label `LANGUAGE SERVER` in warn. Title `Install the {label} language server?`. The body starts with `The {label} language server, {command}, explains functions in this file when you hover them, completes names and reports problems.` Then one of:
   - the tool is on `PATH`: `AtomaCode types this into a terminal tab:` and the command on its own line. Buttons `CANCEL`, `RUN IN TERMINAL`;
   - the tool is missing: `It is installed with:`, the command, then `{tool} is not on your PATH. Install it first, then start AtomaCode again.` Buttons `CANCEL`, `OK`;
   - no one-line install: the server's own sentence, with where to get it, in place of the whole body. Buttons `CANCEL`, `OK`.
-- **Run in terminal** shows the Terminal tab, types the command into a new terminal, and sets the status `Installing {name} in the terminal. It starts by itself when that is done.` When the program is found: `{name} is installed: starting it.`, and the chip becomes the server's own.
+- **Run in terminal** shows the Terminal tab, types the command into a new terminal, and sets the status `Installing the {label} language server in the terminal. It starts by itself when that is done.` When the program is found: `{label} is installed: starting it.`, and the chip becomes the server's own.
+
+**A language server that can't start (2026-11-16).** A known server that exits before it answers `initialize` and wrote something on stderr, or any server that answers `initialize` with an error, sets the error status `{label} couldn't start: {its last stderr line, or its error message}`, and the same row goes to its Output channel. A known exit with nothing on stderr stays quiet as before. When the reason has a known fix, the status is `{label} couldn't start. {fix}. See Output › {label}.` and the channel's row is `{label} couldn't start. {fix}. It said: {reason}` (typescript-language-server's reason is 215 characters: with it, the fix would be cut off in the message slot). The one fix so far is typescript's, for typescript-language-server's `valid TypeScript installation` message: `TypeScript 7 has no tsserver yet: run npm install -g typescript@6`. A server that refused `initialize` is stopped; its chip shows it stopped. A server stopped after three crashes adds `It said: {its last stderr line}` to `{label} language server stopped. See Output › {label}.`
 
 **A language server that waits for trust (ADR 0007, amended 2026-11-15).** For the file on screen, when its known server is marked `runsProjectCode` (rust-analyzer, gopls, clangd, typescript, pyright, zls, bash), or a `[lsp.<name>]` of the user's own takes such a server's name or one of its file types, and the folder isn't trusted, the server is not started, and not looked for on `PATH`:
-- **Chip:** in the `not installed` chip's place and style, `{name} waits for trust`. Tooltip: `This language server can run the folder's own code (build scripts, its toolchain), so it starts once you trust the folder. Click to decide.` A click opens the trust question.
+- **Chip:** in the `not installed` chip's place and style, `{label} server waits for trust`. Tooltip: `This language server can run the folder's own code (build scripts, its toolchain), so it starts once you trust the folder. Click to decide.` A click opens the trust question.
 - **Trusted:** the chip goes and the server starts at the next frame, or shows `not installed`. Stop trusting stops it again.
 
 **States** (exact text).

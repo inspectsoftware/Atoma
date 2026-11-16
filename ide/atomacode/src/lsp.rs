@@ -73,7 +73,7 @@ impl ServerSpec {
     ) -> ServerSpec {
         ServerSpec {
             name: p.name.clone(),
-            label: p.name.clone(),
+            label: p.label.clone(),
             command: p.command.clone(),
             args: p.args.clone(),
             extensions: files.iter().map(|f| f.0.clone()).collect(),
@@ -500,6 +500,8 @@ struct Server {
     ever_ready: bool,
     /// A known server that turned out unusable: left off, with no chip.
     quiet: bool,
+    /// The last line it wrote on stderr since it was started: why it couldn't start.
+    last_stderr: Option<String>,
 }
 
 impl Server {
@@ -524,7 +526,27 @@ impl Server {
             said_sourcemap: false,
             ever_ready: false,
             quiet: false,
+            last_stderr: None,
         }
+    }
+
+    /// Says in the status bar and in its channel why it couldn't start: `reason` is the
+    /// server's own words. With a known fix, the status bar gives the fix and its channel
+    /// both: the whole of tsserver's reason pushed the status bar's right side off screen.
+    fn failed_to_start(&self, reason: &str, out: &mut Vec<LspEvent>) {
+        let label = &self.spec.label;
+        let (log, status) = match start_fix(&self.spec.name, reason) {
+            Some(fix) => (
+                format!("{label} couldn't start. {fix}. It said: {reason}"),
+                format!("{label} couldn't start. {fix}. See Output › {label}."),
+            ),
+            None => {
+                let text = format!("{label} couldn't start: {reason}");
+                (text.clone(), text)
+            }
+        };
+        out.push(self.log(Level::Error, log));
+        out.push(LspEvent::Status(status, true));
     }
 
     fn log(&self, level: Level, text: impl Into<String>) -> LspEvent {
@@ -564,6 +586,7 @@ impl Server {
         self.docs.clear();
         self.watchers.clear();
         self.progress.clear();
+        self.last_stderr = None;
         match connect(&self.spec, &self.root) {
             Ok(c) => self.conn = Some(c),
             Err(e) => {
@@ -714,9 +737,16 @@ impl Server {
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("error");
-                    out.push(self.log(Level::Error, format!("{method} failed: {text}")));
                     if method == "initialize" {
+                        // It refused to start (typescript-language-server with no usable
+                        // TypeScript stays running after this): said, and stopped.
+                        self.failed_to_start(text, out);
                         self.state = ServerState::Stopped;
+                        if let Some(c) = self.conn.take() {
+                            std::thread::spawn(move || c.stop(Duration::from_secs(1)));
+                        }
+                    } else {
+                        out.push(self.log(Level::Error, format!("{method} failed: {text}")));
                     }
                     return;
                 }
@@ -1007,13 +1037,26 @@ impl Server {
         let Some(conn) = &mut self.conn else {
             return;
         };
-        let stderr: Vec<String> = conn.stderr.try_iter().collect();
+        let mut stderr: Vec<String> = conn.stderr.try_iter().collect();
         let mut msgs = Vec::new();
         while let Some(m) = conn.try_recv() {
             msgs.push(m);
         }
         let closed = conn.is_closed();
+        if closed {
+            // Its last words may still be on their way from the stderr thread.
+            let until = Instant::now() + Duration::from_millis(200);
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                match conn.stderr.recv_timeout(left) {
+                    Ok(line) => stderr.push(line),
+                    Err(_) => break,
+                }
+            }
+        }
         for line in stderr {
+            if !line.trim().is_empty() {
+                self.last_stderr = Some(line.trim().to_owned());
+            }
             out.push(self.log(Level::Info, line));
         }
         for m in msgs {
@@ -1022,7 +1065,8 @@ impl Server {
                 Err(e) => out.push(self.log(Level::Error, format!("Bad message: {e}"))),
             }
         }
-        if !closed {
+        // Closed already, by a refused `initialize`.
+        if !closed || self.conn.is_none() {
             return;
         }
         let status = self
@@ -1036,7 +1080,8 @@ impl Server {
         self.diagnostics.clear();
         // A known server (ADR 0020 decision 4) that never answered `initialize` is installed
         // in name only: a rustup proxy without its component, say. One row in its channel,
-        // then it is left off, with no restarts, no error and no chip.
+        // then it is left off, with no restarts and no chip. When it said why on stderr,
+        // its last line is shown in the status bar too.
         if self.spec.optional && !self.ever_ready {
             self.state = ServerState::Stopped;
             self.quiet = true;
@@ -1045,6 +1090,9 @@ impl Server {
                 Level::Warn,
                 format!("{label} exited before it started ({status}), so it is left off."),
             ));
+            if let Some(line) = &self.last_stderr {
+                self.failed_to_start(line, out);
+            }
             return;
         }
         let now = Instant::now();
@@ -1058,8 +1106,12 @@ impl Server {
                 Level::Error,
                 format!("{label} language server exited ({status}). It stays off after {MAX_CRASHES} crashes in a minute."),
             ));
+            let said = self
+                .last_stderr
+                .as_ref()
+                .map_or_else(String::new, |l| format!(" It said: {l}"));
             out.push(LspEvent::Status(
-                format!("{label} language server stopped. See Output › {label}."),
+                format!("{label} language server stopped. See Output › {label}.{said}"),
                 true,
             ));
         } else {
@@ -1089,6 +1141,14 @@ impl Server {
 
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or_default()
+}
+
+/// The fix for a known server's reason not to start, keyed on its `[lsp.<name>]` name.
+fn start_fix(name: &str, reason: &str) -> Option<&'static str> {
+    // typescript-language-server's words when no TypeScript it can use is found, including a
+    // workspace's TypeScript 7, which has no tsserver.js (its lib/cli.mjs, 6.1.0).
+    (name == "typescript" && reason.contains("valid TypeScript installation"))
+        .then_some("TypeScript 7 has no tsserver yet: run npm install -g typescript@6")
 }
 
 // ---------------------------------------------------------------- the client
@@ -1382,35 +1442,36 @@ impl Lsp {
         }
     }
 
-    /// The known server for `path` that was looked for and is not installed, by name (ADR
-    /// 0020 decision 4): the status bar says so and offers its install.
-    pub fn missing(&self, path: &Path) -> Option<&str> {
+    /// The known server for `path` that was looked for and is not installed (ADR 0020
+    /// decision 4): the status bar says so by its label and offers its install.
+    pub fn missing(&self, path: &Path) -> Option<&ServerSpec> {
         let spec = &self.settings.servers[self.spec_for(path)?];
-        (spec.optional && self.absent.contains(&spec.name)).then_some(spec.name.as_str())
+        (spec.optional && self.absent.contains(&spec.name)).then_some(spec)
     }
 
-    /// The server for `path` that waits for the folder to be trusted, by name (ADR 0007,
-    /// amended 2026-11-15): the status bar says so and asks the trust question.
-    pub fn waiting(&self, path: &Path) -> Option<&str> {
+    /// The server for `path` that waits for the folder to be trusted (ADR 0007, amended
+    /// 2026-11-15): the status bar says so by its label and asks the trust question.
+    pub fn waiting(&self, path: &Path) -> Option<&ServerSpec> {
         let spec = &self.settings.servers[self.spec_for(path)?];
-        spec.waits.then_some(spec.name.as_str())
+        spec.waits.then_some(spec)
     }
 
     /// Looks again for the known servers that were missing, after an install. Returns the
-    /// names found now; their files get their server at the next sync.
+    /// labels of those found now; their files get their server at the next sync.
     pub fn look_again(&mut self) -> Vec<String> {
-        let found: Vec<String> = self
+        let found: Vec<&ServerSpec> = self
             .settings
             .servers
             .iter()
             .filter(|s| self.absent.contains(&s.name) && crate::proc::find(&s.command).is_some())
-            .map(|s| s.name.clone())
             .collect();
+        let labels = found.iter().map(|s| s.label.clone()).collect();
         if !found.is_empty() {
-            self.absent.retain(|n| !found.contains(n));
+            let names: Vec<String> = found.iter().map(|s| s.name.clone()).collect();
+            self.absent.retain(|n| !names.contains(n));
             self.checked.clear();
         }
-        found
+        labels
     }
 
     /// The servers for the status bar.
@@ -2222,10 +2283,10 @@ pub(crate) mod tests {
         // It is named as missing for its files, so the status bar can offer its install; a
         // look that still doesn't find it changes nothing.
         let file = root.join("C.luau");
-        assert_eq!(lsp.missing(&file), Some("known"));
+        assert_eq!(lsp.missing(&file).map(|s| s.name.as_str()), Some("known"));
         assert_eq!(lsp.missing(&root.join("notes.txt")), None);
         assert!(lsp.look_again().is_empty());
-        assert_eq!(lsp.missing(&file), Some("known"));
+        assert_eq!(lsp.missing(&file).map(|s| s.name.as_str()), Some("known"));
         // Installed in name only (`cargo` is on PATH here): it starts once, says so in its
         // channel, and gets no chip, no error and no restart.
         lsp.set_settings(known("cargo"));
@@ -2247,10 +2308,138 @@ pub(crate) mod tests {
             "a program that is found is not missing"
         );
         lsp.absent.insert("known".into());
-        assert_eq!(lsp.missing(&file), Some("known"));
-        assert_eq!(lsp.look_again(), ["known"]);
+        assert_eq!(lsp.missing(&file).map(|s| s.name.as_str()), Some("known"));
+        assert_eq!(lsp.look_again(), ["Known"], "by its label");
         assert_eq!(lsp.missing(&file), None);
         assert!(lsp.look_again().is_empty());
+    }
+
+    /// typescript-language-server's words when it finds no TypeScript it can use (its
+    /// lib/cli.mjs, 6.1.0), as it puts them in its answer to `initialize`.
+    const NO_TYPESCRIPT: &str = "Request initialize failed with message: Could not find a valid TypeScript installation. Please ensure that the \"typescript\" dependency is installed in the workspace or that a valid `tsserver.path` is specified. Exiting.";
+    const TS_FIX: &str = "TypeScript 7 has no tsserver yet: run npm install -g typescript@6";
+
+    /// The known JavaScript and TypeScript server, as the app makes it from the built-in
+    /// list, in a trusted folder, with `command`.
+    fn typescript_spec(command: &str) -> ServerSpec {
+        let builtin = crate::ext::builtin();
+        let mut programs = builtin
+            .iter()
+            .flat_map(|e| e.programs.iter().map(move |p| (e, p)));
+        let (ext, p) = programs.find(|(_, p)| p.name == "typescript").unwrap();
+        let files = crate::ext::files_of(p, &builtin);
+        ServerSpec {
+            command: command.into(),
+            ..ServerSpec::of_extension(ext, p, files, true)
+        }
+    }
+
+    /// A known server that can't start says why, in the status bar and its channel: the
+    /// last line it wrote on stderr when it exits before `initialize`, or its refusal of
+    /// `initialize`. typescript's missing TypeScript gets the fix. The chips name it by its
+    /// label.
+    #[test]
+    fn a_known_server_that_cannot_start_says_why() {
+        let root = temp_folder("cannot-start");
+        let (e, js) = open(&root, "app.js", "let x = 1;\n");
+        let settings = |command: &str| LspSettings {
+            servers: vec![typescript_spec(command)],
+            max_lines: 1_000,
+            off: Vec::new(),
+        };
+        // Not installed: the status bar names it by its label.
+        let mut lsp = Lsp::new(None);
+        lsp.set_settings(settings("no-such-typescript-language-server"));
+        lsp.set_folder(Some(root.clone()));
+        let mut out = Vec::new();
+        lsp.sync(&e, &mut out);
+        let missing = lsp.missing(&js).expect("missing");
+        assert_eq!(
+            (missing.name.as_str(), missing.label.as_str()),
+            ("typescript", "JavaScript and TypeScript")
+        );
+        // It writes why on stderr, then exits before `initialize` (`cargo` stands in for a
+        // program that is on PATH).
+        let mut lsp = Lsp::new(None);
+        lsp.connect = Box::new(|_, _| {
+            let (_, client_w) = std::io::pipe().unwrap();
+            let (client_r, _) = std::io::pipe().unwrap();
+            let mut c = Connection::over(client_r, client_w, None);
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send("Starting".to_owned()).unwrap();
+            tx.send(NO_TYPESCRIPT.to_owned()).unwrap();
+            tx.send("   ".to_owned()).unwrap();
+            c.stderr = rx;
+            Ok(c)
+        });
+        lsp.set_settings(settings("cargo"));
+        lsp.set_folder(Some(root.clone()));
+        let out = pump(&mut lsp, &e, |l| l.servers.iter().any(|s| s.quiet));
+        // The status bar gives the fix; the channel gives the server's words too.
+        let want = format!(
+            "JavaScript and TypeScript couldn't start. {TS_FIX}. See Output › JavaScript and TypeScript."
+        );
+        let said =
+            format!("JavaScript and TypeScript couldn't start. {TS_FIX}. It said: {NO_TYPESCRIPT}");
+        assert!(
+            out.iter()
+                .any(|ev| matches!(ev, LspEvent::Status(t, true) if *t == want)),
+            "{out:?}"
+        );
+        assert!(out.iter().any(|ev| matches!(
+            ev,
+            LspEvent::Log { server, level: Level::Error, text } if *text == said && server == "JavaScript and TypeScript"
+        )));
+        // Without a known fix the status bar gives the server's words.
+        let mut other = Vec::new();
+        lsp.servers[0].failed_to_start("error: no such component", &mut other);
+        assert!(matches!(
+            &other[1],
+            LspEvent::Status(t, true) if t == "JavaScript and TypeScript couldn't start: error: no such component"
+        ));
+        assert!(lsp.chips().is_empty(), "still no chip");
+        // It refuses `initialize` and keeps running, as typescript-language-server does.
+        let mut lsp = Lsp::new(None);
+        lsp.connect = Box::new(|_, _| {
+            let (server_r, client_w) = std::io::pipe().unwrap();
+            let (client_r, mut server_w) = std::io::pipe().unwrap();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(server_r);
+                while let Ok(Some(msg)) = read_message(&mut r) {
+                    if msg["method"] == "initialize" {
+                        let error = json!({"code": -32603, "message": NO_TYPESCRIPT});
+                        let answer = json!({"jsonrpc": "2.0", "id": msg["id"], "error": error});
+                        let _ = write_message(&mut server_w, &answer);
+                    }
+                }
+            });
+            Ok(Connection::over(client_r, client_w, None))
+        });
+        lsp.set_settings(settings("cargo"));
+        lsp.set_folder(Some(root.clone()));
+        let out = pump(&mut lsp, &e, |l| {
+            l.chips()
+                .first()
+                .is_some_and(|c| c.state == ServerState::Stopped)
+        });
+        assert!(
+            out.iter()
+                .any(|ev| matches!(ev, LspEvent::Status(t, true) if *t == want)),
+            "{out:?}"
+        );
+        assert_eq!(lsp.chips()[0].label, "JavaScript and TypeScript");
+        assert!(lsp.servers[0].conn.is_none(), "it is stopped");
+        // Another server's refusal is said as it is, with no fix.
+        let other = start_fix("pyright", NO_TYPESCRIPT);
+        assert_eq!(other, None);
+        assert_eq!(
+            start_fix(
+                "typescript",
+                "The TypeScript of the workspace (TypeScript 7.0.2 at \"x\") provides no tsserver.js. No other valid TypeScript installation was found. Exiting."
+            ),
+            Some(TS_FIX),
+            "a workspace's TypeScript 7"
+        );
     }
 
     /// In a folder that isn't trusted, a known server that runs the folder's code is not
@@ -2305,7 +2494,10 @@ pub(crate) mod tests {
             pump(&mut lsp, &e, |_| true);
         }
         assert_eq!(names(&started), ["json", "luau"]);
-        assert_eq!(lsp.waiting(&rs), Some("rust-analyzer"));
+        assert_eq!(
+            lsp.waiting(&rs).map(|s| s.name.as_str()),
+            Some("rust-analyzer")
+        );
         assert_eq!((lsp.waiting(&luau), lsp.waiting(&json)), (None, None));
         assert_eq!(lsp.missing(&rs), None, "waiting is not missing");
         // Trusted: it starts at the next sync, and the others keep running.
@@ -2316,7 +2508,10 @@ pub(crate) mod tests {
         // No longer trusted: it stops, and waits again.
         lsp.set_settings(settings(false));
         assert!(lsp.servers.iter().all(|s| s.spec.name != "rust-analyzer"));
-        assert_eq!(lsp.waiting(&rs), Some("rust-analyzer"));
+        assert_eq!(
+            lsp.waiting(&rs).map(|s| s.name.as_str()),
+            Some("rust-analyzer")
+        );
         lsp.shutdown();
     }
 
@@ -2379,7 +2574,10 @@ pub(crate) mod tests {
             lsp.sync(&e, &mut out);
         }
         assert_eq!(*starts.lock().unwrap(), 0, "{out:?}");
-        assert_eq!(lsp.waiting(&rs), Some("rust-analyzer"));
+        assert_eq!(
+            lsp.waiting(&rs).map(|s| s.name.as_str()),
+            Some("rust-analyzer")
+        );
         lsp.shutdown();
     }
 
@@ -2614,6 +2812,157 @@ pub(crate) mod tests {
             "{labels:?}"
         );
         lsp.shutdown();
+    }
+
+    /// The known server for JavaScript and TypeScript, run for real through the entry of the
+    /// built-in list on a two-file project: hover, completion, a diagnostic, go to definition
+    /// across the files, and a rename that reaches both. Set `ATOMACODE_TEST_TSLS` to
+    /// `typescript-language-server` (on Windows, npm's `typescript-language-server.cmd`),
+    /// installed beside `typescript@6`.
+    #[test]
+    #[ignore = "needs typescript-language-server: set ATOMACODE_TEST_TSLS to it"]
+    fn real_typescript_language_server_hovers_completes_reports_and_renames() {
+        let exe = std::env::var("ATOMACODE_TEST_TSLS").expect("ATOMACODE_TEST_TSLS");
+        let root = temp_folder("real-tsls");
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"compilerOptions": {"strict": true, "target": "es2020", "module": "commonjs"}, "include": ["*.ts"]}"#,
+        )
+        .unwrap();
+        let lib = root.join("greet.ts");
+        let lib_text = "/** Says hello to someone. */\nexport function greet(name: string): string {\n    return \"Hello, \" + name;\n}\n";
+        std::fs::write(&lib, lib_text).unwrap();
+        let main = root.join("main.ts");
+        let text = "import { greet } from \"./greet\";\n\nconst message = greet(\"Ada\");\nconst count: number = \"three\";\nconsole.log(message.toUpperCase(), count);\nmessage.\n";
+        std::fs::write(&main, text).unwrap();
+        let mut e = Editors::new();
+        e.open(&main).unwrap();
+        e.open(&lib).unwrap();
+        let (mut s, _) = from_settings(None, None);
+        s.servers.push(typescript_spec(&exe));
+        let mut lsp = Lsp::new(None);
+        lsp.set_settings(s);
+        lsp.set_folder(Some(root.clone()));
+        let mut out = Vec::new();
+        let until = Instant::now() + Duration::from_secs(90);
+        // The string given to a number is reported.
+        while !lsp
+            .diagnostics_for(&main)
+            .any(|d| d.message.contains("not assignable to type 'number'"))
+        {
+            assert!(Instant::now() < until, "no diagnostic: {out:?}");
+            lsp.poll(&mut out);
+            lsp.sync(&e, &mut out);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The TypeScript it uses, from its log.
+        for ev in &out {
+            if let LspEvent::Log { text, .. } = ev
+                && text.contains("Typescript version")
+            {
+                println!("--- {text}");
+            }
+        }
+        // Each request is made for the buffer the position is in: 0 is main.ts, 1 greet.ts.
+        let ask = |lsp: &mut Lsp, buf: usize, method, params: Value, out: &mut Vec<LspEvent>| {
+            let id = lsp
+                .request(&e.bufs[buf], method, params)
+                .expect("a ready server");
+            let until = Instant::now() + Duration::from_secs(30);
+            loop {
+                lsp.poll(out);
+                if let Some(a) = lsp.answer(&id) {
+                    return a.expect("an answer");
+                }
+                assert!(Instant::now() < until, "no answer to {method}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let at_in = |buf: usize, file: &Path, text: &str, find: &str, skip: usize| {
+            let chars = text[..text.find(find).unwrap()].chars().count() + skip;
+            let (line, character) = e.bufs[buf].text.position_utf16(chars);
+            json!({"textDocument": {"uri": path_to_uri(file)},
+                "position": {"line": line, "character": character}})
+        };
+        let at = |find: &str, skip: usize| at_in(0, &main, text, find, skip);
+        // Hover on the call: the signature and its doc comment, from the other file.
+        let params = at("greet(\"Ada", 2);
+        let hover = ask(&mut lsp, 0, "textDocument/hover", params, &mut out);
+        let hover = hover["contents"].to_string();
+        println!("--- hover on greet:\n{hover}");
+        assert!(hover.contains("greet(name: string): string"), "{hover}");
+        assert!(hover.contains("Says hello to someone"), "{hover}");
+        // Completion after `message.`: a string's methods.
+        let mut params = at("message.\n", 8);
+        params["context"] = json!({"triggerKind": 2, "triggerCharacter": "."});
+        let items = ask(&mut lsp, 0, "textDocument/completion", params, &mut out);
+        let labels: Vec<&str> = items["items"]
+            .as_array()
+            .or(items.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|i| i["label"].as_str())
+            .collect();
+        assert!(
+            labels.contains(&"toUpperCase") && labels.contains(&"slice"),
+            "{labels:?}"
+        );
+        // Go to definition: in greet.ts.
+        let params = at("greet(\"Ada", 2);
+        let def = ask(&mut lsp, 0, "textDocument/definition", params, &mut out);
+        println!("--- definition: {def}");
+        // Its URIs (`file:///c%3A/...`) come back to the file's own path.
+        let target = def[0]["targetUri"].as_str().or(def[0]["uri"].as_str());
+        assert_eq!(target.and_then(uri_to_path), Some(norm(&lib)), "{def}");
+        // Rename `greet` where it is defined: both files change. (At the call, TypeScript
+        // renames only the import there, to `greet as welcome`, as measured.)
+        let mut params = at_in(1, &lib, lib_text, "greet(name", 2);
+        params["newName"] = json!("welcome");
+        let edit = ask(&mut lsp, 1, "textDocument/rename", params, &mut out).to_string();
+        println!("--- rename: {edit}");
+        assert!(
+            edit.contains("greet.ts") && edit.contains("main.ts"),
+            "{edit}"
+        );
+        assert!(edit.contains("welcome") && !edit.contains(" as "), "{edit}");
+        lsp.shutdown();
+    }
+
+    /// typescript-language-server beside TypeScript 7, which has no tsserver.js: it refuses
+    /// `initialize`, and the status bar gives the fix. Set `ATOMACODE_TEST_TSLS7` to a
+    /// `typescript-language-server` installed beside `typescript@7`.
+    #[test]
+    #[ignore = "needs typescript-language-server beside TypeScript 7: set ATOMACODE_TEST_TSLS7"]
+    fn real_typescript_7_is_refused_with_the_fix() {
+        let exe = std::env::var("ATOMACODE_TEST_TSLS7").expect("ATOMACODE_TEST_TSLS7");
+        let root = temp_folder("real-tsls7");
+        let (e, _) = open(&root, "app.js", "let x = 1;\n");
+        let mut lsp = Lsp::new(None);
+        lsp.set_settings(LspSettings {
+            servers: vec![typescript_spec(&exe)],
+            max_lines: 1_000,
+            off: Vec::new(),
+        });
+        lsp.set_folder(Some(root.clone()));
+        let until = Instant::now() + Duration::from_secs(60);
+        let mut out = Vec::new();
+        while !lsp
+            .chips()
+            .first()
+            .is_some_and(|c| c.state == ServerState::Stopped)
+        {
+            assert!(Instant::now() < until, "it didn't stop: {out:?}");
+            lsp.poll(&mut out);
+            lsp.sync(&e, &mut out);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = out.iter().find_map(|ev| match ev {
+            LspEvent::Status(t, true) => Some(t.clone()),
+            _ => None,
+        });
+        println!("--- status: {status:?}");
+        assert!(status.is_some_and(|s| s.contains(TS_FIX)), "{out:?}");
+        assert!(lsp.servers[0].conn.is_none(), "it is stopped");
     }
 
     /// `ATOMACODE_LUAU_LSP=path\to\luau-lsp.exe cargo test -p atomacode real_luau -- --ignored`
