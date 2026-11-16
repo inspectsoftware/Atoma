@@ -131,6 +131,8 @@ pub struct Status {
     /// What git wrote to stderr while it went through (`warning: could not open directory
     /// ...`), one entry a line: files under a folder it couldn't read aren't in `changes`.
     pub warnings: Vec<String>,
+    /// [`unreadable`] of `warnings`, worked out once with them (the view reads it each frame).
+    pub unreadable: Vec<(String, usize)>,
 }
 
 /// A git command that stopped part-way, for conflicts or by request (ADR 0014, amended
@@ -778,6 +780,43 @@ pub fn unreadable(warnings: &[String]) -> Vec<(String, usize)> {
     out
 }
 
+/// Line-ending warnings shown one by one before the rest are counted.
+const EOL_SHOWN: usize = 5;
+
+/// What the Output log gets when a status's warnings change: only the lines `old` didn't
+/// have, so a file that becomes modified doesn't repeat the rest. Line-ending warnings
+/// (`in the working copy of 'a.txt', LF will be replaced by CRLF ...`, one for each
+/// modified file under `core.autocrlf`) past the first few are counted, not listed.
+fn new_warnings(old: &[String], new: &[String]) -> Option<String> {
+    let mut seen: HashSet<&str> = old.iter().map(String::as_str).collect();
+    let mut lines = Vec::new();
+    let mut eol = 0;
+    for w in new {
+        if !seen.insert(w) {
+            continue;
+        }
+        if w.contains(" will be replaced by ") {
+            eol += 1;
+            if eol > EOL_SHOWN {
+                continue;
+            }
+        }
+        lines.push(w.as_str());
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let mut text = format!("git status:\n{}", lines.join("\n"));
+    if eol > EOL_SHOWN {
+        let more = eol - EOL_SHOWN;
+        let s = if more == 1 { "" } else { "s" };
+        text.push_str(&format!(
+            "\n… and {more} more line-ending warning{s} like these"
+        ));
+    }
+    Some(text)
+}
+
 /// Whether a reason [`unreadable`] gave is Windows' path length limit, which
 /// `core.longpaths` lifts.
 pub fn too_long(reason: &str) -> bool {
@@ -1050,6 +1089,7 @@ impl Git {
                         .filter(|l| !l.is_empty())
                         .map(str::to_owned)
                         .collect();
+                    s.unreadable = unreadable(&s.warnings);
                     s
                 })
             };
@@ -1327,12 +1367,21 @@ impl Git {
         }
     }
 
+    /// Stages `paths`; none is nothing to do.
     pub fn stage(&mut self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
         self.busy += 1;
         let _ = self.tx.send(Job::Stage(paths));
     }
 
+    /// Unstages `paths`; none is nothing to do (`reset` with an empty path list would
+    /// unstage everything).
     pub fn unstage(&mut self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
         self.busy += 1;
         let _ = self.tx.send(Job::Unstage(paths));
     }
@@ -1412,12 +1461,9 @@ impl Git {
                     }
                 }
                 Done::Status(Ok(s)) => {
-                    // Warnings are logged when they change, not on every refresh.
-                    if s.warnings != self.status.warnings && !s.warnings.is_empty() {
-                        out.push(GitEvent::Log(format!(
-                            "git status:\n{}",
-                            s.warnings.join("\n")
-                        )));
+                    // Warnings are logged as they appear, not on every refresh.
+                    if let Some(text) = new_warnings(&self.status.warnings, &s.warnings) {
+                        out.push(GitEvent::Log(text));
                     }
                     self.status = s;
                     self.by_path = self
@@ -2358,7 +2404,36 @@ mod tests {
         assert!(logs(&mut git, &[deep]).is_empty(), "the same set again");
         assert!(logs(&mut git, &[]).is_empty(), "gone: nothing to say");
         assert_eq!(logs(&mut git, &[deep]).len(), 1, "back again");
-        assert_eq!(logs(&mut git, &[deep, "warning: x"]).len(), 1, "changed");
+        // The set grows by one line: only that line is logged.
+        assert_eq!(
+            logs(&mut git, &[deep, "warning: x"]),
+            ["git status:\nwarning: x"]
+        );
+        assert!(
+            logs(&mut git, &[deep]).is_empty(),
+            "a line went: nothing new"
+        );
+        // Line-ending warnings, one a modified file: the first few, then a count.
+        let eol = |f: usize| {
+            format!(
+                "warning: in the working copy of 'f{f}.txt', LF will be replaced by CRLF the next time Git touches it"
+            )
+        };
+        let many: Vec<String> = (0..300).map(eol).collect();
+        let mut set: Vec<&str> = vec![deep];
+        set.extend(many.iter().map(String::as_str));
+        let first = logs(&mut git, &set);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].lines().count(), 1 + EOL_SHOWN + 1, "{}", first[0]);
+        assert!(first[0].starts_with(&format!("git status:\n{}", eol(0))));
+        assert!(first[0].ends_with("… and 295 more line-ending warnings like these"));
+        let one_more = eol(300);
+        set.push(&one_more);
+        assert_eq!(
+            logs(&mut git, &set),
+            [format!("git status:\n{one_more}")],
+            "one more modified file: one line"
+        );
     }
 
     /// Stage and Unstage of ~700 untracked paths of 50 chars in one action each, a command
@@ -2430,6 +2505,11 @@ mod tests {
                 .map(|c| c.path.as_str())
                 .collect();
             assert_eq!(staged, ["d/[a]1.txt"]);
+            // No paths is nothing to do: `reset` with an empty list would unstage everything.
+            let busy = git.busy;
+            git.unstage(Vec::new());
+            git.stage(Vec::new());
+            assert_eq!(git.busy, busy, "no job was sent");
             drop(git);
             let _ = std::fs::remove_dir_all(&dir);
         }
@@ -2640,13 +2720,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(logged.contains("could not open directory"), "{logged}");
-        let reasons = unreadable(&git.status.warnings);
+        let reasons = &git.status.unreadable;
         assert_eq!(reasons.len(), 1, "{:?}", git.status.warnings);
         assert!(too_long(&reasons[0].0), "{reasons:?}");
         assert!(git.status.changes.iter().all(|c| !c.path.contains("Deep")));
         git.long_paths();
         wait_for(&mut git, &|g| {
             g.status.warnings.is_empty()
+                && g.status.unreadable.is_empty()
                 && g.status
                     .changes
                     .iter()

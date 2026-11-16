@@ -163,7 +163,7 @@ Extensions live in the `extensions` folder of AtomaCode's state folder (see "Whe
 
 Ctrl+Shift+G shows the Source control view: stage files with `+`, unstage with `−`, type a message and **Commit** (Ctrl+Enter). Git runs only in a folder you trust. The `+` and `−` on a section's header stage or unstage all its files at once, however many there are.
 
-**What git says.** Everything git writes, including a hook's output and its warnings, goes to **Output › Git**. When a command fails, the status bar shows the line that says why, such as `git: fatal: Not possible to fast-forward, aborting. See Output › Git.`, and the rest is in Output › Git.
+**What git says.** Everything git writes, including a hook's output and its warnings, goes to **Output › Git**. A warning from the status is written once, when it first appears, not on every refresh; when many files get git's line-ending warning (`LF will be replaced by CRLF`), the first 5 are listed and the rest counted. When a command fails, the status bar shows the line that says why, such as `git: fatal: Not possible to fast-forward, aborting. See Output › Git.`, and the rest is in Output › Git.
 
 **Folders git couldn't read.** If git can't open a folder, the view says so above the list, for example `Git couldn't read 1 folder (Filename too long). Files under it are not listed.` Those files are not committed until git can read them. On Windows, a path over 260 characters is the usual cause: **Turn on long paths for this repository** sets git's `core.longpaths` for this repository (it asks first), and the list is read again.
 

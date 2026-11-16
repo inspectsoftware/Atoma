@@ -206,7 +206,7 @@ impl ScmView {
             }
         });
         ui.add_space(8.0);
-        if let Some(a) = unreadable_rows(ui, &git.status.warnings, git.busy > 0) {
+        if let Some(a) = unreadable_rows(ui, &git.status.unreadable, git.busy > 0) {
             action = Some(a);
         }
         if changes.is_empty() {
@@ -322,13 +322,13 @@ fn unreadable_text(n: usize, reason: &str) -> String {
 
 /// A row for each reason the status couldn't read folders (§4.31), so files missing from
 /// the list aren't missing silently; on Windows, a path too long offers `core.longpaths`.
-fn unreadable_rows(ui: &mut Ui, warnings: &[String], busy: bool) -> Option<ScmAction> {
+fn unreadable_rows(ui: &mut Ui, folders: &[(String, usize)], busy: bool) -> Option<ScmAction> {
     let mut action = None;
-    for (reason, n) in crate::git::unreadable(warnings) {
+    for (reason, n) in folders {
         ui.horizontal_wrapped(|ui| {
             ui.add_space(8.0);
             ui.label(
-                RichText::new(unreadable_text(n, &reason))
+                RichText::new(unreadable_text(*n, reason))
                     .color(theme::WARN())
                     .size(theme::SMALL),
             );
@@ -341,7 +341,7 @@ fn unreadable_rows(ui: &mut Ui, warnings: &[String], busy: bool) -> Option<ScmAc
                     .size(theme::SMALL),
             );
         });
-        if cfg!(windows) && crate::git::too_long(&reason) {
+        if cfg!(windows) && crate::git::too_long(reason) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
@@ -577,10 +577,14 @@ mod tests {
             "Git couldn't read 3 folders (Permission denied). Files under them are not listed."
         );
         let long = "Turn on long paths for this repository";
-        let status = |w: &str| Status {
-            branch: "main".into(),
-            warnings: vec![w.to_owned()],
-            ..Status::default()
+        let status = |w: &str| {
+            let warnings = vec![w.to_owned()];
+            Status {
+                branch: "main".into(),
+                unreadable: crate::git::unreadable(&warnings),
+                warnings,
+                ..Status::default()
+            }
         };
         let mut view = ScmView::default();
         let (buttons, _) = frame(
