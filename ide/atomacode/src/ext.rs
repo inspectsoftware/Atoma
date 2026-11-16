@@ -412,8 +412,9 @@ pub struct Language {
     pub extensions: Vec<String>,
     /// Whole file names, lower case: `makefile`.
     pub filenames: Vec<String>,
-    /// The line-comment token from its language configuration.
+    /// The line-comment token and block-comment pair from its language configuration.
     pub comment: Option<String>,
+    pub block_comment: Option<(String, String)>,
 }
 
 /// A `contributes.grammars` entry.
@@ -928,18 +929,23 @@ fn load(dir: &Path, files: Option<Files>, problems: &mut Vec<String>) -> Result<
         .into_iter()
         .filter(|l| !l.id.is_empty())
         .map(|l| {
-            let comment = l.configuration.as_deref().and_then(|c| {
-                let found = read(c).and_then(|text| line_comment(&text));
-                found.unwrap_or_else(|e| {
-                    problems.push(format!("Extension {id}: {c}: {e}"));
-                    None
+            let (comment, block_comment) = l
+                .configuration
+                .as_deref()
+                .map(|c| {
+                    let found = read(c).and_then(|text| comments(&text));
+                    found.unwrap_or_else(|e| {
+                        problems.push(format!("Extension {id}: {c}: {e}"));
+                        (None, None)
+                    })
                 })
-            });
+                .unwrap_or_default();
             Language {
                 id: l.id,
                 extensions: l.extensions.iter().map(|e| e.to_lowercase()).collect(),
                 filenames: l.filenames.iter().map(|f| f.to_lowercase()).collect(),
                 comment,
+                block_comment,
             }
         })
         .collect();
@@ -1352,15 +1358,24 @@ pub fn files_of(p: &Program, extensions: &[Extension]) -> Vec<(String, String)> 
     files.dedup_by(|a, b| a.0 == b.0);
     files
 }
-/// `comments.lineComment` of a language configuration: a string, or `{ "comment": … }`.
-fn line_comment(text: &str) -> Result<Option<String>, String> {
+/// The line token and block pair of a language configuration: `comments.lineComment` (a
+/// string, or `{ "comment": … }`) and `comments.blockComment` (`[open, close]`).
+type CommentSyntax = (Option<String>, Option<(String, String)>);
+fn comments(text: &str) -> Result<CommentSyntax, String> {
     let v: serde_json::Value =
         serde_json::from_str(&strip_jsonc(text)).map_err(|e| e.to_string())?;
     let c = &v["comments"]["lineComment"];
-    Ok(c.as_str()
+    let line = c
+        .as_str()
         .or_else(|| c["comment"].as_str())
         .filter(|s| !s.is_empty())
-        .map(str::to_owned))
+        .map(str::to_owned);
+    let b = &v["comments"]["blockComment"];
+    let block = match (b[0].as_str(), b[1].as_str()) {
+        (Some(o), Some(c)) if !o.is_empty() && !c.is_empty() => Some((o.to_owned(), c.to_owned())),
+        _ => None,
+    };
+    Ok((line, block))
 }
 
 /// JSON with `//` and `/* */` comments and trailing commas removed. VS Code's language
@@ -1505,6 +1520,7 @@ pub mod tests {
                 extensions: vec![".toy".into(), ".d.toy".into()],
                 filenames: vec!["toyfile".into()],
                 comment: Some("//".into()),
+                block_comment: Some(("/*".into(), "*/".into())),
             }]
         );
         assert_eq!(e.grammars[0].scope, "source.toy");

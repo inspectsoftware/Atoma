@@ -15,6 +15,11 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - A new file with no indentation yet gets a tab in every language, YAML included, where a tab is not allowed. Indent one line with spaces and the file follows.
   - Ctrl+Alt+Up / Down place carets by char column, so tabs and wide chars put them off visually (`editing.rs`, `shortcut:`). Shift+Alt drag uses x and is exact.
   - Ctrl+D matches the primary's text anywhere, not whole words only.
+  - **Comments (2026-11-16, §4.29):**
+    - CSS in HTML's `<style>` and JavaScript in `<script>` get `<!-- -->` from Ctrl+/ and Shift+Alt+A, not `/* */` or `//`. The code view keeps each token's class, not its grammar scopes, so it can't tell (`editor.rs`, `apply_language`). Worth fixing if users edit inline styles and scripts often.
+    - Without an extension, the comment syntax comes from a fixed table of names and endings (`editor.rs`, `builtin_comments`). Names it doesn't list, such as `Dockerfile.dev` or `.env.local`, have none.
+    - A refused Ctrl+/ or Shift+Alt+A in the agent window's Code column changes nothing, but its reason is not shown: only the editor's status bar shows it.
+    - A block comment inside the selection is not recognised as one when it isn't the whole selection: Shift+Alt+A over `a /* b */ c` is refused, as the text holds `*/`.
   - The IME's composing text is drawn over the code after the caret instead of pushing it aside.
 - **There is no bidi support.**
 - **Lexing large files** [measured, M7c]:
@@ -108,7 +113,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - The first pass over a large file is spread over frames, 4 ms each: jumping to the middle of 100,000 lines of Rust takes about 200 frames (820 ms of CPU) before that part is coloured [measured].
   - Lines over 20,000 bytes are drawn plain (`grammar.rs`, `MAX_LINE`), as in VS Code; the code view holds the Luau lexer to the same limit (B3).
   - Without a colour theme, tokens get one of nine colour classes (`grammar.rs`, `CLASS_THEME`).
-  - `filenamePatterns`, `firstLine` and `embeddedLanguages` in a manifest are not used. So a file is recognised by its name or ending only, and Ctrl+/ inside an embedded language uses the outer language's comment token.
+  - `filenamePatterns`, `firstLine` and `embeddedLanguages` in a manifest are not used. So a file is recognised by its name or ending only, and Ctrl+/ inside an embedded language uses the outer language's comment syntax (see Editing limits).
   - With two extensions claiming one file type, the one whose folder name sorts first wins. There is no way to choose yet.
 - **A file with no grammar is drawn plain** (`editor.rs`, `apply_language`), where it used to get Luau's colours. AtomaCode ships colours for Luau, JSON, Markdown, YAML, TOML and, since 2026-11-15, Python, JavaScript, TypeScript, Rust, Go, C, C++, C#, Java, HTML, CSS and shell scripts; any other language needs its extension.
   - A regular expression inside JavaScript or TypeScript has no colours of its own: VS Code's grammar for it is in the plist format, which is not read.

@@ -77,8 +77,9 @@ const CLASSES: [Tok; 9] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Language {
     pub id: String,
-    /// The line-comment token.
+    /// The line-comment token and the block-comment pair.
     pub comment: Option<String>,
+    pub block_comment: Option<(String, String)>,
     /// Its grammar's name in the engine.
     grammar: Option<String>,
 }
@@ -333,6 +334,7 @@ impl Grammars {
                         languages.push(Language {
                             id: l.id.clone(),
                             comment: None,
+                            block_comment: None,
                             grammar: None,
                         });
                         languages.len() - 1
@@ -340,6 +342,9 @@ impl Grammars {
                 };
                 if languages[i].comment.is_none() {
                     languages[i].comment.clone_from(&l.comment);
+                }
+                if languages[i].block_comment.is_none() {
+                    languages[i].block_comment.clone_from(&l.block_comment);
                 }
                 for x in &l.extensions {
                     by_ending.entry(x.clone()).or_insert(i);
@@ -539,6 +544,7 @@ mod tests {
                 .language(Path::new(file))
                 .unwrap_or_else(|| panic!("{file}"));
             assert_eq!((l.id.as_str(), l.comment.as_deref()), ("toy", Some("//")));
+            assert_eq!(l.block_comment, Some(("/*".into(), "*/".into())));
         }
         for file in ["a.rs", "toy", "a.toy.bak", ""] {
             assert_eq!(g.language(Path::new(file)), None, "{file}");
@@ -837,6 +843,8 @@ mod tests {
             assert_eq!(got, id, "{file}");
             // HTML has block comments only, so no line-comment token for Ctrl+/.
             assert_eq!(comment.is_some(), id != "html", "{file}: {comment:?}");
+            let block = g.language(Path::new(file)).unwrap().block_comment.clone();
+            assert_eq!(block.is_some(), id != "shellscript", "{file}: {block:?}");
             let string = line.find("\"x\"").unwrap() + 1;
             assert_eq!(class_of(&out, string), Some(Tok::Str), "{file}: {out:?}");
             let note = line.rfind('c').unwrap();

@@ -120,7 +120,7 @@
    - A file's language comes from its whole name, then from its longest known ending (`.d.ts` before `.ts`). With two claims, the extension whose folder name sorts first wins.
    - **`.luau` and `.lua` stay with AtomaCode's own Luau lexer** (ADR 0006), whatever is installed.
    - A file with no language is drawn plain, from M14b on. Until extensions can be installed from the app, it keeps today's Luau colouring.
-   - Comment tokens: `[lsp.<name>] comment` first, then the extension's language configuration, then the built-in table.
+   - Comment tokens: `[lsp.<name>] comment` first, then the extension's language configuration, then the built-in table. Block comments too, and no `--` for unknown files: see the amendment of 2026-11-16.
 
 7. **Highlighting engine: `irosashi` 0.3.1** (owner, after spike S4).
    - Pinned to the exact version, with default features off: no bundled grammars or themes.
@@ -201,6 +201,16 @@
     - **This is a new kind of network request.** Until now AtomaCode asked only open-vsx.org, and GitHub for luau-lsp's definitions. A README's pictures are on hosts the extension's author chose (most often GitHub's), and showing a page asks those hosts, as a browser showing the same page on open-vsx.org would. Nothing is asked until a page's README is on screen, and only for the pictures in view. `curl` sends its own `User-Agent` and no cookie.
     - **Markdown gained a rich view** (`markdown.rs`, `Markdown::rich`) for a document the user chose to read: pictures, links that open in the browser (web addresses only; the address shows on hover), and HTML read for its text, its `<img>` and its line ends, with every other tag dropped. Nothing in a README is run. Agent messages and hovers stay plain: nothing in them is fetched or opened.
       - **Not in this step:** a picture cache on disk; the README of a version other than the newest; the reviews; a page's settings and commands listed by name; an installed extension's rating and downloads (its page asks the registry nothing).
+
+## Amendment 2026-11-16: comment syntax, block comments included
+
+**Why.** A user study found Ctrl+/ writing Luau's `-- ` into HTML, CSS, Makefiles, `.S`, `.asm`, `.ld` and every unknown file type, which broke them. The built-in table ended in `--`, and only `comments.lineComment` was read, while HTML, CSS and Markdown have block comments only.
+
+**Decision.** Decision 6's comment tokens become a comment syntax: an optional line token and an optional block pair.
+- **Where it comes from:** an extension's language configuration, `comments.lineComment` and `comments.blockComment` both; else AtomaCode's built-in table, which matches whole file names (`Makefile`, `Dockerfile`, `CMakeLists.txt`, `.gitignore`, `.env`) as well as endings, and tells `.S` (`//`, it goes through the C preprocessor) from `.s` (`#`, GNU as). `[lsp.<name>] comment` still sets the line token over both.
+- **A file type in neither has no syntax.** Ctrl+/ then changes nothing and the status bar says AtomaCode doesn't know how the file comments. `--` is used only where it is the language's (Luau, Lua, SQL, Haskell, Elm, Ada).
+- **Ctrl+/** takes the line token when there is one, else wraps each line in the block pair (§4.29). **Shift+Alt+A** (`toggle_block_comment`) wraps or unwraps the exact selection. Text that already holds the closer is refused: block comments don't nest.
+- **Not done:** an embedded language (CSS in HTML's `<style>`) gets the outer language's syntax, as the code view keeps token classes, not grammar scopes.
 
 ## Build order
 

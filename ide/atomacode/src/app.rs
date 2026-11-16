@@ -3073,7 +3073,8 @@ impl App {
             | Command::Cut
             | Command::Copy
             | Command::Paste
-            | Command::SelectAll => {
+            | Command::SelectAll
+            | Command::ToggleBlockComment => {
                 if let Some(b) = self
                     .editors
                     .active
@@ -3095,6 +3096,13 @@ impl App {
                         Command::Copy => b.view.queue(egui::Event::Copy),
                         Command::Undo => b.view.queue(key(egui::Key::Z)),
                         Command::Redo => b.view.queue(key(egui::Key::Y)),
+                        Command::ToggleBlockComment => b.view.queue(egui::Event::Key {
+                            key: egui::Key::A,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::SHIFT.plus(egui::Modifiers::ALT),
+                        }),
                         _ => b.view.queue(key(egui::Key::A)),
                     }
                 }
@@ -5284,6 +5292,15 @@ impl eframe::App for App {
             }
             b.view.decorations.breakpoints = self.debugger.lines(&b.path);
             b.view.decorations.stopped = self.debugger.stopped_at(&b.path);
+        }
+        // A refused Ctrl+/ or Shift+Alt+A says why (§4.29).
+        let note = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+            .and_then(|b| b.view.note.take());
+        if let Some(note) = note {
+            self.set_status(note, false);
         }
         self.test_marks(&ctx);
 

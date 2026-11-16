@@ -69,6 +69,8 @@ pub enum Command {
     Copy,
     Paste,
     SelectAll,
+    /// Shift+Alt+A: wraps the selection in the file's block comment, or unwraps it (§4.29).
+    ToggleBlockComment,
     RecentTab,
     RecentTabBack,
     ShowTerminal,
@@ -181,6 +183,7 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
                 Some(Rename),
                 Some(CodeActions),
                 Some(FormatDocument),
+                Some(ToggleBlockComment),
                 None,
                 Some(FoldAll),
                 Some(UnfoldAll),
@@ -769,6 +772,12 @@ pub const COMMANDS: &[Entry] = &[
         keys: &[],
     },
     Entry {
+        command: Command::ToggleBlockComment,
+        id: "toggle_block_comment",
+        title: "Toggle block comment",
+        keys: &[],
+    },
+    Entry {
         command: Command::NewFile,
         id: "new_file",
         title: "New file",
@@ -851,6 +860,10 @@ const EDITOR_KEYS: &[(Command, &[KeyboardShortcut])] = &[
     (Command::Copy, &[key(CMD, Key::C)]),
     (Command::Paste, &[key(CMD, Key::V)]),
     (Command::SelectAll, &[key(CMD, Key::A)]),
+    (
+        Command::ToggleBlockComment,
+        &[key(Modifiers::SHIFT.plus(Modifiers::ALT), Key::A)],
+    ),
 ];
 
 // ---------------------------------------------------------------------- keymap

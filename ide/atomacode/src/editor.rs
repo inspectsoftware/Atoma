@@ -233,7 +233,7 @@ impl Editors {
                 .extension()
                 .map(|e| e.to_string_lossy().to_ascii_lowercase());
             if let Some(c) = ext.and_then(|e| comments.get(&e)) {
-                b.view.comment = c.clone();
+                b.view.comments.line = Some(c.clone());
             }
         }
         self.comments = comments;
@@ -1432,9 +1432,59 @@ fn view_with(
     view
 }
 
+/// The comment syntax AtomaCode knows by itself (§4.29), by file name or extension, for
+/// files no extension describes. A file it doesn't know gets none: Ctrl+/ then changes
+/// nothing and says so.
+fn builtin_comments(path: &Path) -> crate::editing::Comments {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let raw = path
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = raw.to_ascii_lowercase();
+    const C: Option<(&str, &str)> = Some(("/*", "*/"));
+    const XML: Option<(&str, &str)> = Some(("<!--", "-->"));
+    let (line, block): (Option<&str>, Option<(&str, &str)>) = match (name.as_str(), ext.as_str()) {
+        // `.S` goes through the C preprocessor; `.s` is GNU as.
+        _ if raw == "S" => (Some("//"), C),
+        (
+            "makefile" | "gnumakefile" | "dockerfile" | "cmakelists.txt" | ".gitignore" | ".env",
+            _,
+        ) => (Some("#"), None),
+        (
+            _,
+            "mk" | "mak" | "cmake" | "r" | "pl" | "conf" | "s" | "toml" | "py" | "pyi" | "sh"
+            | "yaml" | "yml" | "rb",
+        ) => (Some("#"), None),
+        (_, "ps1" | "psm1") => (Some("#"), Some(("<#", "#>"))),
+        (_, "asm" | "nasm" | "inc" | "ini") => (Some(";"), None),
+        (_, "zig") => (Some("//"), None),
+        (
+            _,
+            "rs" | "js" | "ts" | "c" | "h" | "cpp" | "cs" | "go" | "java" | "jsonc" | "kt" | "kts"
+            | "swift" | "dart" | "scala" | "php" | "groovy" | "cu" | "cc" | "cxx" | "hh" | "hpp"
+            | "jsx" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "scss" | "less",
+        ) => (Some("//"), C),
+        (_, "ld" | "lds" | "css") => (None, C),
+        (_, "html" | "htm" | "xml" | "svg" | "vue" | "md") => (None, XML),
+        (_, "lua" | "luau") => (Some("--"), Some(("--[[", "]]"))),
+        (_, "sql") => (Some("--"), C),
+        (_, "hs" | "elm") => (Some("--"), Some(("{-", "-}"))),
+        (_, "ada") => (Some("--"), None),
+        _ => (None, None),
+    };
+    crate::editing::Comments {
+        line: line.map(str::to_owned),
+        block: block.map(|(o, c)| (o.to_owned(), c.to_owned())),
+    }
+}
+
 /// Sets what a view takes from its file's type.
-/// - The line-comment token (§4.29): the language registry's (M12), then an extension's
-///   language configuration, then the built-in table.
+/// - The comment syntax (§4.29): an extension's language configuration, else the built-in
+///   table; the language registry's line token (M12) wins over both.
 /// - The lexer (ADR 0020 decision 6): `.luau` and `.lua` keep AtomaCode's own; another
 ///   file gets the grammar an extension gives its language; a file no grammar claims is
 ///   drawn plain.
@@ -1450,18 +1500,16 @@ fn apply_language(
         .unwrap_or_default();
     let luau = matches!(ext.as_str(), "luau" | "lua");
     let language = grammars.filter(|_| !luau).and_then(|g| g.language(path));
-    let set = comments
-        .get(ext.as_str())
-        .or_else(|| language.and_then(|l| l.comment.as_ref()));
-    view.comment = match (set, ext.as_str()) {
-        (Some(c), _) => c.clone(),
-        (None, "toml" | "py" | "sh" | "yaml" | "yml" | "ps1" | "rb") => "#".into(),
-        (
-            None,
-            "rs" | "js" | "ts" | "tsx" | "jsx" | "c" | "h" | "cpp" | "cs" | "go" | "java" | "jsonc",
-        ) => "//".into(),
-        _ => "--".into(),
+    view.comments = match language.filter(|l| l.comment.is_some() || l.block_comment.is_some()) {
+        Some(l) => crate::editing::Comments {
+            line: l.comment.clone(),
+            block: l.block_comment.clone(),
+        },
+        None => builtin_comments(path),
     };
+    if let Some(c) = comments.get(ext.as_str()) {
+        view.comments.line = Some(c.clone());
+    }
     view.indent = match ext.as_str() {
         "luau" | "lua" => crate::editing::Indent::Luau,
         "py" | "pyi" => crate::editing::Indent::Colon,
@@ -1561,19 +1609,90 @@ mod tests {
         let mut e = Editors::new();
         let open = d.file("a.foo", b"x\n");
         e.open(&open).unwrap();
-        assert_eq!(e.bufs[0].view.comment, "--", "the built-in default");
+        let line = |e: &Editors, i: usize| e.bufs[i].view.comments.line.clone();
+        assert_eq!(
+            line(&e, 0),
+            None,
+            "no syntax for a file type it doesn't know"
+        );
         let map = std::collections::HashMap::from([("foo".to_owned(), "%%".to_owned())]);
         e.set_comments(map);
         assert_eq!(
-            e.bufs[0].view.comment, "%%",
+            line(&e, 0).as_deref(),
+            Some("%%"),
             "an open buffer follows the registry"
         );
         let later = d.file("b.foo", b"y\n");
         e.open(&later).unwrap();
-        assert_eq!(e.bufs[1].view.comment, "%%");
+        assert_eq!(line(&e, 1).as_deref(), Some("%%"));
         let rs = d.file("c.rs", b"z\n");
         e.open(&rs).unwrap();
-        assert_eq!(e.bufs[2].view.comment, "//");
+        assert_eq!(line(&e, 2).as_deref(), Some("//"));
+    }
+
+    /// The built-in table (§4.29) matches by file name as well as extension, tells `.S`
+    /// from `.s`, and gives no syntax to a file type it doesn't know.
+    #[test]
+    fn built_in_comment_syntax() {
+        let of = |name: &str| {
+            let c = builtin_comments(Path::new("dir").join(name).as_path());
+            let block = c.block.map(|(o, c)| format!("{o} {c}"));
+            (c.line, block)
+        };
+        let s = |t: &str| Some(t.to_owned());
+        for (file, line, block) in [
+            ("Makefile", s("#"), None),
+            ("GNUmakefile", s("#"), None),
+            ("x.mk", s("#"), None),
+            ("Dockerfile", s("#"), None),
+            ("CMakeLists.txt", s("#"), None),
+            (".gitignore", s("#"), None),
+            ("a.S", s("//"), s("/* */")),
+            ("a.s", s("#"), None),
+            ("a.asm", s(";"), None),
+            ("a.ld", None, s("/* */")),
+            ("a.css", None, s("/* */")),
+            ("a.scss", s("//"), s("/* */")),
+            ("a.html", None, s("<!-- -->")),
+            ("a.kt", s("//"), s("/* */")),
+            ("init.luau", s("--"), s("--[[ ]]")),
+            ("q.sql", s("--"), s("/* */")),
+            ("notes.txt", None, None),
+            ("a.xyz", None, None),
+        ] {
+            assert_eq!(of(file), (line, block), "{file}");
+        }
+    }
+
+    /// Ctrl+/ and Shift+Alt+A through the code view: CSS is wrapped, an unknown file type is
+    /// left as it is with a note for the status bar.
+    #[test]
+    fn ctrl_slash_uses_the_files_syntax() {
+        let d = TempDir::new("ctrl-slash");
+        let mut e = Editors::new();
+        e.open(&d.file("a.css", b"a { color: red; }\n")).unwrap();
+        e.open(&d.file("Makefile", b"all:\n")).unwrap();
+        e.open(&d.file("a.xyz", b"keep\n")).unwrap();
+        let press = |e: &mut Editors, i: usize, block: bool| {
+            let b = &mut e.bufs[i];
+            b.view.comment(&mut b.text, block, 0.0);
+            (b.text.text(), b.view.note.take())
+        };
+        assert_eq!(
+            press(&mut e, 0, false),
+            ("/* a { color: red; } */\n".to_owned(), None)
+        );
+        assert_eq!(press(&mut e, 1, false), ("# all:\n".to_owned(), None));
+        let (text, note) = press(&mut e, 2, false);
+        assert_eq!(text, "keep\n");
+        assert_eq!(
+            note.as_deref(),
+            Some("AtomaCode doesn't know how a.xyz comments. Install its language extension.")
+        );
+        // Shift+Alt+A on a language with line comments only says so.
+        let (text, note) = press(&mut e, 1, true);
+        assert_eq!(text, "# all:\n");
+        assert!(note.unwrap().contains("no block comments"));
     }
 
     #[test]
@@ -1608,7 +1727,12 @@ mod tests {
         let kinds =
             |e: &Editors| -> Vec<&str> { e.bufs.iter().map(|b| b.view.lexer_kind()).collect() };
         assert_eq!(kinds(&e), ["plain", "luau"], "no extension yet");
-        assert_eq!(e.bufs[0].view.comment, "--");
+        let line = |e: &Editors, i: usize| e.bufs[i].view.comments.line.clone();
+        assert_eq!(
+            line(&e, 0),
+            None,
+            "no syntax for .toy without its extension"
+        );
         e.set_grammars(Some(std::sync::Arc::new(grammars)));
         assert_eq!(
             kinds(&e),
@@ -1616,10 +1740,15 @@ mod tests {
             "an open buffer gets its grammar; Luau keeps its own lexer"
         );
         assert_eq!(
-            e.bufs[0].view.comment, "//",
+            line(&e, 0).as_deref(),
+            Some("//"),
             "from the language configuration"
         );
-        assert_eq!(e.bufs[1].view.comment, "--");
+        assert_eq!(
+            e.bufs[0].view.comments.block,
+            Some(("/*".into(), "*/".into()))
+        );
+        assert_eq!(line(&e, 1).as_deref(), Some("--"));
         e.open(&d.file("c.toy", b"if\n")).unwrap();
         e.open(&d.file("d.lua", b"local y\n")).unwrap();
         e.open(&d.file("e.txt", b"plain\n")).unwrap();
@@ -1640,7 +1769,7 @@ mod tests {
             "toy".to_owned(),
             "%%".to_owned(),
         )]));
-        assert_eq!(e.bufs[2].view.comment, "%%");
+        assert_eq!(line(&e, 2).as_deref(), Some("%%"));
         assert!(e.grammar_problems().is_empty());
     }
 

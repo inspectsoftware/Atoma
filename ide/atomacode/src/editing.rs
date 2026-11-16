@@ -498,15 +498,34 @@ fn blocks(doc: &Document, merge: bool) -> Vec<(usize, usize)> {
     out
 }
 
+/// A language's comment syntax (§4.29): a line token, a block pair, or both. Ctrl+/ takes
+/// the line token when there is one, else wraps each line in the block pair.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Comments {
+    pub line: Option<String>,
+    pub block: Option<(String, String)>,
+}
+
+/// The non-blank lines the selections touch, in order.
+fn touched_lines(doc: &Document) -> Vec<usize> {
+    let rope = doc.rope();
+    blocks(doc, false)
+        .into_iter()
+        .flat_map(|(a, b)| a..=b)
+        .filter(|&l| !line_body(rope, l).trim().is_empty())
+        .collect()
+}
+
+/// The refusal when a block comment would hold its own closer.
+fn nested(close: &str) -> String {
+    format!("Not commented: the text already holds {close}, and block comments don't nest.")
+}
+
 /// Ctrl+/: comments out every line the selections touch with `token`, or uncomments them
 /// when every non-blank one already starts with it.
 pub fn toggle_comment(doc: &mut Document, token: &str, now: f64) {
     let rope = doc.rope();
-    let lines: Vec<usize> = blocks(doc, false)
-        .into_iter()
-        .flat_map(|(a, b)| a..=b)
-        .filter(|&l| !line_body(rope, l).trim().is_empty())
-        .collect();
+    let lines = touched_lines(doc);
     if lines.is_empty() {
         return;
     }
@@ -537,6 +556,146 @@ pub fn toggle_comment(doc: &mut Document, token: &str, now: f64) {
     if let Some(cs) = ChangeSet::replace(rope.len_chars(), edits) {
         doc.edit(cs, EditKind::Other, now);
     }
+}
+
+/// Where `open … close` sits in `text` with the spaces and line breaks around it left out,
+/// as char ranges: the opener with one space after it, and the closer with one space before.
+fn wrapped_in(text: &str, open: &str, close: &str) -> Option<(Range<usize>, Range<usize>)> {
+    let body = text.trim_start();
+    let lead = text.chars().count() - body.chars().count();
+    let body = body.trim_end();
+    let inner = body.strip_prefix(open)?.strip_suffix(close)?;
+    let a = open.chars().count() + inner.starts_with(' ') as usize;
+    let rest = &inner[(a - open.chars().count())..];
+    let b = close.chars().count() + rest.ends_with(' ') as usize;
+    let n = body.chars().count();
+    Some((lead..lead + a, lead + n - b..lead + n))
+}
+
+/// Ctrl+/ in a language with block comments only (§4.29), as VS Code does in CSS: wraps
+/// each non-blank line the selections touch in `open … close` at its indentation, or
+/// unwraps them when every one is wrapped already. A line to wrap that holds `close` is
+/// refused, and the whole change with it.
+pub fn toggle_line_blocks(
+    doc: &mut Document,
+    open: &str,
+    close: &str,
+    now: f64,
+) -> Result<(), String> {
+    let rope = doc.rope();
+    let lines = touched_lines(doc);
+    let found: Vec<(usize, String, Option<_>)> = lines
+        .into_iter()
+        .map(|l| {
+            let body = line_body(rope, l);
+            let w = wrapped_in(&body, open, close);
+            (l, body, w)
+        })
+        .collect();
+    let unwrap = found.iter().all(|(_, _, w)| w.is_some());
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    for (l, body, w) in &found {
+        let start = rope.line_to_char(*l);
+        match w {
+            Some((a, b)) if unwrap => {
+                edits.push((start + a.start..start + a.end, String::new()));
+                edits.push((start + b.start..start + b.end, String::new()));
+            }
+            // Mixed: the wrapped lines stay as they are, the others are wrapped.
+            Some(_) => {}
+            None if body.contains(close) => return Err(nested(close)),
+            None => {
+                let indent = leading_ws(body).chars().count();
+                let end = body.trim_end().chars().count();
+                edits.push((start + indent..start + indent, format!("{open} ")));
+                edits.push((start + end..start + end, format!(" {close}")));
+            }
+        }
+    }
+    if let Some(cs) = ChangeSet::replace(rope.len_chars(), edits) {
+        doc.edit(cs, EditKind::Other, now);
+    }
+    Ok(())
+}
+
+/// Shift+Alt+A (§4.29): wraps each selection in `open … close`, or unwraps a selection that
+/// is one block comment already (the spaces and line breaks around it don't count) or is
+/// the text right inside one. A caret gets an empty comment with the caret inside, and in
+/// an empty one removes it. A selection to wrap that holds `close` is refused, and the
+/// whole change with it.
+pub fn toggle_block_comment(
+    doc: &mut Document,
+    open: &str,
+    close: &str,
+    now: f64,
+) -> Result<(), String> {
+    let rope = doc.rope();
+    let sels: Vec<Selection> = doc.selections().iter().copied().collect();
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    // Whether `s` sits in `rope` just before (`before`) or just after `at`.
+    let at = |at: usize, s: &str, before: bool| {
+        let n = s.chars().count();
+        let r = if before {
+            at.checked_sub(n).map(|a| a..at)
+        } else {
+            Some(at..at + n).filter(|r| r.end <= rope.len_chars())
+        };
+        r.filter(|r| rope.slice(r.clone()).chars().eq(s.chars()))
+    };
+    let (spaced_open, spaced_close) = (format!("{open} "), format!(" {close}"));
+    let mut fresh = Vec::new();
+    for s in &sels {
+        let r = s.range();
+        let text = rope.slice(r.clone()).to_string();
+        // The markers just outside the selection: the text of a comment, or the caret
+        // inside an empty one.
+        let outside = at(r.start, &spaced_open, true)
+            .or_else(|| at(r.start, open, true))
+            .zip(at(r.end, &spaced_close, false).or_else(|| at(r.end, close, false)));
+        fresh.push(outside.is_none() && r.is_empty());
+        if let Some((a, b)) = outside {
+            edits.push((a, String::new()));
+            edits.push((b, String::new()));
+        } else if r.is_empty() {
+            edits.push((r.clone(), format!("{open}  {close}")));
+        } else if let Some((a, b)) = wrapped_in(&text, open, close) {
+            edits.push((r.start + a.start..r.start + a.end, String::new()));
+            edits.push((r.start + b.start..r.start + b.end, String::new()));
+        } else if text.contains(close) {
+            return Err(nested(close));
+        } else {
+            let body = text.trim_start();
+            let lead = text.chars().count() - body.chars().count();
+            let end = lead + body.trim_end().chars().count();
+            edits.push((r.start + lead..r.start + lead, format!("{open} ")));
+            edits.push((r.start + end..r.start + end, format!(" {close}")));
+        }
+    }
+    let Some(cs) = ChangeSet::replace(rope.len_chars(), edits) else {
+        return Ok(());
+    };
+    let inside = open.chars().count() + 1;
+    doc.edit_with(cs, EditKind::Other, now, |cs, _| {
+        sels.iter()
+            .zip(fresh)
+            .map(|(s, fresh)| {
+                let r = s.range();
+                if fresh {
+                    let at = cs.map_pos(r.start, crate::buffer::Assoc::Before);
+                    return Selection::caret(at + inside);
+                }
+                // The selection keeps the text it had, without the markers at its ends.
+                let a = cs.map_pos(r.start, crate::buffer::Assoc::After);
+                let b = cs.map_pos(r.end, crate::buffer::Assoc::Before);
+                if s.head >= s.anchor {
+                    Selection { anchor: a, head: b }
+                } else {
+                    Selection { anchor: b, head: a }
+                }
+            })
+            .collect()
+    });
+    Ok(())
 }
 
 /// A position as (line, char column).
@@ -1278,6 +1437,68 @@ mod tests {
         let mut d = doc("--x|\n");
         toggle_comment(&mut d, "--", 0.0);
         assert_eq!(d.text(), "x\n");
+    }
+
+    /// Ctrl+/ in a block-only language (§4.29): each line wrapped at its indentation, then
+    /// unwrapped; one undo step; CRLF kept; a selection ending at column 0 leaves that line.
+    #[test]
+    fn block_only_languages_wrap_each_line() {
+        let block = |d: &mut Document| toggle_line_blocks(d, "/*", "*/", 0.0);
+        let mut d = doc("«a { }\r\n\r\n  b: 1;  \r\n»c\r\n");
+        block(&mut d).unwrap();
+        assert_eq!(d.text(), "/* a { } */\r\n\r\n  /* b: 1; */  \r\nc\r\n");
+        block(&mut d).unwrap();
+        assert_eq!(d.text(), "a { }\r\n\r\n  b: 1;  \r\nc\r\n");
+        block(&mut d).unwrap();
+        d.undo();
+        assert_eq!(d.text(), "a { }\r\n\r\n  b: 1;  \r\nc\r\n", "one undo step");
+        // Mixed lines: the unwrapped ones are wrapped, the wrapped ones stay.
+        let mut d = doc("«<!-- a -->\nb»");
+        toggle_line_blocks(&mut d, "<!--", "-->", 0.0).unwrap();
+        assert_eq!(d.text(), "<!-- a -->\n<!-- b -->");
+        // Multi-caret: each caret's line.
+        let mut d = doc("a|\nb\nc|");
+        block(&mut d).unwrap();
+        assert_eq!(d.text(), "/* a */\nb\n/* c */");
+        // A line holding the closer is refused, and nothing changes.
+        let mut d = doc("«a */ b\nc»");
+        assert!(block(&mut d).unwrap_err().contains("*/"));
+        assert_eq!(d.text(), "a */ b\nc");
+        // `/**/` and `/* */` unwrap to nothing.
+        let mut d = doc("«/**/\n/* */»");
+        block(&mut d).unwrap();
+        assert_eq!(d.text(), "\n");
+    }
+
+    /// Shift+Alt+A (§4.29): the exact selection is wrapped and stays on its text; again
+    /// unwraps; a caret gets an empty comment with the caret inside; the closer inside a
+    /// selection is refused.
+    #[test]
+    fn block_comment_wraps_the_selection() {
+        let block = |d: &mut Document| toggle_block_comment(d, "/*", "*/", 0.0);
+        let mut d = doc("f(«a, b»)");
+        block(&mut d).unwrap();
+        assert_eq!(shown(&d), "f(/* «a, b» */)");
+        block(&mut d).unwrap();
+        assert_eq!(shown(&d), "f(«a, b»)");
+        // The whole comment selected unwraps too, line breaks around it ignored.
+        let mut d = doc("«/* x */\r\n»y");
+        block(&mut d).unwrap();
+        assert_eq!(d.text(), "x\r\ny");
+        // Carets and a selection at once, one undo step.
+        let mut d = doc("a| «b» c|");
+        block(&mut d).unwrap();
+        assert_eq!(shown(&d), "a/* | */ /* «b» */ c/* | */");
+        // Again: the carets are in empty comments and the selection's text in one.
+        block(&mut d).unwrap();
+        assert_eq!(shown(&d), "a| «b» c|");
+        block(&mut d).unwrap();
+        d.undo();
+        assert_eq!(d.text(), "a b c");
+        // A closer inside: refused, nothing changes.
+        let mut d = doc("«a */ b» «c»");
+        assert!(block(&mut d).is_err());
+        assert_eq!(d.text(), "a */ b c");
     }
 
     #[test]

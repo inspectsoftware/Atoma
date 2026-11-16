@@ -287,6 +287,8 @@ The agents have a window of their own. **AGENT** in the header, or Ctrl+Alt+B, o
 
 The command palette (Ctrl+Shift+P) shows every command with its keys. The **Keyboard** page of the Settings window (Ctrl+,) changes them: **Change**, then press the new keys. A two-step chord such as Ctrl+K Ctrl+C, or a shortcut that works only in one part of the window, is written in the file: **Open keyboard shortcuts**.
 
+**Comments.** Ctrl+/ comments out the selected lines with the file's own comment, `//`, `#`, `;` or `--`, or takes it off again. In a language with block comments only, such as CSS, HTML or Markdown, it wraps each line instead: `/* a */`, `<!-- a -->`. Shift+Alt+A (**Toggle block comment** in the Edit menu) wraps exactly what is selected, or unwraps it. AtomaCode refuses to wrap text that already holds the comment's end (`*/`, `-->`), since block comments don't nest. For a file type it doesn't know, nothing changes and the status bar says so: install its language extension. CSS or JavaScript inside an HTML file gets `<!-- -->` too.
+
 ## Where things are kept
 
 - **Threads:** under the state folder (`%LOCALAPPDATA%\AtomaCode` on Windows, `~/Library/Application Support/AtomaCode` on macOS, `~/.local/state/atomacode` on Linux), `threads/`.

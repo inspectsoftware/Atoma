@@ -125,8 +125,11 @@ pub struct CodeView {
     reveal: bool,
     /// The vertical scroll offset last shown, for session restore.
     top: f32,
-    /// The line-comment token Ctrl+/ toggles (`--` for Luau), set from the file's type.
-    pub comment: String,
+    /// The comment syntax Ctrl+/ and Shift+Alt+A use, set from the file's type (§4.29).
+    pub comments: editing::Comments,
+    /// A message for the status bar from this frame's keys, such as a refused Ctrl+/. The
+    /// app takes it.
+    pub note: Option<String>,
     /// How Enter indents and what a typed closer steps out of, set from the file's type.
     pub indent: editing::Indent,
     /// The name screen readers give the view: the file's name.
@@ -295,7 +298,12 @@ impl CodeView {
             gutter_click: None,
             reveal: false,
             top: 0.0,
-            comment: "--".into(),
+            // Luau's, as the lexer and indent below.
+            comments: editing::Comments {
+                line: Some("--".into()),
+                block: Some(("--[[".into(), "]]".into())),
+            },
+            note: None,
             indent: editing::Indent::Luau,
             label: "Code".into(),
             column_from: None,
@@ -421,6 +429,30 @@ impl CodeView {
     pub fn queue(&mut self, event: Event) {
         self.queued.push(event);
         self.want_focus = true;
+    }
+
+    /// Ctrl+/ (`block` false) or Shift+Alt+A (`block` true) with the file's comment syntax
+    /// (§4.29). Ctrl+/ takes the line token, else wraps each line in the block pair. A
+    /// refusal goes to `note`, and nothing changes.
+    pub fn comment(&mut self, doc: &mut Document, block: bool, now: f64) {
+        let c = &self.comments;
+        let done = match (block, &c.line, &c.block) {
+            (false, Some(t), _) => {
+                editing::toggle_comment(doc, t, now);
+                Ok(())
+            }
+            (false, None, Some((o, cl))) => editing::toggle_line_blocks(doc, o, cl, now),
+            (true, _, Some((o, cl))) => editing::toggle_block_comment(doc, o, cl, now),
+            (true, Some(_), None) => Err(format!(
+                "{} has no block comments. Ctrl+/ comments out lines.",
+                self.label
+            )),
+            _ => Err(format!(
+                "AtomaCode doesn't know how {} comments. Install its language extension.",
+                self.label
+            )),
+        };
+        self.note = done.err();
     }
 
     /// The widget id: it has keyboard focus while the editor does.
@@ -1273,6 +1305,8 @@ impl CodeView {
         events.extend(ui.input(|i| i.filtered_events(&filter)));
         let now = ui.input(|i| i.time);
         let mut acted = false;
+        // egui sends the letter of an Alt shortcut (Shift+Alt+A) as text too: not typed.
+        let mut alt_letter = false;
         for ev in events {
             let vertical = matches!(
                 ev,
@@ -1282,6 +1316,9 @@ impl CodeView {
                     ..
                 }
             );
+            if std::mem::take(&mut alt_letter) && matches!(ev, Event::Text(_)) {
+                continue;
+            }
             let handled = match ev {
                 Event::Text(t) if !t.is_empty() && !t.chars().any(char::is_control) => {
                     let mut chars = t.chars();
@@ -1354,7 +1391,11 @@ impl CodeView {
                     pressed: true,
                     modifiers,
                     ..
-                } => self.key(ui, doc, key, modifiers, now, font),
+                } => {
+                    let done = self.key(ui, doc, key, modifiers, now, font);
+                    alt_letter = done && modifiers.alt && !modifiers.ctrl && key == Key::A;
+                    done
+                }
                 _ => false,
             };
             if handled && !vertical {
@@ -1395,7 +1436,8 @@ impl CodeView {
                 doc.redo();
             }
             // Line commands and comments (§4.29).
-            Key::Slash if m.command => editing::toggle_comment(doc, &self.comment, now),
+            Key::Slash if m.command => self.comment(doc, false, now),
+            Key::A if m.shift && m.alt && !m.command => self.comment(doc, true, now),
             Key::K if m.command && m.shift => editing::delete_lines(doc, now),
             Key::L if m.command && !m.shift => editing::select_lines(doc),
             // Folding (§4.29).
@@ -2850,6 +2892,25 @@ mod tests {
         assert_eq!(h.doc.text(), "-- end\nif x then");
         h.key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT);
         assert_eq!(h.doc.text(), "if x then");
+        // Shift+Alt+A wraps the selection; the letter egui also sends as text isn't typed.
+        h.doc
+            .set_selections(Selections::single(Selection { anchor: 3, head: 4 }));
+        h.frame(vec![
+            Event::Key {
+                key: Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::SHIFT | Modifiers::ALT,
+            },
+            Event::Text("A".into()),
+        ]);
+        assert_eq!(h.doc.text(), "if --[[ x ]] then");
+        // A file type with no known syntax: nothing changes, and the note says why.
+        h.view.comments = editing::Comments::default();
+        h.key(Key::Slash, Modifiers::COMMAND);
+        assert_eq!(h.doc.text(), "if --[[ x ]] then");
+        assert!(h.view.note.take().unwrap().contains("doesn't know how"));
     }
 
     /// What a view follows from the settings (ADR 0023): no line numbers narrows the gutter

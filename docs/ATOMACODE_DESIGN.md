@@ -1347,9 +1347,13 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 **Bracket match.** The bracket before the caret (else the one after) and its partner get a 1px text.muted outline, radius 2. The search reaches 50,000 chars. A bracket in a string or a comment pairs only with another one there, and a bracket in code only with one in code (M16a).
 
-**Comments (Ctrl+/).** The token comes from the file type: `--` for Luau, `#` or `//` for others.
-- Every line the selections touch gets the token and a space at the shallowest indentation of those lines. Blank lines are skipped.
-- When every non-blank line already starts with the token, it comes off instead, with one following space.
+**Comments (Ctrl+/, Shift+Alt+A).** The syntax comes from the file type: a line token, a block pair, or both. An extension's language configuration gives it, else the built-in table (by file name, such as `Makefile` or `Dockerfile`, then by ending; `.S` takes `//`, `.s` takes `#`), and `[lsp.<name>] comment` sets the line token over both (ADR 0020, amended 2026-11-16).
+- **Ctrl+/ with a line token:** every line the selections touch gets the token and a space at the shallowest indentation of those lines. Blank lines are skipped. When every non-blank line already starts with the token, it comes off instead, with one following space.
+- **Ctrl+/ with a block pair only** (CSS, HTML, Markdown, `.ld`): each non-blank line is wrapped at its own indentation, `/* a */`, trailing spaces left after the closer. When every one is wrapped already, the markers come off with one space each. When only some are, the others are wrapped too.
+- **Shift+Alt+A:** each selection is wrapped in the block pair and stays on its text; a selection that is a comment, or sits right inside one, is unwrapped. A caret gets `/*  */` with the caret inside, and inside an empty one it removes it.
+- **Refused, with a status and no change:** text to wrap that already holds the closer (`*/`, `-->`), as block comments don't nest; Shift+Alt+A in a language with line comments only.
+- **No known syntax:** nothing changes, and the status bar says `AtomaCode doesn't know how a.xyz comments. Install its language extension.`
+- Each is one undo step, on every caret, with CRLF kept.
 
 **Line commands.**
 
@@ -1480,7 +1484,7 @@ It compares against the index, line breaks as LF, redone 300 ms after the text l
 
 **Menu bar.** In the header band, right of the notch: `File Edit View Go Run Git Agent Help`, egui menus. Each item is a registry command with its effective shortcut on the right. `commands::MENUS` lists them. The command field follows the menus and is left out when under 140px wide.
 
-**Edit menu: Undo, Redo, Cut, Copy, Paste, Select all (M16a).** They are registry commands (`undo`, `redo`, `cut`, `copy`, `paste`, `select_all`), in the palette too. Each one acts on the code view, which takes the focus, as if its key had been pressed there. The keys themselves (Ctrl+Z, Ctrl+Y, Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+A) stay the code view's own and are only shown beside the items: bound in the keymap, they would be taken from every text field.
+**Edit menu: Undo, Redo, Cut, Copy, Paste, Select all (M16a).** They are registry commands (`undo`, `redo`, `cut`, `copy`, `paste`, `select_all`), in the palette too. Each one acts on the code view, which takes the focus, as if its key had been pressed there. The keys themselves (Ctrl+Z, Ctrl+Y, Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+A) stay the code view's own and are only shown beside the items: bound in the keymap, they would be taken from every text field. `Toggle block comment` (`toggle_block_comment`, Shift+Alt+A, §4.29) works the same way and sits after `Format document` (2026-11-16).
 
 **Agent button.** An `AGENT` pill at the header's right end. It opens and closes the agent window, §4.35 (outlined when closed, primary when open). Tooltip: `Talk to an agent: Claude, Codex, Gemini (Ctrl+Alt+B)`.
 
@@ -1907,6 +1911,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | F2 | **M6.** Rename symbol (§4.28). With the Files tree focused: rename the file (§4.32). |
 | Ctrl+. | **M6.** Show code actions (§4.28) |
 | Shift+Alt+F | **M6.** Format document with StyLua (§4.28) |
+| Shift+Alt+A | Toggle block comment on the selections (§4.29, 2026-11-16). The code view's own key, like Ctrl+/; `toggle_block_comment` in the Edit menu and the palette. |
 | Completion list, code-action menu | **M6.** Up / Down move, Enter or Tab picks, Esc closes. Signature help: Alt+Up / Alt+Down switch signatures. |
 | Ctrl+F / Ctrl+H | Find / find and replace (§4.21) |
 | F3 / Shift+F3 | Next / previous find match |
@@ -1933,7 +1938,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Banner visible on the active buffer | Alt+R: `Reload and discard`. Alt+K: `Keep mine`. Tab moves into the buttons; Enter or Space activates only the focused button. |
 | Port-busy link chip, focused | Enter or Space retries the bind |
 | Unsaved-changes sheet | Enter: Save / Save all. Alt+N: Don't save. Esc: Cancel. Tab cycles the buttons. |
-| Editor | Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Up / Down, PageUp / PageDown, Shift to select. Mouse: click, drag, double-click selects a word, triple-click a line. Tab indents, Shift+Tab outdents (ADR 0006). **M7:** Ctrl+/ comment, Alt+Up / Down move lines, Shift+Alt+Up / Down copy lines, Ctrl+Shift+K delete lines, Ctrl+L select line; Alt+Click, Shift+Alt+drag, Ctrl+Alt+Up / Down, Ctrl+D, Ctrl+Shift+L add carets, Esc drops them (§4.29). |
+| Editor | Ctrl+A / C / X / V / Z / Y, Ctrl+Left / Right, Home / End, Up / Down, PageUp / PageDown, Shift to select. Mouse: click, drag, double-click selects a word, triple-click a line. Tab indents, Shift+Tab outdents (ADR 0006). **M7:** Ctrl+/ comment, Shift+Alt+A block comment (2026-11-16), Alt+Up / Down move lines, Shift+Alt+Up / Down copy lines, Ctrl+Shift+K delete lines, Ctrl+L select line; Alt+Click, Shift+Alt+drag, Ctrl+Alt+Up / Down, Ctrl+D, Ctrl+Shift+L add carets, Esc drops them (§4.29). |
 
 **Focus ring.** Every focusable custom widget shows a 1.5px mint ring at 70% alpha, offset 2px, when focused from the keyboard. No shortcut starts motion inside the code area.
 
