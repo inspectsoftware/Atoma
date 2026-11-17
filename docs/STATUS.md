@@ -140,7 +140,8 @@ Record each decision as an ADR in `docs/decisions/`.
   - **CI:** `.github/workflows/installers.yml` runs the tests, builds, installs, smoke-tests and uninstalls on Windows, macOS and Ubuntu 22.04 for every push to main, every pull request and every `v*` tag, and attaches the installers to the release on tags.
   - **Checked locally:** the Windows path end to end (build, silent install, smoke test, shortcut, uninstall).
   - **CI:** the repo is on GitHub (`inspectsoftware/Atoma`, private) since 2026-11-12. The first workflow run passed on all three OSes, including the macOS and Linux packaging.
-  - **Logo (2026-11-14):** the owner's chrome mark (two rings crossing as an A) is the app icon. The masters live in `ide/atomacode/assets/` (PNGs from 16 to 1024 px, `mark.ico`, the one-colour `mark-flat.svg`).
+  - **Logo (2026-11-14, redrawn 2026-11-16):** the owner's mark (two rings crossing as an A, white fading to black) is the app icon. The masters live in `ide/atomacode/assets/` (PNGs from 16 to 1024 px, `mark.ico`, the one-colour `mark-flat.svg`).
+    - The PNGs and `mark.ico` are white with alpha, unblended from the owner's black-background image: over black they are the original exactly, and the rings' dark ends fade out. The app tints the mark with `TEXT_PRIMARY` (`paint_mark`), so it reads on Paper as well as on Negative. Shortcuts and the taskbar draw it untinted: white, faint on a light taskbar.
     - The window and taskbar use the 256 px PNG (`main.rs`; test `bundled_icon_decodes`).
     - Windows: the setup's own icon, and an `atomacode.ico` installed beside the exe for the shortcuts and the uninstall entry.
     - macOS: `AppIcon.icns`, built by `iconutil` from the PNGs.

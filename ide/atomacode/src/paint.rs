@@ -185,7 +185,7 @@ pub fn micro_job(text: &str, color: Color32, tracking: f32) -> LayoutJob {
     job
 }
 
-/// The chrome mark (assets/mark-256.png) as a texture, decoded once per context.
+/// The mark (assets/mark-256.png) as a texture, decoded once per context.
 pub fn mark(ctx: &egui::Context) -> egui::TextureHandle {
     let id = Id::unique("atomacode-mark");
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
@@ -201,11 +201,12 @@ pub fn mark(ctx: &egui::Context) -> egui::TextureHandle {
     t
 }
 
-/// Paints the mark fitted to `rect`.
+/// Paints the mark fitted to `rect`, in the print's ink: the PNG is white with alpha, so
+/// untinted it would vanish on Paper.
 pub fn paint_mark(ui: &Ui, rect: Rect) {
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     ui.painter()
-        .image(mark(ui.ctx()).id(), rect, uv, Color32::WHITE);
+        .image(mark(ui.ctx()).id(), rect, uv, crate::theme::TEXT_PRIMARY());
 }
 
 /// Allocates and paints a micro label with tracking 1.2.
