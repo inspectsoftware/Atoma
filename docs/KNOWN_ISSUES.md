@@ -153,6 +153,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **A change of light or dark while a page shows lays it out again,** and the scroll offset then lands near, not exactly at, the same place (as on an extension's page).
   - **Getting started opens by itself only when AtomaCode starts with no folder.** Started on a folder the first time (a folder argument), it doesn't open by itself then or later; the Help menu and the empty states still have it.
   - **The menu items read `Help: Getting started` and `Help: User guide`,** the registry titles, as the Git menu's `Git: Fetch` does.
+  - **Only a sheet keeps Esc from the page.** The `Diff against HEAD` window is not a sheet: with it over a help page or an extension's page and nothing focused, Esc closes the page behind it and the window stays (guessed from the code, not seen).
 
 ## AtomaCode search, Go to file and layout v2 (ADR 0008)
 

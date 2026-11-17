@@ -2,7 +2,7 @@
 
 AtomaCode is an editor for the Luau files of a rustudio project, with AI agents built in. This guide covers what to install first, how to set it up, and where its settings live.
 
-New to AtomaCode? Start with [Getting started](GETTING_STARTED.md). Both pages are built into AtomaCode: **Help › Getting started** and **Help › User guide** open them in place of the code, with their headings listed on the left; a link to the other page opens it there, and a link to the web opens in your browser. Esc or the × closes the page.
+New to AtomaCode? Start with [Getting started](GETTING_STARTED.md). Both pages are built into AtomaCode: **Help › Getting started** and **Help › User guide** open them in place of the code, with their headings listed on the left; a link to the other page opens it there, and a link to the web opens in your browser. Esc or the × closes the page; so does opening a file or a folder, or switching to another tab.
 
 ## Before you start
 
@@ -106,7 +106,7 @@ AtomaCode reads extensions in VS Code's format and uses their data: languages an
 
 ### An extension's page
 
-Click an extension's name, in the search results or among the installed ones, to see its page where the code is. Esc or the × closes it.
+Click an extension's name, in the search results or among the installed ones, to see its page where the code is. Esc or the × closes it, as do opening a file or a folder and switching to another tab.
 
 - **Details** is its README, with its pictures. Links open in your browser.
 - **What it gives** lists what AtomaCode uses from it: its languages and their file endings, the languages it colours, its colour themes, snippets, language servers, formatters and tasks. Under **For VS Code only** it counts what it holds that AtomaCode doesn't run: its program code, commands, settings, debuggers and the like. Read this tab before installing an extension you know from VS Code: it says how much of it works here.

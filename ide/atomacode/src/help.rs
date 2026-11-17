@@ -124,15 +124,19 @@ impl Page {
         let mut switch = None;
         // The page's keys work when nothing has the keyboard, or one of its own buttons
         // has it (a heading clicked in the list): not while a field or a panel beside it
-        // (the terminal, the agent window) is being typed in.
+        // (the terminal, the agent window) is being typed in, and not while a sheet (an
+        // egui Modal: the trust question, Settings, …) is over the page. The sheets are
+        // drawn after the page, so without this the page would take their Esc first.
         let whole = ui.available_rect_before_wrap();
-        let keys = ui.memory(|m| m.focused()).is_none_or(|id| {
-            let ctx = ui.ctx();
-            !ctx.text_edit_focused()
-                && ctx
-                    .read_response(id)
-                    .is_some_and(|r| whole.contains_rect(r.rect))
-        });
+        let free = ui.memory(|m| m.is_above_modal_layer(ui.layer_id()));
+        let keys = free
+            && ui.memory(|m| m.focused()).is_none_or(|id| {
+                let ctx = ui.ctx();
+                !ctx.text_edit_focused()
+                    && ctx
+                        .read_response(id)
+                        .is_some_and(|r| whole.contains_rect(r.rect))
+            });
         Frame::NONE
             .fill(theme::BG_PANEL())
             .inner_margin(Margin::symmetric(24, 16))
@@ -254,7 +258,10 @@ impl Page {
             // shortcut: a link to neither page does nothing; both pages' links are tested.
             self.follow(&url);
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && ui.memory(|m| m.focused().is_none()) {
+        if free
+            && ui.input(|i| i.key_pressed(egui::Key::Escape))
+            && ui.memory(|m| m.focused().is_none())
+        {
             close = true;
         }
         close
@@ -363,6 +370,7 @@ mod tests {
         let update = out
             .platform_output
             .accesskit_update
+            .as_ref()
             .expect("AccessKit is on");
         let named: Vec<(egui::Role, &str)> = update
             .nodes
@@ -381,56 +389,64 @@ mod tests {
         }));
         assert!(named.contains(&(egui::Role::Button, "Where things are kept")));
 
-        // A click on the last heading in the list scrolls the page down to it.
-        let bounds = update
-            .nodes
-            .iter()
-            .find(|(_, n)| {
-                n.role() == egui::Role::Button && n.label() == Some("Where things are kept")
-            })
-            .and_then(|(_, n)| n.bounds())
-            .expect("the list's last entry");
-        let at = pos2(
-            ((bounds.x0 + bounds.x1) / 2.0) as f32,
-            ((bounds.y0 + bounds.y1) / 2.0) as f32,
-        );
-        let button = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        draw_in(
-            &ctx,
-            &mut page,
-            vec![egui::Event::PointerMoved(at), button(true)],
-        );
-        draw_in(&ctx, &mut page, vec![button(false)]);
-        for _ in 0..3 {
-            draw_in(&ctx, &mut page, vec![]);
-        }
-        let shown = |out: &egui::FullOutput| {
-            out.platform_output
-                .accesskit_update
-                .as_ref()
-                .unwrap()
+        // Where a node with this role and name is on screen: its top, or None when it isn't.
+        let top_of = |out: &egui::FullOutput, role, name| {
+            let update = out.platform_output.accesskit_update.as_ref().unwrap();
+            update
                 .nodes
                 .iter()
-                .any(|(_, n)| {
-                    n.role() == egui::Role::Heading && n.label() == Some("Where things are kept")
-                })
+                .find(|(_, n)| n.role() == role && n.label() == Some(name))
+                .and_then(|(_, n)| n.bounds())
+                .map(|b| b.y0 as f32)
         };
-        let (_, out) = draw_in(&ctx, &mut page, vec![]);
+        // Clicks a heading in the list and lets the page settle.
+        let click = |page: &mut Page, out: &egui::FullOutput, name| {
+            let update = out.platform_output.accesskit_update.as_ref().unwrap();
+            let bounds = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::Role::Button && n.label() == Some(name))
+                .and_then(|(_, n)| n.bounds())
+                .expect("the heading is in the list");
+            let at = pos2(
+                ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                ((bounds.y0 + bounds.y1) / 2.0) as f32,
+            );
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw_in(
+                &ctx,
+                page,
+                vec![egui::Event::PointerMoved(at), button(true)],
+            );
+            draw_in(&ctx, page, vec![button(false)]);
+            for _ in 0..3 {
+                draw_in(&ctx, page, vec![]);
+            }
+            draw_in(&ctx, page, vec![]).1
+        };
+
+        // A heading in the middle lands at the top of the page area, under the head with
+        // the pills (about 57 points high) and the text's 16-point margin (71 when written),
+        // not merely somewhere in view.
+        let middle = "Source control";
+        assert_eq!(top_of(&out, egui::Role::Heading, middle), None, "below");
+        let after = click(&mut page, &out, middle);
+        let top = top_of(&after, egui::Role::Heading, middle).expect("in view");
+        assert!((60.0..=85.0).contains(&top), "{middle} is at {top}");
+
+        // A click on the last heading in the list scrolls the page down to it.
+        let out = click(&mut page, &after, "Where things are kept");
+        let shown = |out: &egui::FullOutput| {
+            top_of(out, egui::Role::Heading, "Where things are kept").is_some()
+        };
         assert!(shown(&out), "the last heading is in view");
 
         // Home goes back to the top: the title is in view again, the last heading not.
-        let key = |key| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        };
         draw_in(&ctx, &mut page, vec![key(egui::Key::Home)]);
         let (_, out) = draw_in(&ctx, &mut page, vec![]);
         assert!(!shown(&out), "Home scrolls to the top");
@@ -447,6 +463,62 @@ mod tests {
         assert_eq!(page.doc(), Doc::GettingStarted);
         let (close, _) = draw(&mut page, vec![key(egui::Key::Escape)]);
         assert!(close, "Esc closes it");
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// While a sheet (an egui Modal, drawn after the page as in the app) is over the page,
+    /// Esc is the sheet's and the page's keys don't scroll it: on the first start, Esc for
+    /// "Not now" on the trust question leaves Getting started open.
+    #[test]
+    fn a_sheet_over_the_page_keeps_the_keys() {
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let mut page = Page::new(Doc::GettingStarted);
+        let frame = |page: &mut Page, events, sheet: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))),
+                events,
+                ..Default::default()
+            };
+            let mut close = false;
+            let mut esc = false;
+            let mut out = ctx.run_ui(input, |ui| {
+                close = page.ui(ui);
+                if sheet {
+                    let m = egui::Modal::new(egui::Id::unique("sheet")).show(ui.ctx(), |ui| {
+                        ui.label("Do you trust this folder?");
+                    });
+                    esc = m.should_close();
+                }
+            });
+            out.textures_delta.clear();
+            (close, esc)
+        };
+        frame(&mut page, vec![], true);
+        for k in [egui::Key::End, egui::Key::PageDown] {
+            frame(&mut page, vec![key(k)], true);
+            frame(&mut page, vec![], true);
+            assert_eq!(page.scroll.0, 0.0, "{k:?} is the sheet's");
+        }
+        let (close, esc) = frame(&mut page, vec![key(egui::Key::Escape)], true);
+        assert!(esc, "the sheet takes Esc");
+        assert!(!close, "the page stays open");
+        // The sheet gone, the page's keys are its own again.
+        frame(&mut page, vec![], false);
+        frame(&mut page, vec![key(egui::Key::End)], false);
+        frame(&mut page, vec![], false);
+        assert!(page.scroll.0 > 0.0);
+        let (close, _) = frame(&mut page, vec![key(egui::Key::Escape)], false);
+        assert!(close);
     }
 
     /// Getting started opens on the first start only: not with a settings file, not with a

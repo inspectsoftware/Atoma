@@ -6,7 +6,7 @@ AtomaCode is a code editor. This page shows the first things to do, one short pa
 
 AtomaCode works on a folder: the folder that holds your project's files.
 
-1. Click **OPEN FOLDER** in the middle of the window, or press Ctrl+O, or choose **File › Open folder**.
+1. Click **OPEN FOLDER** on the left, under **NO FOLDER** (it is also in the middle of the window when no page like this one is open), or press Ctrl+O, or choose **File › Open folder**.
 2. Pick the folder and confirm.
 3. Its files are listed on the left, under **Files**. Click a file to open it.
 

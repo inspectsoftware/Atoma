@@ -259,6 +259,8 @@ pub struct App {
     ext_page: Option<crate::ext_page::Page>,
     /// A help page (§4.32), shown in the place of the code; it and `ext_page` take turns.
     help: Option<crate::help::Page>,
+    /// The active tab as `central` last saw it: when it changes, either page closes.
+    page_tab: Option<usize>,
     /// The Output channel shown: 0 AtomaCode (the default), 1 rustudio, then the agents' channels.
     channel: usize,
     /// The agents (§4.26, §4.35) and their window (ADR 0022): whether it is open, the size
@@ -447,6 +449,7 @@ impl App {
             registry: crate::openvsx::Registry::new(&ctx),
             ext_page: None,
             help: None,
+            page_tab: None,
             channel: 0,
             agent: AgentPanel::new(),
             show_agent: false,
@@ -2085,6 +2088,9 @@ impl App {
             }
         }
         self.editors.root = Some(root.clone());
+        // The folder takes the place a help page or an extension's page had, as a file does.
+        self.help = None;
+        self.ext_page = None;
         // Questions about the old folder's thread go: their answers would act on the new one.
         self.confirm_worktree = None;
         self.confirm_reject = None;
@@ -4688,6 +4694,13 @@ impl App {
     }
 
     fn central(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // Another tab made the active one (Ctrl+Tab, a new file, a tab closed) closes a page
+        // over the code, which would hide it.
+        let tab = self.editors.active;
+        if std::mem::replace(&mut self.page_tab, tab) != tab {
+            self.help = None;
+            self.ext_page = None;
+        }
         // A help page (§4.32) takes the place of the code, with or without a folder.
         if let Some(page) = &mut self.help {
             self.caret = None;

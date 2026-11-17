@@ -208,7 +208,10 @@ impl Page {
                         }
                     });
             });
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && ui.memory(|m| m.focused().is_none()) {
+        // Not while a sheet (an egui Modal, drawn after the page) is over it: Esc is the sheet's.
+        if ui.input(|i| i.key_pressed(egui::Key::Escape))
+            && ui.memory(|m| m.focused().is_none() && m.is_above_modal_layer(ui.layer_id()))
+        {
             action = Some(Action::ClosePage);
         }
         action
