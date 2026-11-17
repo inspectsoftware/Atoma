@@ -9,6 +9,10 @@ Status: pre-development (Phase 0: research and architecture). See [docs/STATUS.m
 
 Not to be confused with `AtomaAISuite/`, a separate product (a shared AI-memory brain) that sits next to this repo in the same folder.
 
+## AtomaCode
+
+New to AtomaCode? Start with [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md), then the [user guide](docs/USER_GUIDE.md). Both are built into the app too: **Help › Getting started** and **Help › User guide**.
+
 ## Licence
 
 The code and the docs are under the [MIT licence](LICENSE).

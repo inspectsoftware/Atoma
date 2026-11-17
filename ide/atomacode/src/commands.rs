@@ -128,6 +128,9 @@ pub enum Command {
     /// ADR 0020: unpack a `.vsix` file into the extensions folder.
     InstallVsix,
     ShowExtensions,
+    /// The help pages built into the program (§4.32), in the place of the code.
+    HelpGettingStarted,
+    HelpUserGuide,
 }
 
 /// The menu bar (§4.32): each menu's title and its commands, `None` for a separator. The
@@ -283,8 +286,11 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
         (
             "Help",
             &[
-                Some(Palette),
+                Some(HelpGettingStarted),
+                Some(HelpUserGuide),
                 Some(OpenKeymap),
+                None,
+                Some(Palette),
                 None,
                 Some(RestartLanguageServer),
                 Some(DownloadDefinitions),
@@ -475,6 +481,18 @@ pub const COMMANDS: &[Entry] = &[
         command: Command::OpenKeymap,
         id: "open_keymap",
         title: "Open keyboard shortcuts",
+        keys: &[],
+    },
+    Entry {
+        command: Command::HelpGettingStarted,
+        id: "help_getting_started",
+        title: "Help: Getting started",
+        keys: &[],
+    },
+    Entry {
+        command: Command::HelpUserGuide,
+        id: "help_user_guide",
+        title: "Help: User guide",
         keys: &[],
     },
     Entry {
@@ -1931,6 +1949,34 @@ mod tests {
                 assert!(!entry(*c).title.is_empty());
             }
         }
+    }
+
+    /// The help pages (user study item help-01): first in the Help menu, before the
+    /// keyboard shortcuts, by their ids in the registry, and found in the palette.
+    #[test]
+    fn the_help_pages_are_in_the_help_menu_and_the_palette() {
+        let (_, help) = MENUS
+            .iter()
+            .find(|(t, _)| *t == "Help")
+            .expect("a Help menu");
+        assert_eq!(
+            help[..3],
+            [
+                Some(Command::HelpGettingStarted),
+                Some(Command::HelpUserGuide),
+                Some(Command::OpenKeymap)
+            ]
+        );
+        for (id, c) in [
+            ("help_getting_started", Command::HelpGettingStarted),
+            ("help_user_guide", Command::HelpUserGuide),
+        ] {
+            let found = COMMANDS.iter().find(|e| e.id == id).map(|e| e.command);
+            assert_eq!(found, Some(c));
+        }
+        assert!(fuzzy("getting started", entry(Command::HelpGettingStarted).title).is_some());
+        assert!(fuzzy("guide", entry(Command::HelpUserGuide).title).is_some());
+        assert!(fuzzy("help", entry(Command::HelpUserGuide).title).is_some());
     }
 
     #[test]

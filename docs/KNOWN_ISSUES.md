@@ -147,6 +147,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Open file has no default shortcut.** Ctrl+O stays Open folder, as before. `keymap.toml` can bind `open_file`.
 - **The Recycle Bin delete is tested by hand only** (`fileops.rs`, ignored test `trash_removes_the_file`). It passed on Windows 10 19044 on 2026-11-14. macOS and Linux run it only if someone runs the ignored test.
 - **The Edit menu's Undo, Redo, Cut, Copy, Paste and Select all act on the code view** (M16a), whatever had the focus: a text field, the terminal or the agent panel keeps its own keys for them.
+- **The help pages (Getting started, User guide; user study item help-01):**
+  - **A link to any file other than the two pages does nothing** (`help.rs`, `shortcut:`). Neither page has one today; a test follows every link in both.
+  - **The pages have no find.** The heading list and PageUp, PageDown, Home and End are the way around a page.
+  - **A change of light or dark while a page shows lays it out again,** and the scroll offset then lands near, not exactly at, the same place (as on an extension's page).
+  - **Getting started opens by itself only when AtomaCode starts with no folder.** Started on a folder the first time (a folder argument), it doesn't open by itself then or later; the Help menu and the empty states still have it.
+  - **The menu items read `Help: Getting started` and `Help: User guide`,** the registry titles, as the Git menu's `Git: Fetch` does.
 
 ## AtomaCode search, Go to file and layout v2 (ADR 0008)
 

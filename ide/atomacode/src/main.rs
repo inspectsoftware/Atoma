@@ -32,6 +32,7 @@ mod fonts;
 mod format;
 mod git;
 mod grammar;
+mod help;
 mod icons;
 mod index;
 mod intel;

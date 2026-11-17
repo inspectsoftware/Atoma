@@ -2,6 +2,8 @@
 
 AtomaCode is an editor for the Luau files of a rustudio project, with AI agents built in. This guide covers what to install first, how to set it up, and where its settings live.
 
+New to AtomaCode? Start with [Getting started](GETTING_STARTED.md). Both pages are built into AtomaCode: **Help › Getting started** and **Help › User guide** open them in place of the code, with their headings listed on the left; a link to the other page opens it there, and a link to the web opens in your browser. Esc or the × closes the page.
+
 ## Before you start
 
 | You need | For | How to get it |

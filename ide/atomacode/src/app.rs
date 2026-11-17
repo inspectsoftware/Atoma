@@ -257,6 +257,8 @@ pub struct App {
     registry: crate::openvsx::Registry,
     /// An extension's own page (ADR 0020 decision 13), shown in the place of the code.
     ext_page: Option<crate::ext_page::Page>,
+    /// A help page (§4.32), shown in the place of the code; it and `ext_page` take turns.
+    help: Option<crate::help::Page>,
     /// The Output channel shown: 0 AtomaCode (the default), 1 rustudio, then the agents' channels.
     channel: usize,
     /// The agents (§4.26, §4.35) and their window (ADR 0022): whether it is open, the size
@@ -444,6 +446,7 @@ impl App {
             ext_view: Default::default(),
             registry: crate::openvsx::Registry::new(&ctx),
             ext_page: None,
+            help: None,
             channel: 0,
             agent: AgentPanel::new(),
             show_agent: false,
@@ -545,6 +548,9 @@ impl App {
         });
         if let Some(dir) = folder {
             app.open_folder(dir, &ctx);
+        } else if crate::help::first_start(app.config.as_deref(), app.state.as_deref()) {
+            // The very first start: Getting started, once (user study item help-01).
+            app.show_help(crate::help::Doc::GettingStarted);
         }
         app
     }
@@ -2120,8 +2126,9 @@ impl App {
 
     fn open_file(&mut self, path: &Path) {
         self.tree_focus = false;
-        // The file takes the place an extension's page had.
+        // The file takes the place an extension's page or a help page had.
         self.ext_page = None;
+        self.help = None;
         if let Err(e) = self.editors.open(path) {
             let error = !e.contains("not UTF-8 text");
             self.set_status(e, error);
@@ -3451,6 +3458,8 @@ impl App {
                 self.show_side = true;
                 self.side_tab = EXT_VIEW;
             }
+            Command::HelpGettingStarted => self.show_help(crate::help::Doc::GettingStarted),
+            Command::HelpUserGuide => self.show_help(crate::help::Doc::UserGuide),
             Command::TriggerSuggest => self.intel.complete(&mut self.lsp, &self.editors),
             Command::ShowHover => self.intel.hover_at_caret(&mut self.lsp, &self.editors),
             Command::GoToDefinition => {
@@ -4657,16 +4666,36 @@ impl App {
                 }
                 None => self.set_status("There is no state folder on this system.", true),
             },
-            Action::Show(Source::Installed(e)) => self.ext_page = Some(Page::installed(&e)),
+            Action::Show(Source::Installed(e)) => {
+                self.help = None;
+                self.ext_page = Some(Page::installed(&e));
+            }
             Action::Show(Source::Found(found)) => {
                 self.registry.page(&found);
+                self.help = None;
                 self.ext_page = Some(Page::found(found));
             }
             Action::ClosePage => self.ext_page = None,
         }
     }
 
+    /// Shows a help page (§4.32) in the place of the code, instead of an extension's page.
+    fn show_help(&mut self, doc: crate::help::Doc) {
+        self.ext_page = None;
+        if self.help.as_ref().is_none_or(|p| p.doc() != doc) {
+            self.help = Some(crate::help::Page::new(doc));
+        }
+    }
+
     fn central(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        // A help page (§4.32) takes the place of the code, with or without a folder.
+        if let Some(page) = &mut self.help {
+            self.caret = None;
+            if page.ui(ui) {
+                self.help = None;
+            }
+            return;
+        }
         // An extension's page (§4.33) takes the place of the code, with or without a folder.
         if let Some(page) = &mut self.ext_page {
             self.caret = None;
@@ -4927,7 +4956,7 @@ impl App {
     /// folder) adds the wordmark and the Open folder button.
     fn hero(&mut self, ui: &mut Ui, ctx: &egui::Context, big: bool) {
         let avail = ui.available_rect_before_wrap();
-        let (mark, content_h) = if big { (96.0, 330.0) } else { (64.0, 210.0) };
+        let (mark, content_h) = if big { (96.0, 362.0) } else { (64.0, 242.0) };
         let top = avail.top() + ((avail.height() - content_h) * 0.5).max(16.0);
         let mark_rect = egui::Rect::from_center_size(
             egui::pos2(avail.center().x, top + mark / 2.0),
@@ -5032,6 +5061,14 @@ impl App {
                     .font(theme::ui_font(theme::CAPTION))
                     .color(theme::TEXT_MUTED()),
             );
+        }
+        // Help for someone new (user study item help-01), in both heroes.
+        ui.add_space(16.0);
+        let link = ui
+            .link(RichText::new("Getting started").color(theme::LINK()))
+            .on_hover_text("How to open a folder, run your code and get help");
+        if link.clicked() {
+            self.run(Command::HelpGettingStarted, ctx);
         }
     }
 

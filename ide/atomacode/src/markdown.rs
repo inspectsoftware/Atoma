@@ -68,6 +68,8 @@ struct Block {
     image: Option<Image>,
     /// A rich view's links: the chars of `job.text` each covers, and where it goes.
     links: Vec<(std::ops::Range<usize>, String)>,
+    /// A heading's level, 1 to 6.
+    heading: Option<u8>,
 }
 
 impl Block {
@@ -81,8 +83,24 @@ impl Block {
             code: String::new(),
             image: None,
             links: Vec::new(),
+            heading: None,
         }
     }
+}
+
+/// A heading's anchor as GitHub makes it: lower case, spaces as `-`, and only letters,
+/// digits, `-` and `_` kept (`An extension's page` is `an-extensions-page`).
+pub fn slug(heading: &str) -> String {
+    heading
+        .trim()
+        .chars()
+        .filter_map(|c| match c {
+            ' ' => Some('-'),
+            c if c.is_alphanumeric() || c == '-' || c == '_' => Some(c),
+            _ => None,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// A piece of the HTML inside a document.
@@ -215,6 +233,11 @@ fn is_badge(url: &str) -> bool {
     .any(|b| lower.contains(b))
 }
 
+/// An address a browser takes.
+fn is_web(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
 /// The inline styles in effect.
 #[derive(Clone, Copy, Default)]
 struct Style {
@@ -247,7 +270,8 @@ fn format(style: Style, code: bool) -> TextFormat {
 
 /// Parses `text` into blocks. Also returns where each top-level block starts: (byte offset in
 /// `text`, index of its first block). `rich` keeps pictures and links and reads HTML.
-fn parse(text: &str, rich: bool) -> (Vec<Block>, Vec<(usize, usize)>) {
+/// `local` keeps a rich view's links that aren't to the web too, for its owner to follow.
+fn parse(text: &str, rich: bool, local: bool) -> (Vec<Block>, Vec<(usize, usize)>) {
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut blocks: Vec<Block> = Vec::new();
     let mut tops = Vec::new();
@@ -341,12 +365,15 @@ fn parse(text: &str, rich: bool) -> (Vec<Block>, Vec<(usize, usize)>) {
                     }
                     Tag::Heading { level, .. } => {
                         style.heading = Some(level);
-                        cur = Some(Block::new(
-                            Kind::Text,
-                            indent(&lists, quotes),
-                            quotes > 0,
-                            marker.take(),
-                        ));
+                        cur = Some(Block {
+                            heading: Some(level as u8),
+                            ..Block::new(
+                                Kind::Text,
+                                indent(&lists, quotes),
+                                quotes > 0,
+                                marker.take(),
+                            )
+                        });
                     }
                     Tag::CodeBlock(_) => {
                         cells = 0;
@@ -460,10 +487,9 @@ fn parse(text: &str, rich: bool) -> (Vec<Block>, Vec<(usize, usize)>) {
                     TagEnd::Link if rich => {
                         style.link = false;
                         // Only an address a browser takes; a place inside the document
-                        // or its repository is not one.
-                        let web = |u: &str| u.starts_with("https://") || u.starts_with("http://");
+                        // or its repository is not one, unless the owner follows those.
                         if let (Some((from, url)), Some(b)) = (link.take(), &mut cur)
-                            && web(&url)
+                            && (local || is_web(&url))
                         {
                             let to = b.job.text.chars().count();
                             b.links.push((from.min(to)..to, url));
@@ -579,6 +605,13 @@ pub struct Markdown {
     heights: Vec<f32>,
     /// Pictures are shown, links open, and HTML is read ([`Markdown::rich`]).
     rich: bool,
+    /// Links that aren't to the web are kept, and a click on one is handed to the owner
+    /// ([`Markdown::with_local_links`]).
+    local: bool,
+    /// A local link clicked, until the owner takes it.
+    followed: Option<String>,
+    /// The block to scroll to the top of the view on the next draw.
+    jump: Option<usize>,
     /// The print the blocks' colours are from (`theme::generation`), once drawn.
     generation: Option<u64>,
 }
@@ -602,8 +635,45 @@ impl Markdown {
         m
     }
 
+    /// A rich view whose links to its own headings and to the pages beside it are kept: a
+    /// click on one is handed to the owner ([`Markdown::take_followed`]), not the browser.
+    pub fn with_local_links(text: &str) -> Self {
+        let mut m = Markdown {
+            rich: true,
+            local: true,
+            ..Default::default()
+        };
+        m.push_str(text);
+        m
+    }
+
     pub fn text(&self) -> &str {
         &self.source
+    }
+
+    /// The headings, in order: their block, level (1 to 6) and text.
+    pub fn headings(&self) -> impl Iterator<Item = (usize, u8, &str)> {
+        let blocks = self.blocks.iter().enumerate();
+        blocks.filter_map(|(i, b)| Some((i, b.heading?, b.job.text.as_str())))
+    }
+
+    /// The block of the heading whose anchor ([`slug`]) is `anchor`.
+    pub fn anchor(&self, anchor: &str) -> Option<usize> {
+        let mut headings = self.headings();
+        headings
+            .find(|(_, _, text)| slug(text) == anchor)
+            .map(|(i, ..)| i)
+    }
+
+    /// Scrolls block `block` (a heading from [`Markdown::headings`]) to the top of the view
+    /// on the next draw.
+    pub fn jump_to(&mut self, block: usize) {
+        self.jump = Some(block);
+    }
+
+    /// The local link clicked since the last call ([`Markdown::with_local_links`]).
+    pub fn take_followed(&mut self) -> Option<String> {
+        self.followed.take()
     }
 
     /// Appends streamed text. Only the last two top-level blocks are parsed again: new text
@@ -616,7 +686,7 @@ impl Markdown {
         let keep = self.tops.len().saturating_sub(2);
         let (from_byte, from_block) = self.tops.get(keep).copied().unwrap_or((0, 0));
         self.source.push_str(s);
-        let (blocks, tops) = parse(&self.source[from_byte..], self.rich);
+        let (blocks, tops) = parse(&self.source[from_byte..], self.rich, self.local);
         self.tops.truncate(keep);
         self.tops.extend(
             tops.into_iter()
@@ -671,15 +741,32 @@ impl Markdown {
             let source = std::mem::take(&mut self.source);
             *self = Markdown {
                 rich: self.rich,
+                local: self.local,
+                jump: self.jump,
                 ..Default::default()
             };
             self.push_str(&source);
         }
         self.generation = Some(now);
         let width = ui.available_width();
+        let jump = self.jump.take().filter(|&j| j < self.blocks.len());
+        if let Some(j) = jump {
+            // The blocks above it at their real heights, so it lands where it is.
+            for i in 0..j {
+                if matches!(self.blocks[i].kind, Kind::Text | Kind::Code) {
+                    self.layout(ui, i, width);
+                }
+            }
+        }
         let gaps = GAP * self.blocks.len().saturating_sub(1) as f32;
         let total: f32 = self.heights.iter().sum::<f32>() + gaps;
         let (rect, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
+        if let Some(j) = jump {
+            let top = rect.top() + self.heights[..j].iter().sum::<f32>() + GAP * j as f32;
+            let at = Rect::from_min_size(pos2(rect.left(), top), vec2(width, self.heights[j]));
+            let now = egui::style::ScrollAnimation::none();
+            ui.scroll_to_rect_animation(at, Some(egui::Align::Min), now);
+        }
         let clip = ui.clip_rect();
         let mut y = rect.top();
         let mut moved = false;
@@ -703,7 +790,12 @@ impl Markdown {
                     let g = self.layout(ui, i, width);
                     moved |= (self.heights[i] - h).abs() > 0.5;
                     self.paint(ui, i, rect, y, g.clone());
-                    self.links(ui, i, rect, y, &g);
+                    if self.rich {
+                        self.read_aloud(ui, i, rect, y);
+                    }
+                    if let Some(url) = self.links(ui, i, rect, y, &g) {
+                        self.followed = Some(url);
+                    }
                 }
             }
             y += self.heights[i] + GAP;
@@ -743,37 +835,55 @@ impl Markdown {
         }
     }
 
-    /// A rich view's links in block `i`: the hand and the address over one, and a click
-    /// opens it in the browser.
-    fn links(&self, ui: &Ui, i: usize, rect: Rect, y: f32, g: &Galley) {
+    /// Gives a rich view's block `i` to screen readers: its text, as a heading or a label.
+    fn read_aloud(&self, ui: &Ui, i: usize, rect: Rect, y: f32) {
+        let b = &self.blocks[i];
+        let area = Rect::from_min_size(
+            pos2(rect.left() + self.left(i), y),
+            vec2(rect.width() - self.left(i), self.heights[i]),
+        );
+        let resp = ui.interact(area, ui.scope_id().with(("block", i)), Sense::hover());
+        let role = if b.heading.is_some() {
+            egui::Role::Heading
+        } else {
+            egui::Role::Label
+        };
+        resp.widget_info(|| egui::WidgetInfo::labeled(role, true, b.job.text.as_str()));
+    }
+
+    /// A rich view's links in block `i`: the hand and the address over one. A click opens a
+    /// web link in the browser, and returns any other one (kept only with local links).
+    fn links(&self, ui: &Ui, i: usize, rect: Rect, y: f32, g: &Galley) -> Option<String> {
         let b = &self.blocks[i];
         if b.links.is_empty() {
-            return;
+            return None;
         }
         let pad = if b.kind == Kind::Code { CODE_PAD } else { 0.0 };
         let origin = pos2(rect.left() + self.left(i) + pad, y + pad);
         let area = Rect::from_min_size(origin, g.size());
         let resp = ui.interact(area, ui.scope_id().with(("link", i)), Sense::click());
-        let Some(at) = resp.hover_pos() else {
-            return;
-        };
+        let at = resp.hover_pos()?;
         let cursor = g.cursor_from_pos(at - origin);
         // The nearest char is not under the pointer past the end of a line.
         let near = g.pos_from_cursor(cursor).translate(origin.to_vec2());
         if (near.center().x - at.x).abs() > 12.0 {
-            return;
+            return None;
         }
-        if let Some((_, url)) = b
+        let (_, url) = b
             .links
             .iter()
-            .find(|(chars, _)| chars.contains(&cursor.index.0))
-        {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            if resp.clicked() {
+            .find(|(chars, _)| chars.contains(&cursor.index.0))?;
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let mut followed = None;
+        if resp.clicked() {
+            if is_web(url) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            } else {
+                followed = Some(url.clone());
             }
-            resp.on_hover_text(url);
         }
+        resp.on_hover_text(url);
+        followed
     }
 }
 
