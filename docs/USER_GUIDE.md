@@ -290,6 +290,8 @@ args = ["run", "${file}"]                      # the open file
 - A failing step stops the rest of its chain.
 - Several tasks can run at the same time. The same task can't be started twice.
 - `${input:Label}` asks you for a value before the task starts, and remembers your last answer until AtomaCode closes. `${file}` is the open file's path. Both work in `command`, `program`, `args`, `cwd` and `env` values.
+- In a `command`, `${file}` is quoted for your shell, so a path with spaces or quotes stays one word: write `python ${file}`, with no quotes of your own (quotes right around it are dropped). Under cmd a path with `"`, `%` or `!` in it is refused. An `${input:Label}` answer goes into a `command` as you typed it, so quote it yourself if it needs quotes.
+- On Windows a program that is a batch file (`.bat` or `.cmd`, such as `mvn` or `gradle`) can't be given an argument with `& | < > ^ % !` in it: the task stops and says which argument.
 - Tasks run only in a trusted folder. In another one, AtomaCode asks whether you trust it.
 - An extension can give a problem matcher: name it as `problem_matcher = "$name"`. An extension can also offer tasks, which follow the folder's own in the list once you allowed them in the Extensions view.
 

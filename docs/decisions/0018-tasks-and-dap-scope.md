@@ -23,7 +23,7 @@
    - **Options:** `cwd`, relative to the folder; `depends_on`; `background`; `default`, the task Ctrl+Shift+B runs;
    - **`problem_matcher`:** `"luau"` (luau-lsp analyze), `"selene"` (`--display-style=quiet`), `"generic"` (`path:line:col: severity: message`), or a regex table with capture-group numbers.
    - **Checks:** the file is checked as a whole: unknown fields, duplicate names, unknown dependencies, cycles, and unknown matchers or bad regexes are errors, with the file named.
-3. **Each step runs in its own terminal tab,** as the terminal's process: the program, or the shell with `-Command`, `/c` or `-c`.
+3. **Each step runs in its own terminal tab,** as the terminal's process: the program, or the shell with `-Command`, `/c` or `-c` (cmd gets `/s /c "line"` since 2026-11-18: ADR 0021 decision 4, amended).
    - When it exits, its scrollback goes through the matcher, and the findings replace that task's earlier ones in Problems: `Lsp::set_external`, shown in the Problems tab, the gutter and MCP `get_diagnostics`.
    - **Sequence:** dependencies run first, in order. A non-zero exit stops the chain. A `background` step is started and not waited for.
 4. **Tasks run programs,** so a folder's tasks run only when the folder is trusted (ADR 0007). Otherwise the status bar says how to trust it.

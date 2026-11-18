@@ -151,7 +151,7 @@ fn input() -> Regex {
 }
 
 /// What `steps` need before they run (ADR 0021 decision 4): the labels of their
-/// `${input:Label}` placeholders, each once and in order, and whether one names ``.
+/// `${input:Label}` placeholders, each once and in order, and whether one names `${file}`.
 pub fn asks(steps: &[Task]) -> (Vec<String>, bool) {
     let re = input();
     let (mut labels, mut file): (Vec<String>, bool) = (Vec::new(), false);
@@ -168,11 +168,23 @@ pub fn asks(steps: &[Task]) -> (Vec<String>, bool) {
     (labels, file)
 }
 
+/// Marks the open file's path in a `command` until [`spec`] quotes it for the shell. A NUL
+/// is in no path and can't be typed as an answer.
+const MARK: char = '\0';
+
 /// Puts the open file's path and the answers in place of the placeholders. A placeholder
 /// with no answer stays. An answer is put in as it is: text inside it is not replaced again.
+/// In a `command` the path is marked ([`MARK`]), with the quotes the user put around
+/// `${file}` dropped, and [`spec`] quotes it for the shell that runs the line.
 pub fn fill(steps: &mut [Task], answers: &[(String, String)], file: Option<&Path>) {
     let re = input();
     for t in steps {
+        if let (Some(f), Some(c)) = (file, t.command.as_mut()) {
+            let marked = format!("{MARK}{}{MARK}", f.to_string_lossy());
+            for placeholder in ["'${file}'", "\"${file}\"", "${file}"] {
+                *c = c.replace(placeholder, &marked);
+            }
+        }
         each_text(t, |s| {
             if let Some(f) = file {
                 *s = s.replace("${file}", &f.to_string_lossy());
@@ -917,20 +929,66 @@ fn is_batch(program: &Path) -> bool {
     cfg!(windows) && matches!(ext.as_deref(), Some("bat" | "cmd"))
 }
 
-/// A PowerShell line that calls `program` with `args`, each word in single quotes: nothing
-/// inside them is read as PowerShell.
+/// `word` in PowerShell's single quotes: nothing inside them is read as PowerShell. A quote
+/// in it is doubled, also the typographic ones PowerShell takes for `'`.
+fn ps_quote(word: &str) -> String {
+    let mut out = String::from('\'');
+    for c in word.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+/// A PowerShell line that calls `program` with `args`, each word in single quotes.
 fn call_line(program: &str, args: &[String]) -> String {
     std::iter::once(program)
         .chain(args.iter().map(String::as_str))
         .fold("&".to_owned(), |line, word| {
-            format!("{line} '{}'", word.replace('\'', "''"))
+            format!("{line} {}", ps_quote(word))
         })
 }
 
-/// What the terminal runs for `task`: the program, or `shell` running the command line. A
-/// program that is a batch file (`mvn`, `gradle`, `kotlinc` and npm's tools on Windows) is
-/// called from PowerShell.
-pub fn spec(task: &Task, shell: &ShellSpec) -> ShellSpec {
+/// A sign as an error message names it.
+fn sign_name(c: char) -> String {
+    if c == '\n' || c == '\r' {
+        "a line break".to_owned()
+    } else {
+        c.to_string()
+    }
+}
+
+/// `path` as one word of a line for `shell` (its program's name, lower case, no extension).
+/// cmd can't keep `"`, `%` or `!` in a word, nor a line break: such a path is refused.
+fn quote_path(path: &str, shell: &str) -> Result<String, String> {
+    Ok(match shell {
+        "pwsh" | "powershell" => ps_quote(path),
+        "cmd" => {
+            if let Some(sign) = path.chars().find(|c| "\"%!\r\n".contains(*c)) {
+                let name = Path::new(path).file_name().unwrap_or_default();
+                return Err(format!(
+                    "cmd can't take a path with {} in it: rename {} or its folder.",
+                    sign_name(sign),
+                    name.to_string_lossy()
+                ));
+            }
+            format!("\"{path}\"")
+        }
+        // In fish's single quotes `\` escapes `'` and `\`.
+        "fish" => format!("'{}'", path.replace('\\', r"\\").replace('\'', r"\'")),
+        _ => format!("'{}'", path.replace('\'', r"'\''")),
+    })
+}
+
+/// What the terminal runs for `task`: the program, or `shell` running the command line,
+/// with the open file's path ([`fill`]) quoted for that shell. A program that is a batch file
+/// (`mvn`, `gradle`, `kotlinc` and npm's tools on Windows) is called from PowerShell, and
+/// refused an argument that cmd.exe, which runs it, would read as its own signs. cmd is given
+/// `/s /c "line"`, which the terminal passes to it as it is.
+pub fn spec(task: &Task, shell: &ShellSpec) -> Result<ShellSpec, String> {
     let name = Path::new(&shell.program)
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
@@ -940,6 +998,17 @@ pub fn spec(task: &Task, shell: &ShellSpec) -> ShellSpec {
     let line = match &task.program {
         Some(p) => match crate::proc::find(p).filter(|found| is_batch(found)) {
             Some(batch) => {
+                let bad = task.args.iter().find_map(|a| {
+                    let sign = a.chars().find(|c| "&|<>^%!\r\n".contains(*c));
+                    sign.map(|s| (a, s))
+                });
+                if let Some((arg, sign)) = bad {
+                    let file = batch.file_name().unwrap_or_default().to_string_lossy();
+                    return Err(format!(
+                        "{file} is a batch file, which can't take an argument with {} in it: {arg}",
+                        sign_name(sign)
+                    ));
+                }
                 if !powershell {
                     program = first_found(&["pwsh", "powershell"]).to_owned();
                     powershell = true;
@@ -947,25 +1016,43 @@ pub fn spec(task: &Task, shell: &ShellSpec) -> ShellSpec {
                 call_line(&batch.to_string_lossy(), &task.args)
             }
             None => {
-                return ShellSpec {
+                return Ok(ShellSpec {
                     program: p.clone(),
                     args: task.args.clone(),
-                };
+                });
             }
         },
         None => task.command.clone().unwrap_or_default(),
     };
+    // A line that starts with a quoted path is a string to PowerShell: `&` runs it.
+    let line = match line.trim_start() {
+        l if powershell && l.starts_with(MARK) => format!("& {l}"),
+        _ => line,
+    };
+    let kind = if powershell { "powershell" } else { &name };
+    let mut filled = String::new();
+    for (i, part) in line.split(MARK).enumerate() {
+        match i % 2 {
+            1 => filled.push_str(&quote_path(part, kind)?),
+            _ => filled.push_str(part),
+        }
+    }
     let args = match name.as_str() {
         _ if powershell => vec![
             "-NoLogo".into(),
             "-NoProfile".into(),
             "-Command".into(),
-            line,
+            filled,
         ],
-        "cmd" => vec!["/d".into(), "/c".into(), line],
-        _ => vec!["-c".into(), line],
+        "cmd" => vec![
+            "/d".into(),
+            "/s".into(),
+            "/c".into(),
+            format!("\"{filled}\""),
+        ],
+        _ => vec!["-c".into(), filled],
     };
-    ShellSpec { program, args }
+    Ok(ShellSpec { program, args })
 }
 
 /// A chain being run: what was asked for, the steps left, and the step whose terminal is
@@ -1165,8 +1252,8 @@ impl Runner {
                 },
             };
             let cwd = run.dir.join(task.cwd.as_deref().unwrap_or("."));
-            let started =
-                terminals.start_task(&task.name, &spec(&task, &shell), Some(&cwd), &task.env);
+            let started = spec(&task, &shell)
+                .and_then(|s| terminals.start_task(&task.name, &s, Some(&cwd), &task.env));
             let id = match started {
                 Ok(id) => id,
                 Err(e) => {
@@ -1495,6 +1582,7 @@ depends_on = ["build"]
             program: p.into(),
             args: vec![],
         };
+        let spec = |t: &Task, s: &ShellSpec| spec(t, s).unwrap();
         // A program that isn't found, or isn't a batch file, is started as it is.
         assert_eq!(spec(&t(None, Some("rojo")), &shell("pwsh")).args, ["a"]);
         assert_eq!(spec(&t(None, Some("rojo")), &shell("pwsh")).program, "rojo");
@@ -1508,12 +1596,107 @@ depends_on = ["build"]
         );
         assert_eq!(
             spec(&t(Some("echo hi"), None), &shell("cmd.exe")).args,
-            ["/d", "/c", "echo hi"]
+            ["/d", "/s", "/c", "\"echo hi\""]
         );
         assert_eq!(
             spec(&t(Some("echo hi"), None), &shell("/bin/zsh")).args,
             ["-c", "echo hi"]
         );
+    }
+
+    /// `${file}` in a `command` is one word for the shell that runs the line; elsewhere it is
+    /// the path as it is.
+    #[test]
+    fn the_open_file_is_quoted_for_the_shell() {
+        let line = |command: &str, file: &str, shell: &str| -> Result<String, String> {
+            let mut steps = vec![made("t", "", &[], None)];
+            (steps[0].program, steps[0].command) = (None, Some(command.to_owned()));
+            steps[0].args = vec!["${file}".into()];
+            fill(&mut steps, &[], Some(Path::new(file)));
+            // Not quoted where it is one argument already.
+            assert_eq!(steps[0].args, [file]);
+            let shell = ShellSpec {
+                program: shell.into(),
+                args: vec![],
+            };
+            spec(&steps[0], &shell).map(|s| s.args.last().unwrap().clone())
+        };
+        let odd = "C:/My Code/it's $HOME; calc.py";
+        for ps in [
+            "pwsh",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        ] {
+            assert_eq!(
+                line("python ${file} -v", odd, ps).unwrap(),
+                "python 'C:/My Code/it''s $HOME; calc.py' -v"
+            );
+            // At the start it is a string to PowerShell: `&` runs it.
+            assert_eq!(
+                line("  ${file} -v", "C:/a b/x.ps1", ps).unwrap(),
+                "& 'C:/a b/x.ps1' -v"
+            );
+            // The quotes the user wrote are dropped, not doubled.
+            for quoted in ["python '${file}'", "python \"${file}\""] {
+                assert_eq!(line(quoted, odd, ps), line("python ${file}", odd, ps));
+            }
+            // PowerShell reads the typographic single quotes as `'`.
+            assert_eq!(
+                line("type ${file}", "C:/é/a\u{2019};calc.txt", ps).unwrap(),
+                "type 'C:/é/a\u{2019}\u{2019};calc.txt'"
+            );
+        }
+        assert_eq!(
+            line("python ${file}", "C:/My Code/it's & $x.py", "cmd.exe").unwrap(),
+            "\"python \"C:/My Code/it's & $x.py\"\""
+        );
+        for bad in ["C:/a%PATH%.py", "C:/a!b.py", "C:/a\"b.py"] {
+            let e = line("python ${file}", bad, "cmd").unwrap_err();
+            assert!(e.starts_with("cmd can't take a path with"), "{e}");
+        }
+        for sh in ["/bin/sh", "/usr/bin/bash", "zsh"] {
+            assert_eq!(
+                line("python3 '${file}'", odd, sh).unwrap(),
+                r"python3 'C:/My Code/it'\''s $HOME; calc.py'"
+            );
+        }
+        assert_eq!(
+            line("python3 ${file}", r"/p/it's a\b.py", "/usr/bin/fish").unwrap(),
+            r"python3 '/p/it\'s a\\b.py'"
+        );
+        // An answer that names `${file}` stays as typed.
+        let mut steps = vec![made("t", "", &[], None)];
+        (steps[0].program, steps[0].command) = (None, Some("echo ${input:X}".to_owned()));
+        fill(
+            &mut steps,
+            &[("X".into(), "${file}".into())],
+            Some(Path::new("/a")),
+        );
+        assert_eq!(steps[0].command.as_deref(), Some("echo ${file}"));
+    }
+
+    /// A program that is a batch file is refused an argument cmd.exe would read as its own.
+    #[test]
+    fn a_batch_program_refuses_cmds_signs() {
+        if !cfg!(windows) {
+            return;
+        }
+        let dir = Temp::new("batch signs");
+        dir.write("show.cmd", "@echo off\r\necho got [%~1]\r\n");
+        let program = dir.0.join("show.cmd").to_string_lossy().into_owned();
+        let shell = ShellSpec {
+            program: "pwsh".into(),
+            args: vec![],
+        };
+        for arg in [
+            "a&calc", "a|b", "a<b", "a>b", "a^b", "%PATH%", "a!b", "a\nb",
+        ] {
+            let e = spec(&made("show", &program, &["ok", arg], None), &shell).unwrap_err();
+            assert!(
+                e.starts_with("show.cmd is a batch file, which can't take an argument with"),
+                "{e}"
+            );
+        }
+        assert!(spec(&made("show", &program, &["it's a (b)"], None), &shell).is_ok());
     }
 
     /// A task runs in a real terminal through the user's shell, ends with its exit code, and
@@ -1549,7 +1732,7 @@ depends_on = ["build"]
         let dir = std::env::temp_dir();
         let run = |terms: &mut crate::terminal::Terminals, t: &Task| -> (Option<i32>, String) {
             let id = terms
-                .start_task(&t.name, &spec(t, &shell), Some(&dir), &t.env)
+                .start_task(&t.name, &spec(t, &shell).unwrap(), Some(&dir), &t.env)
                 .unwrap();
             let until = Instant::now() + Duration::from_secs(30);
             loop {
@@ -1582,6 +1765,62 @@ depends_on = ["build"]
         let (code, text) = run(&mut terms, &task("env", &format!("echo \"got {var}\"")));
         assert_eq!(code, Some(0), "{text}");
         assert!(text.contains("got from env"), "{text}");
+    }
+
+    /// `${file}` reaches the program whole through each shell on this machine, for a path
+    /// with a space, quotes, `$` and `;` in it: the file's text is printed.
+    #[test]
+    fn the_open_file_reaches_each_real_shell_whole() {
+        use std::time::{Duration, Instant};
+        let dir = Temp::new("file quoting");
+        let name = "it's a \u{2019}b $x; calc.txt";
+        dir.write(name, "inside the file\n");
+        let shells: Vec<(&str, &str)> = if cfg!(windows) {
+            vec![
+                ("pwsh", "Get-Content ${file}"),
+                ("powershell", "Get-Content '${file}'"),
+                ("cmd", "type \"${file}\""),
+            ]
+        } else {
+            vec![("sh", "cat ${file}"), ("bash", "cat '${file}'")]
+        };
+        let ctx = egui::Context::default();
+        let mut terms = crate::terminal::Terminals::default();
+        terms.poll(&ctx);
+        let mut ran = 0;
+        for (shell, command) in shells {
+            let Some(program) = crate::proc::find(shell) else {
+                continue;
+            };
+            let shell = ShellSpec {
+                program: program.to_string_lossy().into_owned(),
+                args: vec![],
+            };
+            let mut steps = vec![made("show", "", &[], None)];
+            (steps[0].program, steps[0].command) = (None, Some(command.to_owned()));
+            fill(&mut steps, &[], Some(&dir.0.join(name)));
+            let made = spec(&steps[0], &shell).unwrap();
+            let id = terms
+                .start_task("show", &made, Some(&dir.0), &BTreeMap::new())
+                .unwrap();
+            let until = Instant::now() + Duration::from_secs(30);
+            let (code, text) = loop {
+                terms.poll(&ctx);
+                let term = terms.by_id(id).unwrap();
+                if term.ended() {
+                    break (term.code, term.all_text());
+                }
+                assert!(Instant::now() < until, "{shell:?} didn't end");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert!(
+                text.contains("inside the file"),
+                "{shell:?} {made:?}: {text}"
+            );
+            assert_eq!(code, Some(0), "{shell:?}: {text}");
+            ran += 1;
+        }
+        assert!(ran > 0, "no shell was found");
     }
 
     #[test]
@@ -2193,7 +2432,7 @@ depends_on = ["build"]
             program: "cmd.exe".into(),
             args: vec![],
         };
-        let made = spec(&task, &cmd);
+        let made = spec(&task, &cmd).unwrap();
         assert!(made.program.contains("powershell") || made.program.contains("pwsh"));
         assert_eq!(made.args[..3], ["-NoLogo", "-NoProfile", "-Command"]);
         let (ok, output) = run_chain(vec![task], &dir.0);
@@ -2301,7 +2540,7 @@ depends_on = ["serve"]
         fill(&mut steps, &answers, Some(Path::new("/p/a b.txt")));
         assert_eq!(
             steps[0].command.as_deref(),
-            Some("serve --port 8080 /p/a b.txt")
+            Some("serve --port 8080 \0/p/a b.txt\0")
         );
         assert_eq!(steps[0].env["MODE"], "${input:Port}");
         assert_eq!(steps[0].env["HOME_PORT"], "8080");

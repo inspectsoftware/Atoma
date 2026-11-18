@@ -200,6 +200,9 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **A watcher that redraws the screen** (a full-screen program) is read as the screen shows it, which may cut a long message.
 - **Closing a task's terminal keeps its last problems** in Problems until the task runs again.
 - **An `${input:Label}` answer goes into a `command` as typed,** with no quoting: it is part of the shell line. In `program` and `args` it is one argument.
+- **`${file}` in a `command` is quoted as a whole word only.** Glued to other text (`--input=${file}`, `${file}.out`) it is still quoted, which sh, bash and cmd join into one word; PowerShell may not. The `&` PowerShell needs is added only when the line starts with `${file}`, not after `;` or `|`. Under cmd a path with `"`, `%`, `!` or a line break is refused.
+- **A batch file named inside a `command` is not checked** for `& | < > ^ % !` in its arguments, as a `program` that is a batch file is: AtomaCode doesn't read the shell line. The test runner's Node line (`npx … <file>`) puts the file's relative path in unquoted.
+- **A program that is a batch file is refused any argument with `& | < > ^ % !` or a line break,** also one cmd would have read safely (inside its own quotes).
 - **Two chains that share a dependency each run it,** and the later reading of that step's problems replaces the earlier.
 - **Detected tasks (ADR 0021) come from the folder's root only.** A build file one level down gives none. With several build systems in the root, the first found takes Build and Run: Cargo, then `package.json`, Go, CMake, .NET, Make.
 - **`cargo run` in a workspace with several binaries** fails with cargo's own message. Write a task with `run = true` that names the binary.

@@ -117,6 +117,19 @@ pub fn default_shell() -> Result<ShellSpec, String> {
     }
 }
 
+/// Whether `shell` is cmd given its line as `/s /c "line"` (a task's, `tasks::spec`). cmd
+/// reads that line itself: escaped as a C program's argument it would get a `\` before each
+/// of its quotes, so it is passed as it is.
+#[cfg(windows)]
+fn cmd_reads_line(shell: &ShellSpec) -> bool {
+    let stem = Path::new(&shell.program).file_stem();
+    stem.is_some_and(|s| s.eq_ignore_ascii_case("cmd"))
+        && shell
+            .args
+            .windows(2)
+            .any(|w| w[0].eq_ignore_ascii_case("/s") && w[1].eq_ignore_ascii_case("/c"))
+}
+
 /// `[terminal] shell` and `args` from the settings (trust-gated, ADR 0007). `None` keeps
 /// the default; a bad table is reported.
 pub fn from_settings(table: Option<&toml::Table>) -> (Option<ShellSpec>, Vec<String>) {
@@ -260,7 +273,7 @@ impl Terminal {
             drain_on_exit: true,
             env,
             #[cfg(windows)]
-            escape_args: true,
+            escape_args: !cmd_reads_line(shell),
         };
         let name = Path::new(&shell.program).file_stem().map_or_else(
             || shell.program.clone(),
