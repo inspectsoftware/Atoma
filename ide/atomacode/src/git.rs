@@ -892,6 +892,8 @@ pub struct Diverged {
 enum Done {
     /// The state, and when ready the repository's top and the folder's place in it.
     State(GitState, Option<(PathBuf, String)>),
+    /// The `origin` remote's address, as git has it.
+    Remote(String),
     Status(Result<Status, Failure>),
     /// An action's outcome: (what, what it wrote, or why it failed).
     Did(String, Result<String, Failure>),
@@ -948,6 +950,9 @@ pub struct Git {
     folder: PathBuf,
     prefix: String,
     pub status: Status,
+    /// The `origin` remote as a web address without its secrets (`presence::repo_url`),
+    /// when it is one.
+    pub remote: Option<String>,
     /// Changed paths by repository path, for the Files tree.
     by_path: HashMap<String, usize>,
     /// The index's text by repo path; `None` when it has none (untracked, added).
@@ -1004,6 +1009,7 @@ impl Git {
             folder: folder_given,
             prefix: String::new(),
             status: Status::default(),
+            remote: None,
             by_path: HashMap::new(),
             index: HashMap::new(),
             asked: HashSet::new(),
@@ -1060,6 +1066,11 @@ impl Git {
             };
             send(Done::State(GitState::Ready, Some((root.clone(), prefix))));
             let in_root = |args: &[&str]| run(&root, args, None);
+            // shortcut: asked once, so a remote changed later shows at the folder's next
+            // open, upgrade to asking with each status if that is missed.
+            if let Ok(url) = in_root(&["config", "--get", "remote.origin.url"]) {
+                send(Done::Remote(String::from_utf8_lossy(&url).into_owned()));
+            }
             let paths = GitPaths::ask(&root, &in_root);
             // An action: its output and stderr, or the whole of why it failed.
             let act = |args: &[&str], stdin: Option<Vec<u8>>, env: &[(&str, &str)]| {
@@ -1460,6 +1471,7 @@ impl Git {
                         self.prefix = prefix;
                     }
                 }
+                Done::Remote(url) => self.remote = crate::presence::repo_url(&url),
                 Done::Status(Ok(s)) => {
                     // Warnings are logged as they appear, not on every refresh.
                     if let Some(text) = new_warnings(&self.status.warnings, &s.warnings) {
@@ -1705,6 +1717,8 @@ mod tests {
         std::fs::write(dir.join("a.luau"), "local a = 1\n").unwrap();
         g(&["add", "."]);
         g(&["commit", "-q", "-m", "base"]);
+        let origin = "https://me:secret@example.invalid/o/r.git";
+        g(&["remote", "add", "origin", origin]);
         let marker = dir.join(".git").join("fsmonitor-ran");
         let sh_path = marker.to_string_lossy().replace('\\', "/");
         g(&[
@@ -1743,10 +1757,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(git.status.branch, "main");
+        // The remote, for the Discord card's button: without the name and the password.
+        assert_eq!(git.remote.as_deref(), Some("https://example.invalid/o/r"));
         // Trust taken back: off again.
         git.set_trusted(false);
         assert_eq!(git.state, GitState::Untrusted);
-        assert!(!git.ready() && git.status.branch.is_empty());
+        assert!(!git.ready() && git.status.branch.is_empty() && git.remote.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

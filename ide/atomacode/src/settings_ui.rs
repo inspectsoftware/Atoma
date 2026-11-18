@@ -78,7 +78,7 @@ pub struct Data<'a> {
     pub folders: [Option<&'a PathBuf>; 2],
 }
 
-const PAGES: [&str; 10] = [
+const PAGES: [&str; 11] = [
     "Appearance",
     "Editor",
     "Saving",
@@ -86,6 +86,7 @@ const PAGES: [&str; 10] = [
     "Languages",
     "Terminal",
     "Agents",
+    "Discord",
     "Keyboard",
     "Trust",
     "About",
@@ -95,9 +96,10 @@ const FILES: usize = 3;
 const LANGUAGES: usize = 4;
 const TERMINAL: usize = 5;
 const AGENTS: usize = 6;
-const KEYBOARD: usize = 7;
-const TRUST: usize = 8;
-const ABOUT: usize = 9;
+const DISCORD: usize = 7;
+const KEYBOARD: usize = 8;
+const TRUST: usize = 9;
+const ABOUT: usize = 10;
 
 /// How a setting is shown and what its default is.
 enum Kind {
@@ -353,6 +355,59 @@ const ROWS: &[Row] = &[
         "Log agent messages",
         "Write every message to and from an agent into its Output channel.",
         Kind::Toggle(false),
+    ),
+    row(
+        DISCORD,
+        "discord.presence",
+        "Discord Rich Presence",
+        "Your Discord profile shows that you are in Atoma Code, and what you work on. It \
+         needs the Discord app running on this computer.",
+        Kind::Toggle(false),
+    ),
+    row(
+        DISCORD,
+        "discord.folder",
+        "Folder name",
+        "The open folder's name, as \"In MyGame\".",
+        Kind::Toggle(true),
+    ),
+    row(
+        DISCORD,
+        "discord.file",
+        "File name",
+        "The open file's name, as \"Working on main.rs\". Off, the card names the language \
+         only.",
+        Kind::Toggle(true),
+    ),
+    row(
+        DISCORD,
+        "discord.position",
+        "Line and column",
+        "Where the caret is, after the file's name.",
+        Kind::Toggle(true),
+    ),
+    row(
+        DISCORD,
+        "discord.language",
+        "Language logo",
+        "The language's logo as the big picture, with Atoma Code's as the small one. Off, \
+         the big picture is Atoma Code's.",
+        Kind::Toggle(true),
+    ),
+    row(
+        DISCORD,
+        "discord.repository",
+        "View Repository button",
+        "A button that opens the folder's git remote in a browser. Its address is sent \
+         without a user name, password or token.",
+        Kind::Toggle(true),
+    ),
+    row(
+        DISCORD,
+        "discord.elapsed",
+        "Elapsed time",
+        "How long Atoma Code has been open.",
+        Kind::Toggle(true),
     ),
 ];
 
@@ -619,6 +674,11 @@ impl View {
                 "Arguments for the shell are `args` under [terminal] in the file.",
             ),
             AGENTS => Self::agents_ui(ui, data, actions),
+            DISCORD => Self::note(
+                ui,
+                "Everyone who can see your Discord profile sees the card. It says \
+                 \"Idling...\" when no file is open, and after 5 minutes without a change.",
+            ),
             KEYBOARD => self.keyboard_ui(ui, data, actions),
             TRUST => Self::trust_ui(ui, data, actions),
             ABOUT => Self::about_ui(ui, data, actions),

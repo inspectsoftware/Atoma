@@ -45,6 +45,7 @@ mod mcp;
 mod openvsx;
 mod output;
 mod paint;
+mod presence;
 mod problems;
 mod proc;
 mod rpc;

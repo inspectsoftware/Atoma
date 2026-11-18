@@ -47,6 +47,15 @@ pub const SETTINGS_TEMPLATE: &str = "\
 # [format]
 # on_save = false            # StyLua before each Ctrl+S on .lua and .luau files
 # stylua = \"stylua\"          # the StyLua program: a name on PATH or a path
+
+# [discord]                  # your Discord profile shows what you work on (Settings, Discord)
+# presence = false           # the card itself; the keys below choose what is on it
+# folder = true              # \"In <folder>\"
+# file = true                # \"Working on <file>\"
+# position = true            # the line and column after the file's name
+# language = true            # the language's logo as the big picture
+# repository = true          # the View Repository button
+# elapsed = true             # the time since Atoma Code started
 ";
 
 /// Written when the user opens the keymap file and it does not exist yet.
@@ -166,6 +175,33 @@ pub fn user_theme() -> ThemeSetting {
     load(user.as_deref(), None, false).0.theme
 }
 
+/// `[discord]`: the Rich Presence card, and what is on it (ADR 0024).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Discord {
+    pub presence: bool,
+    pub folder: bool,
+    pub file: bool,
+    pub position: bool,
+    pub language: bool,
+    pub repository: bool,
+    pub elapsed: bool,
+}
+
+impl Default for Discord {
+    /// No card; with one, everything on it.
+    fn default() -> Self {
+        Discord {
+            presence: false,
+            folder: true,
+            file: true,
+            position: true,
+            language: true,
+            repository: true,
+            elapsed: true,
+        }
+    }
+}
+
 /// The effective settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -194,6 +230,7 @@ pub struct Settings {
     /// followed (ADR 0007, amended 2026-11-16).
     pub files_exclude: String,
     pub watcher_exclude: String,
+    pub discord: Discord,
     /// Sections that run programs, reserved for the LSP client (M6), agents (M5) and the
     /// terminal (M8). From a workspace file only once the folder is trusted.
     pub lsp: Option<toml::Table>,
@@ -224,6 +261,7 @@ impl Default for Settings {
             ui_font: String::new(),
             files_exclude: FILES_EXCLUDE.to_owned(),
             watcher_exclude: WATCHER_EXCLUDE.to_owned(),
+            discord: Discord::default(),
             lsp: None,
             format: None,
             agents: None,
@@ -252,6 +290,7 @@ struct Layer {
     window: WindowLayer,
     #[serde(default)]
     files: FilesLayer,
+    discord: Option<DiscordLayer>,
     lsp: Option<toml::Table>,
     format: Option<toml::Table>,
     agents: Option<toml::Table>,
@@ -289,6 +328,18 @@ struct WindowLayer {
 struct FilesLayer {
     exclude: Option<String>,
     watcher_exclude: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DiscordLayer {
+    presence: Option<bool>,
+    folder: Option<bool>,
+    file: Option<bool>,
+    position: Option<bool>,
+    language: Option<bool>,
+    repository: Option<bool>,
+    elapsed: Option<bool>,
 }
 
 /// The 1-based line holding byte `offset` of `text`.
@@ -422,6 +473,33 @@ pub fn load(
             }
             *slot = v;
         }
+        // The card tells other people which folder and file are open: a folder's own
+        // [discord] waits for trust, so a clone can't switch the card on (ADR 0024).
+        if let Some(d) = layer.discord {
+            if is_workspace && !trusted {
+                problems.push(Problem {
+                    file: path.to_path_buf(),
+                    line: line_of(&text, text.find("[discord]").unwrap_or(0)),
+                    message: "[discord] is ignored until you trust this folder (command \
+                              palette: Trust this folder)"
+                        .to_owned(),
+                    error: false,
+                });
+            } else {
+                let to = &mut s.discord;
+                for (value, slot) in [
+                    (d.presence, &mut to.presence),
+                    (d.folder, &mut to.folder),
+                    (d.file, &mut to.file),
+                    (d.position, &mut to.position),
+                    (d.language, &mut to.language),
+                    (d.repository, &mut to.repository),
+                    (d.elapsed, &mut to.elapsed),
+                ] {
+                    *slot = value.unwrap_or(*slot);
+                }
+            }
+        }
         for (name, table) in [
             ("lsp", layer.lsp),
             ("format", layer.format),
@@ -454,11 +532,11 @@ pub fn load(
 }
 
 /// Whether [`load`] ignores a folder's own file at `key` (dotted, as `editor.font`) until
-/// the folder is trusted: the fonts, and the sections that run programs.
+/// the folder is trusted: the fonts, the sections that run programs, and `[discord]`.
 pub fn needs_trust(key: &str) -> bool {
     let table = key.split('.').next().unwrap_or(key);
     matches!(key, "editor.font" | "window.font")
-        || ["lsp", "format", "agents", "terminal"].contains(&table)
+        || ["lsp", "format", "agents", "terminal", "discord"].contains(&table)
 }
 
 /// A settings file as it is written, for the Settings window to show (ADR 0023): its
@@ -814,12 +892,45 @@ mod tests {
             "window.font",
             "lsp.max_lines",
             "terminal.shell",
+            "discord.presence",
         ] {
             assert!(needs_trust(key), "{key}");
         }
         for key in ["editor.font_size", "window.zoom", "editor.fonts"] {
             assert!(!needs_trust(key), "{key}");
         }
+    }
+
+    /// A clone can't put its folder and files on the user's Discord profile: a folder's own
+    /// `[discord]` waits for trust (ADR 0024).
+    #[test]
+    fn workspace_discord_needs_trust() {
+        let d = temp("discord");
+        let user = d.0.join("user.toml");
+        fs::write(&user, "[discord]\npresence = true\nposition = false\n").unwrap();
+        let (s, p) = load(Some(&user), None, false);
+        assert!(p.is_empty(), "{p:?}");
+        let on = Discord {
+            presence: true,
+            position: false,
+            ..Discord::default()
+        };
+        assert_eq!(s.discord, on);
+        assert!(!Settings::default().discord.presence);
+
+        let ws = d.0.join("ws.toml");
+        fs::write(&ws, "[editor]\n\n[discord]\npresence = true\n").unwrap();
+        let (s, p) = load(None, Some(&ws), false);
+        assert!(!s.discord.presence);
+        assert_eq!((p.len(), p[0].line, p[0].error), (1, 3, false), "{p:?}");
+        // Trusted, a folder's file can keep its project off the card.
+        fs::write(&ws, "[discord]\npresence = false\n").unwrap();
+        let (s, p) = load(Some(&user), Some(&ws), true);
+        assert!(p.is_empty() && !s.discord.presence && !s.discord.position);
+        // A key that doesn't exist is an error, as everywhere.
+        fs::write(&user, "[discord]\nshow = true\n").unwrap();
+        let (s, p) = load(Some(&user), None, false);
+        assert!(p[0].error && s.discord == Discord::default(), "{p:?}");
     }
 
     #[test]

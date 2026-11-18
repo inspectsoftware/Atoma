@@ -32,6 +32,7 @@ Agents keep their own logins. If the agent chip shows the warning colour, use **
 | Languages | each language server on or off (and whether its program is installed), StyLua's program |
 | Terminal | the shell |
 | Agents | the agents Atoma Code knows, and the wire log |
+| Discord | the Discord Rich Presence card, and what is on it (see below) |
 | Keyboard | every command with its shortcut: **Change** then press the new keys; **Reset** gives the default back |
 | Trust | the folders you trusted, with **Stop trusting** |
 | About | the version, and where the files are |
@@ -40,7 +41,7 @@ The window writes plain files, and you can edit them yourself too: **Open settin
 
 - **User:** `%APPDATA%\AtomaCode\settings.toml` on Windows, `~/Library/Application Support/AtomaCode/settings.toml` on macOS, `~/.config/atomacode/settings.toml` on Linux.
 - **Folder:** `.atomacode/settings.toml` in the project. It overrides the user file.
-  - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder. So do its `[editor] font` and `[window] font`, since a font can be a path to another computer.
+  - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder. So do its `[editor] font` and `[window] font`, since a font can be a path to another computer, and its `[discord]`, so a project you download can't put itself on your Discord profile.
 - **Trust:** Atoma Code asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger, a git command). **Not now** keeps the folder open for reading and editing, in Restricted mode:
   - Until you trust the folder, Atoma Code runs none of its programs: no tasks, Run, Build, tests or debugger; no git at all (no Source control, gutter marks, blame or branch), because a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; no language server that can run the folder's code (rust-analyzer, gopls, clangd, typescript, pyright, zls and the bash server: the status bar says `Rust (rust-analyzer) server waits for trust`, and a click asks the trust question); and none of the language servers, formatter, agents, shell or fonts named in the folder's own settings file. The JSON, HTML, CSS, YAML, TOML and Markdown servers, and Luau's, start in any folder.
   - A **Restricted** chip in the status bar shows the mode for as long as it lasts. Click it, or **Trust this folder** in Source control or the command palette, to trust the folder. Git starts at once; you don't need to reopen the folder.
@@ -72,6 +73,15 @@ font = "Segoe UI"       # the window's font
 exclude = "**/.git"     # left out of the Files tree, Go to file and Search
 watcher_exclude = "**/node_modules/**, **/target/**"   # changes there aren't followed
 
+[discord]               # the Discord Rich Presence card
+presence = false        # the card itself; each key below is on by default
+folder = true           # "In MyGame"
+file = true             # "Working on main.rs"
+position = true         # ":8:12" after the file's name
+language = true         # the language's logo as the big picture
+repository = true       # the View Repository button
+elapsed = true          # the time since Atoma Code started
+
 [lsp.json]              # another language server
 command = "vscode-json-language-server"
 args = ["--stdio"]
@@ -92,6 +102,12 @@ comment = "//"          # the line comment Ctrl+/ uses for these files
 - **Don't follow changes in** (`[files] watcher_exclude`, default `**/node_modules/**, **/target/**`) is for folders that tools rewrite by the thousand. A tab open on a file there doesn't reload by itself, and the Files tree shows changes there after **Refresh**. Add your own build folders (`dist`, `build`, `out`) if they are large.
 
 Both take globs separated by commas, written as in `.gitignore`; a glob for a folder covers everything in it. A folder's own `.atomacode/settings.toml` can set them too.
+
+**Discord.** **Settings › Discord › Discord Rich Presence** shows on your Discord profile that you are in Atoma Code: `In MyGame`, `Working on main.rs:8:12`, how long Atoma Code has been open, the language's logo with Atoma Code's beside it, and a **View Repository** button. It is off until you turn it on, and it needs the Discord app running on the same computer (Discord in a browser can't see it). Everyone who can see your profile sees the card.
+- A switch for each part chooses what is on it. With **File name** off, the card says `Working in Rust` instead. With no file open, or after 5 minutes without a change, it says `Idling...`.
+- **View Repository** opens the folder's `origin` remote in a browser. It shows only in a trusted folder (git runs only there), and its address is sent without the user name, password or token a remote can hold. A remote that isn't on the web (a folder on disk) gives no button.
+- Turning it off takes the card away at once; so does quitting. Discord's answer when it refuses the card is in **Output › Atoma Code**.
+- To keep one project off your profile, put `[discord]` with `presence = false` in that folder's `.atomacode/settings.toml` and trust the folder.
 
 ## Extensions
 

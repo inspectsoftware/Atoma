@@ -444,3 +444,13 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - The file write itself runs on a background thread. A write happens at most every 2 s while something changes.
   - Not measured. A very large unsaved file could cost a few milliseconds per write.
   - Fix: copy only buffers whose revision changed since the last write.
+
+## Atoma Code Discord Rich Presence (ADR 0024)
+
+- **A Discord that never answers holds the presence worker for good** (`presence.rs`, `set_activity`): std gives a pipe's read no time limit. The window is not held; the card stays as it was until the app closes. Fix: overlapped I/O on Windows, a read timeout on the Unix socket, if a hung Discord is ever seen.
+- **A Discord restarted while nothing changes in the app shows no card** until the next change of the folder, the file or the caret (`presence.rs`, `work`). Fix: a ping every few minutes.
+- **The `origin` remote is read once,** when the folder's git starts (`git.rs`, `Done::Remote`). A remote added or changed later shows at the folder's next open.
+- **View Repository guesses the web address from the remote:** `https://host/path` without `.git`. It is right for GitHub, GitLab, Bitbucket and Codeberg remotes [their address scheme; not tried on each], and wrong for a host whose ssh name differs from its web name, or a self-hosted server on another web port.
+- **At most one update every 15 s:** a file switched to and away within that time may never show. The limit is from Discord's older RPC pages; today's documentation names none [U].
+- **The pictures are the owner's to upload** to the Discord application (ADR 0024 decision 7). Until they are, the card has no pictures, and a language added to `icons.rs` later needs its picture uploaded too.
+- **Only Windows was run against Discord.** macOS and Linux compile in CI and look for the socket in `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`, `TEMP` and `/tmp`; a Discord installed as a Flatpak or Snap puts it elsewhere.

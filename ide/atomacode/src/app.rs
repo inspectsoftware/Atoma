@@ -326,6 +326,8 @@ pub struct App {
     palette: Palette,
     quit_confirmed: bool,
     title: String,
+    /// The Discord card (ADR 0024).
+    presence: crate::presence::Presence,
     first_frame: bool,
     shot: Option<Shot>,
     /// Effective settings and keymap (ADR 0007), reloaded when their files change.
@@ -491,6 +493,7 @@ impl App {
             palette: Palette::default(),
             quit_confirmed: false,
             title: String::new(),
+            presence: Default::default(),
             first_frame: true,
             shot: args.screenshot.map(|path| Shot {
                 path,
@@ -3716,6 +3719,26 @@ impl App {
         }
     }
 
+    /// The Discord card (ADR 0024): what is open now, while `[discord] presence` is on.
+    fn tick_presence(&mut self) {
+        let show = self.settings.discord;
+        let card = show.presence.then(|| {
+            let folder = self.folder.as_ref();
+            let file = self.editors.active_path();
+            crate::presence::Card {
+                show,
+                folder: folder.map(|f| f.name.clone()),
+                file: file.map(|p| (file_name(p), crate::presence::language(p))),
+                caret: self.caret,
+                repository: folder.and_then(|f| f.git.remote.clone()),
+            }
+        });
+        self.presence.set(card);
+        while let Some(note) = self.presence.note() {
+            self.log_text(Level::Info, note);
+        }
+    }
+
     // ------------------------------------------------------------------ panels
 
     fn status_bar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -6181,6 +6204,7 @@ impl eframe::App for App {
         let ctrl = ctx.input(|i| i.modifiers.command);
         self.editors.track_mru(ctrl);
         self.update_title(&ctx);
+        self.tick_presence();
         self.tick_session(&ctx);
         self.screenshot(&ctx);
     }

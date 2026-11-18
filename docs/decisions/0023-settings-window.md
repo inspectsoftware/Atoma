@@ -62,6 +62,7 @@
    | Languages | StyLua's program; the largest file for a language server; every language server with a switch (`[lsp.<name>] enabled`), its command line, its file endings, and `not installed` when its program is not on `PATH` |
    | Terminal | the shell's program |
    | Agents | the wire log; the agents with their command lines (changed in the file) |
+   | Discord | (added 2026-11-18, ADR 0024) the Rich Presence card, and a switch for each thing on it |
    | Keyboard | every command with its keys; `Change` records a press; `Reset` gives the default back |
    | Trust | whether the open folder is trusted; the trusted folders, each with `Stop trusting` |
    | About | the version; the three settings files with `Open`; the config and state folders |

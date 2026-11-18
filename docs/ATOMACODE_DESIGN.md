@@ -1801,6 +1801,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 |   Languages    | Zoom                                                         |
 |   Terminal     | The size of everything in the window.                        |
 |   Agents       | [−] 1.0 × [+]                                                |
+|   Discord      |                                                              |
 |   Keyboard     |--------------------------------------------------------------|
 |   Trust        | …                                                            |
 |   About        |                                                              |
@@ -1812,7 +1813,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 **Page column** (left; 190px; bg.panel; 12px padding).
 - **Search field** at the top, hint `Search settings`.
 - **A row per page,** 26px: the name in 13px at x 10. The chosen page has a bg.pill fill, a 2px accent bar at its left edge and text.primary; the others are text.secondary, with bg.raised on hover. A click chooses the page and empties the search.
-- Pages, in order: `Appearance`, `Editor`, `Saving`, `Files`, `Languages`, `Terminal`, `Agents`, `Keyboard`, `Trust`, `About`. (`Files` added 2026-11-16, user study item B5.)
+- Pages, in order: `Appearance`, `Editor`, `Saving`, `Files`, `Languages`, `Terminal`, `Agents`, `Discord`, `Keyboard`, `Trust`, `About`. (`Files` added 2026-11-16, user study item B5; `Discord` 2026-11-18, ADR 0024.)
 
 **The page** (right; bg.surface; it scrolls).
 - **Title:** the page's name in 17px semibold, padding 20 × 10.
@@ -1821,7 +1822,7 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
   - **A row of pills** for one of a few values: the value in use is the primary pill, the others outlined.
   - **A stepper** for a number: `−`, the value with its unit in 13px mono, `+`. A pill that would leave the range is disabled.
   - **A text field,** 360px, in 13px mono, with the default as its hint. It is written when the field loses the focus.
-  - **`This folder's own settings file sets this, and wins here.`** in 12px warn, under the control, when the open folder's file has the key. When the folder isn't trusted and the key is one its file can't set until then (`editor.font`, `window.font`, and the `[lsp]`, `[format]`, `[agents]` and `[terminal]` keys; `settings::needs_trust`), it reads `This folder's own settings file sets this; it applies once you trust the folder.` in 12px secondary instead, since the user's value is the one in use (ADR 0007, amended 2026-11-15).
+  - **`This folder's own settings file sets this, and wins here.`** in 12px warn, under the control, when the open folder's file has the key. When the folder isn't trusted and the key is one its file can't set until then (`editor.font`, `window.font`, and the `[lsp]`, `[format]`, `[agents]`, `[terminal]` and `[discord]` keys; `settings::needs_trust`), it reads `This folder's own settings file sets this; it applies once you trust the folder.` in 12px secondary instead, since the user's value is the one in use (ADR 0007, amended 2026-11-15).
 - **With a search,** the page shows every setting whose name, sentence, key or page matches, each under its page's micro label, and a count: `{n} settings`, `1 setting`, `No setting matches`.
 - **A settings file that can't be read:** the micro label `SETTINGS.TOML HAS A MISTAKE` in error, `Line {n}: {message}`, `Until it is fixed in the file, nothing here can be changed.`, and the outlined pill `OPEN SETTINGS.TOML`. Keyboard, Trust and About stay.
 
