@@ -1,4 +1,4 @@
-AtomaCode ships luau-lsp 1.70.1 (https://github.com/JohnnyMorganz/luau-lsp), unmodified,
+Atoma Code ships luau-lsp 1.70.1 (https://github.com/JohnnyMorganz/luau-lsp), unmodified,
 as its Luau language server. luau-lsp contains Luau (https://github.com/luau-lang/luau).
 Their licence notices follow.
 

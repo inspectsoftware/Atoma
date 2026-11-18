@@ -157,7 +157,7 @@ fn main() -> eframe::Result {
     proc::warm_up();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("AtomaCode")
+            .with_title("Atoma Code")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([800.0, 500.0])
             .with_icon(eframe::icon_data::from_png_bytes(ICON).expect("the bundled icon is a PNG")),

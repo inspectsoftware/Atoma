@@ -69,8 +69,8 @@ Darwin)
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>AtomaCode</string>
-    <key>CFBundleDisplayName</key><string>AtomaCode</string>
+    <key>CFBundleName</key><string>Atoma Code</string>
+    <key>CFBundleDisplayName</key><string>Atoma Code</string>
     <key>CFBundleIdentifier</key><string>com.inspectsoftware.atomacode</string>
     <key>CFBundleExecutable</key><string>atomacode</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -95,7 +95,7 @@ EOF
     ln -s /Applications "$stage/Applications"
     out="$dist/AtomaCode-$version.dmg"
     rm -f "$out"
-    hdiutil create -volname AtomaCode -srcfolder "$stage" -ov -format UDZO "$out"
+    hdiutil create -volname "Atoma Code" -srcfolder "$stage" -ov -format UDZO "$out"
     if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
         codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$out"
         if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
@@ -123,7 +123,7 @@ Linux)
     cat > "$pkg/usr/share/applications/atomacode.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
-Name=AtomaCode
+Name=Atoma Code
 Comment=Edit the Luau files of a rustudio project and watch its Output live
 Exec=atomacode
 Icon=atomacode
@@ -146,7 +146,7 @@ Maintainer: inspectsoftware
 Installed-Size: $size
 Depends: libc6 (>= $glibc), libgcc-s1, libxkbcommon0, libxkbcommon-x11-0, libegl1
 Recommends: libvulkan1, libgl1, libwayland-client0, libx11-6, libxcursor1, libxi6, libxrandr2, xdg-desktop-portal, git
-Description: AtomaCode, the Atoma IDE
+Description: Atoma Code, the Atoma IDE
  Edits the Luau files of a rustudio project and shows rustudio's Output live.
 EOF
     out="$dist/atomacode_${version}_${arch}.deb"

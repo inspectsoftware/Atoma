@@ -30,7 +30,7 @@ $byKey = @{}
 foreach ($p in $meta.packages) { $byKey["$($p.name) $($p.version)"] = $p }
 
 $out = New-Object System.Text.StringBuilder
-[void]$out.AppendLine('Third-party Rust crates in AtomaCode')
+[void]$out.AppendLine('Third-party Rust crates in Atoma Code')
 [void]$out.AppendLine('=====================================')
 [void]$out.AppendLine('')
 [void]$out.AppendLine('Each crate below is compiled into the atomacode program. Its licence is as its')
@@ -161,10 +161,10 @@ $sections = @(
       'shellscript\LICENSE-better-shell-syntax.txt')
 )
 $g = New-Object System.Text.StringBuilder
-[void]$g.AppendLine('Third-party grammars in AtomaCode')
+[void]$g.AppendLine('Third-party grammars in Atoma Code')
 [void]$g.AppendLine('==================================')
 [void]$g.AppendLine('')
-[void]$g.AppendLine('AtomaCode colours JSON, Markdown, YAML, TOML, Python, JavaScript, TypeScript, Rust,')
+[void]$g.AppendLine('Atoma Code colours JSON, Markdown, YAML, TOML, Python, JavaScript, TypeScript, Rust,')
 [void]$g.AppendLine('Go, C, C++, C#, Java, HTML, CSS and shell-script files with the grammars below,')
 [void]$g.AppendLine('which are compiled into the atomacode program unchanged.')
 [void]$g.AppendLine('')

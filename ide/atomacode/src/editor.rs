@@ -400,7 +400,7 @@ impl Editors {
         let bytes = std::fs::read(path).map_err(|e| format!("Couldn't open {name}: {e}"))?;
         let disk_hash = hash(&bytes);
         let text = String::from_utf8(bytes)
-            .map_err(|_| format!("{name} is not UTF-8 text. AtomaCode opens text files only."))?;
+            .map_err(|_| format!("{name} is not UTF-8 text. Atoma Code opens text files only."))?;
         self.bufs.push(Buffer {
             path: path.to_path_buf(),
             text: Document::new(&text),
@@ -1298,7 +1298,7 @@ impl Editors {
                 Status::info(format!("Reloaded {name} from disk"))
             }
             Err(_) => Status::error(format!(
-                "{name} is not UTF-8 text. AtomaCode opens text files only."
+                "{name} is not UTF-8 text. Atoma Code opens text files only."
             )),
         }
     }
@@ -1865,7 +1865,7 @@ mod tests {
         assert_eq!(text, "keep\n");
         assert_eq!(
             note.as_deref(),
-            Some("AtomaCode doesn't know how a.xyz comments. Install its language extension.")
+            Some("Atoma Code doesn't know how a.xyz comments. Install its language extension.")
         );
         // Shift+Alt+A on a language with line comments only says so.
         let (text, note) = press(&mut e, 1, true);
@@ -1958,7 +1958,7 @@ mod tests {
         let bin = d.file("img.png", &[0xff, 0xfe, 0x00, 0x80]);
         assert_eq!(
             e.open(&bin).unwrap_err(),
-            "img.png is not UTF-8 text. AtomaCode opens text files only."
+            "img.png is not UTF-8 text. Atoma Code opens text files only."
         );
         let missing = d.0.join("gone.luau");
         assert!(

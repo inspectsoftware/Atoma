@@ -137,7 +137,7 @@ jobs:
           Start-Process -Wait -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER'
           $app = "$env:LOCALAPPDATA\Programs\AtomaCode"
           ./scripts/smoke-installed.ps1 "$app\atomacode.exe"
-          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\AtomaCode.lnk")) { throw 'no Start menu shortcut' }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Atoma Code.lnk")) { throw 'no Start menu shortcut' }
           Start-Process -Wait -FilePath "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
           # The uninstaller finishes from a copy of itself in %TEMP%: give it a moment.
           for ($i = 0; $i -lt 60 -and (Test-Path "$app\atomacode.exe"); $i++) { Start-Sleep -Milliseconds 500 }
@@ -192,5 +192,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # The three jobs race to create the release; whichever loses finds it made.
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "AtomaCode ${GITHUB_REF_NAME#v}" --notes "See docs/STATUS.md." || true
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Atoma Code ${GITHUB_REF_NAME#v}" --notes "See docs/STATUS.md." || true
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber

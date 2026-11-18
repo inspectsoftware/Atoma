@@ -13,7 +13,7 @@ const TRUST_FILE: &str = "trusted-folders.toml";
 
 /// Written when the user opens a settings file that does not exist yet.
 pub const SETTINGS_TEMPLATE: &str = "\
-# AtomaCode settings. User settings apply everywhere; a folder's .atomacode/settings.toml
+# Atoma Code settings. User settings apply everywhere; a folder's .atomacode/settings.toml
 # overrides them for that folder. Sections that run programs ([lsp], [format], [agents],
 # [terminal])
 # apply from a folder's file only after \"Trust this folder\". See docs/decisions/0007.
@@ -51,7 +51,7 @@ pub const SETTINGS_TEMPLATE: &str = "\
 
 /// Written when the user opens the keymap file and it does not exist yet.
 pub const KEYMAP_TEMPLATE: &str = "\
-# AtomaCode keymap. Each [[bind]] adds a shortcut; command = \"-id\" removes a default one.
+# Atoma Code keymap. Each [[bind]] adds a shortcut; command = \"-id\" removes a default one.
 # Keys: ctrl, shift, alt plus a key name, or a two-step chord such as \"ctrl+k ctrl+c\".
 # when (optional): editor, tree, output or find. Command ids are listed in the palette's
 # commands (docs/decisions/0007).
@@ -945,7 +945,7 @@ mod tests {
         // The first write starts from the template, and what it writes loads.
         write_key(&file, "editor.font_size", Some(&Value::Int(18))).unwrap();
         let text = fs::read_to_string(&file).unwrap();
-        assert!(text.starts_with("# AtomaCode settings."), "{text}");
+        assert!(text.starts_with("# Atoma Code settings."), "{text}");
         assert_eq!(load(Some(&file), None, false).0.font_size, 18.0);
         let (table, problem) = read_table(&file);
         assert_eq!(table["editor"]["font_size"].as_integer(), Some(18));

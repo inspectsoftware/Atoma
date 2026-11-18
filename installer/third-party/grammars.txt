@@ -1,7 +1,7 @@
-Third-party grammars in AtomaCode
+Third-party grammars in Atoma Code
 ==================================
 
-AtomaCode colours JSON, Markdown, YAML, TOML, Python, JavaScript, TypeScript, Rust,
+Atoma Code colours JSON, Markdown, YAML, TOML, Python, JavaScript, TypeScript, Rust,
 Go, C, C++, C#, Java, HTML, CSS and shell-script files with the grammars below,
 which are compiled into the atomacode program unchanged.
 

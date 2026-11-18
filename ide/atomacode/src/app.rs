@@ -420,7 +420,7 @@ impl App {
             hello: None,
             connected_at: None,
             output: Output::new(),
-            app_log: Output::channel("AtomaCode", false),
+            app_log: Output::channel("Atoma Code", false),
             program_logs: Vec::new(),
             lsp: Lsp::new(Some(ctx.clone())),
             intel: Intel::default(),
@@ -630,7 +630,7 @@ impl App {
         if let Some(first) = new.iter().find(|l| l.level == Level::Error) {
             let file = first.text.split(':').next().unwrap_or_default().to_owned();
             self.set_status(
-                format!("{file} has a problem. See Output › AtomaCode."),
+                format!("{file} has a problem. See Output › Atoma Code."),
                 true,
             );
         }
@@ -871,10 +871,10 @@ impl App {
         let (text, error) = match (&self.colour_theme, choice) {
             (Some(t), _) => (format!("Using {}.", t.label), false),
             (None, Some(c)) => {
-                let text = format!("{} couldn't be loaded. See Output › AtomaCode.", c.label);
+                let text = format!("{} couldn't be loaded. See Output › Atoma Code.", c.label);
                 (text, true)
             }
-            (None, None) => ("Using AtomaCode's own colours.".to_owned(), false),
+            (None, None) => ("Using Atoma Code's own colours.".to_owned(), false),
         };
         self.set_status(text, error);
     }
@@ -904,7 +904,7 @@ impl App {
             Some(e) if !crate::ext::allow_keys(e).is_empty() => {
                 " It names programs to start: allow them in the Extensions view."
             }
-            Some(e) if e.has_code => " AtomaCode uses its data; its code doesn't run.",
+            Some(e) if e.has_code => " Atoma Code uses its data; its code doesn't run.",
             _ => "",
         }
     }
@@ -1603,7 +1603,7 @@ impl App {
             return;
         };
         let title = format!("{cmd} needs your credentials");
-        let body = "AtomaCode runs git with no prompts. In a terminal, git can ask for them.";
+        let body = "Atoma Code runs git with no prompts. In a terminal, git can ask for them.";
         if let Some(yes) = confirm_sheet(ctx, "git-auth", "Git", &title, body, "Run in terminal") {
             self.git_auth = None;
             if yes {
@@ -2074,7 +2074,7 @@ impl App {
                         && !std::mem::replace(&mut self.lock_problem_logged, true)
                     {
                         let text = format!(
-                            "Couldn't lock the folder's session ({p}). Two AtomaCode windows \
+                            "Couldn't lock the folder's session ({p}). Two Atoma Code windows \
                              on one folder could write over each other's unsaved edits."
                         );
                         self.log_text(Level::Warn, text);
@@ -2166,7 +2166,7 @@ impl App {
                 None
             }
             Err(e) => Some(format!(
-                "Can't watch {}: {e}. Changes made outside AtomaCode won't show.",
+                "Can't watch {}: {e}. Changes made outside Atoma Code won't show.",
                 f.name
             )),
         };
@@ -2718,9 +2718,9 @@ impl App {
         let Some((kind, task)) = crate::testrun::task(&root, what) else {
             let text = match &file {
                 Some(p) if scope != TestScope::All => {
-                    format!("AtomaCode knows no test tool for {}.", file_name(p))
+                    format!("Atoma Code knows no test tool for {}.", file_name(p))
                 }
-                _ => "AtomaCode found no test tool for this folder (Cargo, Go, pytest or Node)."
+                _ => "Atoma Code found no test tool for this folder (Cargo, Go, pytest or Node)."
                     .to_owned(),
             };
             self.set_status(text, true);
@@ -2906,7 +2906,7 @@ impl App {
         let root = self.folder.as_ref().map(|f| f.root.clone());
         // Paths are the folder's only: relative ones from its root, absolute ones confined.
         let resolve = |p: &str| -> Result<PathBuf, String> {
-            let root = root.as_deref().ok_or("No folder is open in AtomaCode")?;
+            let root = root.as_deref().ok_or("No folder is open in Atoma Code")?;
             let p = Path::new(p);
             let abs = if p.is_absolute() {
                 p.to_path_buf()
@@ -3709,7 +3709,7 @@ impl App {
             t.push_str(&f.name);
             t.push_str(" — ");
         }
-        t.push_str("AtomaCode");
+        t.push_str("Atoma Code");
         if t != self.title {
             ctx.send_viewport_cmd(ViewportCommand::Title(t.clone()));
             self.title = t;
@@ -3767,7 +3767,7 @@ impl App {
                     hover_fill: Some(theme::BG_RAISED()),
                 };
                 let glyph = ChipGlyph::Dot(theme::WARN());
-                let tip = "This folder isn't trusted. Until you trust it, AtomaCode runs none of \
+                let tip = "This folder isn't trusted. Until you trust it, Atoma Code runs none of \
                            its programs: no tasks, Run, Build, tests or debugger, no git, no \
                            agent checkpoints or worktrees, no language server that can run its \
                            code, and none of the programs or fonts its own settings file \
@@ -4372,7 +4372,7 @@ impl App {
         }
         let (name, root) = (f.name.clone(), f.root.clone());
         let title = format!("Do you trust {name}?");
-        let body = "Until you trust a folder, AtomaCode runs none of its programs: no tasks, \
+        let body = "Until you trust a folder, Atoma Code runs none of its programs: no tasks, \
                     Run, Build, tests or debugger; no git, since a repository's own settings \
                     can name programs git runs; no agent checkpoints or worktree threads; no \
                     language server that can run the folder's code, such as rust-analyzer, \
@@ -4441,12 +4441,12 @@ impl App {
         );
         let (body, confirm) = match (&command, runnable) {
             (Some(c), true) => (
-                format!("{about}\n\nAtomaCode types this into a terminal tab:\n\n{c}"),
+                format!("{about}\n\nAtoma Code types this into a terminal tab:\n\n{c}"),
                 "Run in terminal",
             ),
             (Some(c), false) => (
                 format!(
-                    "{about}\n\nIt is installed with:\n\n{c}\n\n{} is not on your PATH. Install it first, then start AtomaCode again.",
+                    "{about}\n\nIt is installed with:\n\n{c}\n\n{} is not on your PATH. Install it first, then start Atoma Code again.",
                     tool.unwrap_or_default()
                 ),
                 "OK",
@@ -4996,7 +4996,7 @@ impl App {
             }
             _ => {
                 ui.label(
-                    RichText::new("AtomaCode")
+                    RichText::new("Atoma Code")
                         .font(theme::display(34.0))
                         .color(theme::TEXT_PRIMARY()),
                 );
@@ -5134,7 +5134,7 @@ impl App {
     fn agent_window(&mut self, ctx: &egui::Context) {
         let id = egui::ViewportId::from_hash_of("agents");
         let builder = egui::ViewportBuilder::default()
-            .with_title("AtomaCode Agents")
+            .with_title("Atoma Code Agents")
             .with_inner_size(self.agent_open)
             .with_min_inner_size(AGENT_WINDOW_MIN)
             .with_icon(self.icon.clone());
@@ -5342,7 +5342,7 @@ impl App {
                 Chosen::Font(regular, _) if what == "code" => chosen.code = Some(regular),
                 Chosen::Font(regular, bold) => chosen.ui = Some((regular, bold)),
                 Chosen::Failed(why) => {
-                    failed.push(format!("The {what} font: {why}. AtomaCode's own is used."))
+                    failed.push(format!("The {what} font: {why}. Atoma Code's own is used."))
                 }
                 Chosen::Own | Chosen::Waiting => {}
             }
@@ -5437,7 +5437,7 @@ impl App {
         // ADR 0016, amended 2026-11-16: a file nothing ties to this thread alone says so,
         // and one it may not have made goes to the bin, never away for good.
         let unclaimed = format!(
-            "No other thread and no edit of yours in AtomaCode touched them during the turn: \
+            "No other thread and no edit of yours in Atoma Code touched them during the turn: \
              most likely a command this thread ran changed them, but another program may have. \
              New ones go to the {BIN}."
         );
@@ -5465,7 +5465,7 @@ impl App {
             (
                 format!("Move {name} to the {BIN}?"),
                 format!(
-                    "It appeared during this turn, but AtomaCode can't tell that this thread \
+                    "It appeared during this turn, but Atoma Code can't tell that this thread \
                      created it: a command it ran, another program, another thread or you may \
                      have. It goes to the {BIN}, where you can restore it."
                 ),
@@ -5474,7 +5474,7 @@ impl App {
         } else if !attributed {
             (
                 format!("Put {name} back to before this turn?"),
-                "It changed during this turn, but AtomaCode can't tell that this thread \
+                "It changed during this turn, but Atoma Code can't tell that this thread \
                  changed it, or only this thread: a command it ran, another program, another \
                  thread or you may have. Every change made to it during the turn goes."
                     .to_owned(),
@@ -6346,7 +6346,7 @@ fn diverged_words(d: &crate::git::Diverged) -> (String, String) {
 /// What a window is told, once, when another window owns its folder's session.
 fn shared_folder_note(folder: &str) -> String {
     format!(
-        "{folder} is open in another AtomaCode window, so this one won't keep unsaved edits \
+        "{folder} is open in another Atoma Code window, so this one won't keep unsaved edits \
          for next time."
     )
 }
@@ -6848,7 +6848,7 @@ mod tests {
         assert!(quit_asks(session::hot_exit(false, false), false, true));
         assert_eq!(
             shared_folder_note("game"),
-            "game is open in another AtomaCode window, so this one won't keep unsaved edits \
+            "game is open in another Atoma Code window, so this one won't keep unsaved edits \
              for next time."
         );
         drop(first);

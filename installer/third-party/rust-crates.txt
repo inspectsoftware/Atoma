@@ -1,4 +1,4 @@
-Third-party Rust crates in AtomaCode
+Third-party Rust crates in Atoma Code
 =====================================
 
 Each crate below is compiled into the atomacode program. Its licence is as its

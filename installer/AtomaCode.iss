@@ -26,7 +26,7 @@
 
 [Setup]
 AppId={{147B768C-AF25-47EE-839A-95DBCD17FF36}
-AppName=AtomaCode
+AppName=Atoma Code
 AppVersion={#AppVersion}
 AppPublisher=inspectsoftware
 VersionInfoVersion={#AppVersion}
@@ -43,7 +43,7 @@ WizardStyle=modern
 ; uninstall entry point at the .ico installed beside it.
 SetupIconFile=..\ide\atomacode\assets\mark.ico
 UninstallDisplayIcon={app}\atomacode.ico
-UninstallDisplayName=AtomaCode
+UninstallDisplayName=Atoma Code
 OutputDir=..\dist
 OutputBaseFilename=AtomaCode-Setup-{#AppVersion}
 Compression=lzma2/max
@@ -60,12 +60,17 @@ Source: "{#Console}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Notices}\*.txt"; DestDir: "{app}\third-party"; Flags: ignoreversion
 Source: "..\ide\atomacode\assets\mark.ico"; DestDir: "{app}"; DestName: "atomacode.ico"; Flags: ignoreversion
 
+[InstallDelete]
+; An install from before the name got its space left shortcuts named "AtomaCode".
+Type: files; Name: "{autoprograms}\AtomaCode.lnk"
+Type: files; Name: "{autodesktop}\AtomaCode.lnk"
+
 [Icons]
-Name: "{autoprograms}\AtomaCode"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"
-Name: "{autodesktop}\AtomaCode"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"; Tasks: desktopicon
+Name: "{autoprograms}\Atoma Code"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"
+Name: "{autodesktop}\Atoma Code"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\atomacode.exe"; Description: "{cm:LaunchProgram,AtomaCode}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\atomacode.exe"; Description: "{cm:LaunchProgram,Atoma Code}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // ADR 0014: Source control uses the user's own git. Without it on PATH, say so once after
@@ -73,8 +78,8 @@ Filename: "{app}\atomacode.exe"; Description: "{cm:LaunchProgram,AtomaCode}"; Fl
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and (FileSearch('git.exe', GetEnv('PATH')) = '') then
-    SuppressibleMsgBox('AtomaCode is installed. Its Source control view needs Git 2.25 or later, ' +
+    SuppressibleMsgBox('Atoma Code is installed. Its Source control view needs Git 2.25 or later, ' +
       'which wasn''t found on PATH. Everything else works without it.' + #13#10#13#10 +
-      'To use Source control, install Git from git-scm.com, then restart AtomaCode.',
+      'To use Source control, install Git from git-scm.com, then restart Atoma Code.',
       mbInformation, MB_OK, IDOK);
 end;

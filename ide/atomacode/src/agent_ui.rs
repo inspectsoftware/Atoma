@@ -2402,7 +2402,7 @@ impl AgentPanel {
                     ui,
                     false,
                     &format!(
-                        "{name} needs Node.js. Install it from nodejs.org, then reopen AtomaCode."
+                        "{name} needs Node.js. Install it from nodejs.org, then reopen Atoma Code."
                     ),
                     None,
                     None,

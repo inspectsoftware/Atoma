@@ -41,7 +41,7 @@ fn offline_bridge_answers_the_handshake() {
         "{out}"
     );
     assert!(lines[1].contains(r#""isError":true"#), "{out}");
-    assert!(lines[1].contains("No AtomaCode window"), "{out}");
+    assert!(lines[1].contains("No Atoma Code window"), "{out}");
 }
 
 #[test]

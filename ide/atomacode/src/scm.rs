@@ -79,7 +79,7 @@ impl ScmView {
                     ui,
                     Some("Git too old"),
                     &[
-                        &format!("Git {v} is older than 2.25, which AtomaCode needs."),
+                        &format!("Git {v} is older than 2.25, which Atoma Code needs."),
                         "Update Git, then open the folder again.",
                     ],
                     None,
@@ -103,7 +103,7 @@ impl ScmView {
                     &[
                         "Git is off until you trust this folder.",
                         "A repository's own settings can name programs git runs, so \
-                         AtomaCode runs no git in a folder you haven't trusted.",
+                         Atoma Code runs no git in a folder you haven't trusted.",
                     ],
                     None,
                 );

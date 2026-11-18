@@ -146,7 +146,7 @@ const ROWS: &[Row] = &[
         APPEARANCE,
         "editor.theme",
         "Light or dark",
-        "AtomaCode's own look. It changes at once; \"As the system\" follows the system's setting.",
+        "Atoma Code's own look. It changes at once; \"As the system\" follows the system's setting.",
         Kind::Choice(
             "system",
             &[
@@ -174,7 +174,7 @@ const ROWS: &[Row] = &[
         "editor.font",
         "Code font",
         "The font of the code and the terminal: a font installed on this system, or the path \
-         of a font file. Empty is AtomaCode's own, Geist Mono.",
+         of a font file. Empty is Atoma Code's own, Geist Mono.",
         Kind::Text("Geist Mono"),
     ),
     row(
@@ -182,7 +182,7 @@ const ROWS: &[Row] = &[
         "window.font",
         "Window font",
         "The font of everything else, with its bold face when it has one. Empty is \
-         AtomaCode's own, Geist.",
+         Atoma Code's own, Geist.",
         Kind::Text("Geist"),
     ),
     row(
@@ -314,7 +314,7 @@ const ROWS: &[Row] = &[
         FILES,
         "files.watcher_exclude",
         "Don't follow changes in",
-        "Globs whose changes on disk AtomaCode doesn't follow, for folders that tools rewrite \
+        "Globs whose changes on disk Atoma Code doesn't follow, for folders that tools rewrite \
          by the thousand. A tab open on a file there doesn't reload by itself. Empty is the \
          default.",
         Kind::Text(crate::settings::WATCHER_EXCLUDE),
@@ -847,7 +847,7 @@ impl View {
             ui.label(strong("Colour theme of the code"));
             ui.label(small(
                 "A theme from an installed extension colours the code. The rest of the window \
-                 keeps AtomaCode's own look.",
+                 keeps Atoma Code's own look.",
                 theme::TEXT_SECONDARY(),
             ));
             let mut choice = |ui: &mut Ui, label: &str, from: &str, this: Option<ThemeChoice>| {
@@ -871,7 +871,7 @@ impl View {
                     ui.label(small(from, theme::TEXT_MUTED()));
                 });
             };
-            choice(ui, "AtomaCode's colours", "", None);
+            choice(ui, "Atoma Code's colours", "", None);
             for e in data.extensions {
                 for t in &e.themes {
                     let this = ThemeChoice {
@@ -933,7 +933,7 @@ impl View {
         Frame::NONE.inner_margin(PAD).show(ui, |ui| {
             ui.label(strong("Agents"));
             ui.label(small(
-                "An agent is a program of yours that AtomaCode starts. Another command for one, \
+                "An agent is a program of yours that Atoma Code starts. Another command for one, \
                  or an agent of your own, is a table under [agents] in the file.",
                 theme::TEXT_SECONDARY(),
             ));
@@ -1127,7 +1127,7 @@ impl View {
     fn about_ui(ui: &mut Ui, data: &Data<'_>, actions: &mut Vec<Action>) {
         hairline(ui);
         Frame::NONE.inner_margin(PAD).show(ui, |ui| {
-            ui.label(strong(format!("AtomaCode {}", env!("CARGO_PKG_VERSION"))));
+            ui.label(strong(format!("Atoma Code {}", env!("CARGO_PKG_VERSION"))));
             ui.add_space(8.0);
             let files = [
                 ("Settings", "settings.toml", File::Settings),

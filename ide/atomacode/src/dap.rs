@@ -313,7 +313,7 @@ impl Session {
                             "request_seq": m["seq"],
                             "success": false,
                             "command": m["command"],
-                            "message": "AtomaCode doesn't support this request.",
+                            "message": "Atoma Code doesn't support this request.",
                         }));
                     }
                     _ => {}

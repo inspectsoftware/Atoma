@@ -60,7 +60,7 @@ pub fn command(program: &str) -> Result<Command, String> {
             let shim = parse_npm_shim(&text, found.parent().unwrap_or(Path::new("."))).ok_or_else(
                 || {
                     format!(
-                        "{} is a batch file. AtomaCode runs programs without cmd.exe, so give the \
+                        "{} is a batch file. Atoma Code runs programs without cmd.exe, so give the \
                          program itself (for npm packages, `node` and the package's script).",
                         found.display()
                     )

@@ -34,7 +34,7 @@ pub struct Family {
 pub fn check(bytes: &[u8], index: u32) -> Result<(), String> {
     use skrifa::MetadataProvider;
     let font = skrifa::FontRef::from_index(bytes, index)
-        .map_err(|e| format!("it is not a font AtomaCode can read ({e})"))?;
+        .map_err(|e| format!("it is not a font Atoma Code can read ({e})"))?;
     let map = font.charmap();
     if ['a', 'Z', '0'].iter().any(|c| map.map(*c).is_none()) {
         return Err("it has no Latin letters or digits".to_owned());

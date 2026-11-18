@@ -464,7 +464,7 @@ impl Output {
                 p.text(
                     c + vec2(0.0, 10.0),
                     Align2::CENTER_CENTER,
-                    "Settings problems and messages from the programs AtomaCode runs show here.",
+                    "Settings problems and messages from the programs Atoma Code runs show here.",
                     theme::ui_font(theme::SMALL),
                     theme::TEXT_MUTED(),
                 );
@@ -1159,14 +1159,14 @@ mod tests {
                 ..Default::default()
             };
             let mut action = None;
-            let channels = [STUDIO_NAME, "AtomaCode"];
+            let channels = [STUDIO_NAME, "Atoma Code"];
             let mut out = ctx.run_ui(input, |ui| {
                 action = o.ui(ui, status, 47801, &channels, &mut selected, &mut tabs)
             });
             out.textures_delta.clear();
             action
         };
-        let mut app = Output::channel("AtomaCode", false);
+        let mut app = Output::channel("Atoma Code", false);
         frame(
             &mut app,
             &LinkStatus::Connected {

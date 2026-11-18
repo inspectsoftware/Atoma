@@ -224,7 +224,7 @@ pub struct TurnRefs {
 }
 
 /// Shown once per repository, with the turn that made its first checkpoint ref.
-pub const CHECKPOINT_NOTICE: &str = "AtomaCode saves a checkpoint of this folder's files \
+pub const CHECKPOINT_NOTICE: &str = "Atoma Code saves a checkpoint of this folder's files \
 before and after each turn, as hidden git refs (refs/atomacode/checkpoints/…) in this \
 repository. Your branches, index and history aren't touched. Restore and Reject use them. \
 Remove them with: git for-each-ref --format=\"delete %(refname)\" refs/atomacode | git update-ref --stdin";

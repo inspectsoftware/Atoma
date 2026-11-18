@@ -141,7 +141,7 @@ pub type Results = Result<(Vec<Found>, u64), String>;
 /// Reads a search answer.
 pub fn parse_search(json: &str) -> Results {
     let raw: RawSearch = serde_json::from_str(json)
-        .map_err(|e| format!("Open VSX sent an answer AtomaCode can't read: {e}"))?;
+        .map_err(|e| format!("Open VSX sent an answer Atoma Code can't read: {e}"))?;
     let found = raw.extensions.into_iter().map(RawFound::found).collect();
     Ok((found, raw.total_size))
 }
@@ -173,7 +173,7 @@ pub struct Details {
 /// fetched yet.
 pub fn parse_details(metadata: &str) -> Result<Details, String> {
     let unreadable =
-        |e: serde_json::Error| format!("Open VSX sent an answer AtomaCode can't read: {e}");
+        |e: serde_json::Error| format!("Open VSX sent an answer Atoma Code can't read: {e}");
     let v: serde_json::Value = serde_json::from_str(metadata).map_err(unreadable)?;
     let raw: RawFound = serde_json::from_value(v.clone()).map_err(unreadable)?;
     let files: RawFiles = serde_json::from_value(v["files"].clone()).unwrap_or_default();
@@ -216,7 +216,7 @@ fn platform() -> &'static str {
 /// won't use. Then this platform's build, then whatever the registry calls the default.
 pub fn download_url(metadata: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(metadata)
-        .map_err(|e| format!("Open VSX sent an answer AtomaCode can't read: {e}"))?;
+        .map_err(|e| format!("Open VSX sent an answer Atoma Code can't read: {e}"))?;
     let url = [
         &v["downloads"]["universal"],
         &v["downloads"][platform()],
@@ -227,7 +227,7 @@ pub fn download_url(metadata: &str) -> Result<String, String> {
     .ok_or("Open VSX lists no download for it")?;
     // It becomes a curl argument: it must be a web address, never an option.
     if !url.starts_with("https://") || url.contains(char::is_whitespace) {
-        return Err("Open VSX gave a download address AtomaCode won't use".to_owned());
+        return Err("Open VSX gave a download address Atoma Code won't use".to_owned());
     }
     Ok(url.to_owned())
 }
@@ -495,7 +495,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frames, String> {
             Ok(still(shown(image)))
         }
         None if is_svg(bytes) => svg(bytes).map(still),
-        None => Err("it is not a picture AtomaCode reads".to_owned()),
+        None => Err("it is not a picture Atoma Code reads".to_owned()),
     }
 }
 /// Loads the picture `key` names: `file:` and a path, or an `https` address. Blocks.

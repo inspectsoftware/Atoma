@@ -1,4 +1,4 @@
-AtomaCode for Windows ships conpty.dll and OpenConsole.exe 1.25.261109001, unmodified,
+Atoma Code for Windows ships conpty.dll and OpenConsole.exe 1.25.261109001, unmodified,
 as the console host of its terminal. They are Microsoft's, from the Windows Terminal
 project (https://github.com/microsoft/terminal), taken from the NuGet package
 Microsoft.Windows.Console.ConPTY. Their licence notice follows.

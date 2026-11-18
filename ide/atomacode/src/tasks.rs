@@ -867,7 +867,7 @@ fn file_steps(
         .and_then(|e| LANGS.iter().find(|l| l.exts.contains(&e.as_str())))
         .ok_or_else(|| {
             format!(
-                "AtomaCode has no way to run {name}. Give a task run = true in \
+                "Atoma Code has no way to run {name}. Give a task run = true in \
                  .atomacode/tasks.toml."
             )
         })?;
@@ -880,7 +880,7 @@ fn file_steps(
         names.dedup();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         format!(
-            "To run {name}, AtomaCode needs {} on PATH: none was found.",
+            "To run {name}, Atoma Code needs {} on PATH: none was found.",
             any_of(&names)
         )
     })?;
@@ -2097,7 +2097,7 @@ depends_on = ["build"]
         // None: the message names all three.
         assert_eq!(
             file_steps(file, false, out, &on(vec![])).unwrap_err(),
-            "To run a.py, AtomaCode needs python, python3 or py on PATH: none was found."
+            "To run a.py, Atoma Code needs python, python3 or py on PATH: none was found."
         );
         // Debug and Test choose with the same function.
         let names = ["python", "python3", "py"];
@@ -2241,16 +2241,16 @@ depends_on = ["build"]
         // None of the language's tools installed: the message names them.
         assert_eq!(
             file_steps(Path::new("/work/a.c"), false, &out, &have(&[])).unwrap_err(),
-            "To run a.c, AtomaCode needs gcc, clang, cc, zig or cl on PATH: none was found."
+            "To run a.c, Atoma Code needs gcc, clang, cc, zig or cl on PATH: none was found."
         );
         assert_eq!(
             file_steps(Path::new("/work/a.rb"), false, &out, &have(&[])).unwrap_err(),
-            "To run a.rb, AtomaCode needs ruby on PATH: none was found."
+            "To run a.rb, Atoma Code needs ruby on PATH: none was found."
         );
         // A type AtomaCode can't run, and a file with no ending.
         for odd in ["/work/notes.txt", "/work/Makefile"] {
             let e = file_steps(Path::new(odd), false, &out, &have(&["node"])).unwrap_err();
-            assert!(e.starts_with("AtomaCode has no way to run"), "{e}");
+            assert!(e.starts_with("Atoma Code has no way to run"), "{e}");
         }
         // A batch file's arguments go through cmd.exe: a path it would misread is refused.
         if cfg!(windows) {

@@ -41,22 +41,22 @@ pub fn tools() -> Value {
     json!([
         {
             "name": "get_diagnostics",
-            "description": "Errors and warnings from AtomaCode's language servers (luau-lsp and others), as path:line:col: severity message. Optionally for one file.",
+            "description": "Errors and warnings from Atoma Code's language servers (luau-lsp and others), as path:line:col: severity message. Optionally for one file.",
             "inputSchema": {"type": "object", "properties": {"path": path}}
         },
         {
             "name": "get_open_editors",
-            "description": "The files open in AtomaCode's editor tabs: which one is active and which have unsaved changes.",
+            "description": "The files open in Atoma Code's editor tabs: which one is active and which have unsaved changes.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "get_selection",
-            "description": "The text selected in AtomaCode's active editor, with its file and 1-based lines.",
+            "description": "The text selected in Atoma Code's active editor, with its file and 1-based lines.",
             "inputSchema": {"type": "object", "properties": {}}
         },
         {
             "name": "reveal",
-            "description": "Open a file of the folder in AtomaCode's editor, at a 1-based line.",
+            "description": "Open a file of the folder in Atoma Code's editor, at a 1-based line.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"path": path, "line": {"type": "integer", "minimum": 1}},
@@ -236,13 +236,13 @@ impl Source for App {
                 args: args.clone(),
                 reply,
             })
-            .map_err(|_| "AtomaCode is closing".to_owned())?;
+            .map_err(|_| "Atoma Code is closing".to_owned())?;
         if let Some(c) = &self.ctx {
             c.request_repaint();
         }
         answer
             .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| "AtomaCode didn't answer in time".to_owned())?
+            .map_err(|_| "Atoma Code didn't answer in time".to_owned())?
     }
 }
 
@@ -251,7 +251,7 @@ struct Offline;
 
 impl Source for Offline {
     fn call(&self, _: &str, _: &Value) -> Result<String, String> {
-        Err("No AtomaCode window is connected to this MCP server.".into())
+        Err("No Atoma Code window is connected to this MCP server.".into())
     }
 }
 

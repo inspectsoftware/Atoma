@@ -127,7 +127,7 @@ pub fn plan(root: Option<&Path>, active: Option<&Path>) -> Result<Plan, String> 
         return Ok((target, Some("cargo build".to_owned()), None));
     }
     Err(
-        "AtomaCode doesn't know what to debug here. Open a Python file, or name the program in .atomacode/launch.toml."
+        "Atoma Code doesn't know what to debug here. Open a Python file, or name the program in .atomacode/launch.toml."
             .to_owned(),
     )
 }

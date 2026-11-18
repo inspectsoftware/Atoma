@@ -65,7 +65,7 @@ impl Page {
         let about = crate::ext::about(e);
         let mut facts = Vec::new();
         if e.builtin {
-            facts.push("Built into AtomaCode".to_owned());
+            facts.push("Built into Atoma Code".to_owned());
         }
         if !about.licence.is_empty() {
             facts.push(about.licence);
@@ -280,7 +280,7 @@ impl Page {
                     }
                 }
                 if have.is_some_and(|e| e.has_code) {
-                    let text = "Has code that AtomaCode doesn't run. See What it gives.";
+                    let text = "Has code that Atoma Code doesn't run. See What it gives.";
                     ui.label(small(text, theme::WARN()));
                 }
                 ui.add_space(6.0);
@@ -384,11 +384,11 @@ fn gives_ui(
     action: &mut Option<Action>,
 ) {
     let used: Vec<&Gift> = gives.iter().filter(|g| g.used).collect();
-    paint::micro_label(ui, "AtomaCode uses", theme::TEXT_MUTED());
+    paint::micro_label(ui, "Atoma Code uses", theme::TEXT_MUTED());
     ui.add_space(4.0);
     if used.is_empty() {
         ui.label(small(
-            "Nothing AtomaCode uses yet.",
+            "Nothing Atoma Code uses yet.",
             theme::TEXT_SECONDARY(),
         ));
     }
@@ -458,7 +458,7 @@ fn gives_ui(
         paint::micro_label(ui, "For VS Code only", theme::TEXT_MUTED());
         ui.add_space(4.0);
         ui.label(small(
-            "AtomaCode reads an extension's data and runs none of its code, so these do nothing \
+            "Atoma Code reads an extension's data and runs none of its code, so these do nothing \
              here.",
             theme::TEXT_SECONDARY(),
         ));

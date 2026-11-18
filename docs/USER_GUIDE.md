@@ -1,14 +1,14 @@
-# AtomaCode user guide
+# Atoma Code user guide
 
-AtomaCode is an editor for the Luau files of a rustudio project, with AI agents built in. This guide covers what to install first, how to set it up, and where its settings live.
+Atoma Code is an editor for the Luau files of a rustudio project, with AI agents built in. This guide covers what to install first, how to set it up, and where its settings live.
 
-New to AtomaCode? Start with [Getting started](GETTING_STARTED.md). Both pages are built into AtomaCode: **Help › Getting started** and **Help › User guide** open them in place of the code, with their headings listed on the left; a link to the other page opens it there, and a link to the web opens in your browser. Esc or the × closes the page; so does opening a file or a folder, or switching to another tab.
+New to Atoma Code? Start with [Getting started](GETTING_STARTED.md). Both pages are built into Atoma Code: **Help › Getting started** and **Help › User guide** open them in place of the code, with their headings listed on the left; a link to the other page opens it there, and a link to the web opens in your browser. Esc or the × closes the page; so does opening a file or a folder, or switching to another tab.
 
 ## Before you start
 
 | You need | For | How to get it |
 |---|---|---|
-| Windows 10 (19044 or later), macOS 11 or later, or Ubuntu 22.04 or later | AtomaCode itself | The installer from the release page |
+| Windows 10 (19044 or later), macOS 11 or later, or Ubuntu 22.04 or later | Atoma Code itself | The installer from the release page |
 | Git 2.25 or later on `PATH` | Source control, checkpoints, worktrees | git-scm.com. The Windows installer tells you if it's missing. |
 | An agent you are logged in to | The agent window | Claude Code (`claude`), Codex, Gemini CLI, or any ACP command |
 | Node.js | Agents that run on Node (Codex's and Claude's ACP adapters) | nodejs.org; the agent menu says "Needs Node.js" when it is missing |
@@ -31,7 +31,7 @@ Agents keep their own logins. If the agent chip shows the warning colour, use **
 | Files | what the Files tree, Go to file and Search leave out, and the folders whose changes on disk aren't followed |
 | Languages | each language server on or off (and whether its program is installed), StyLua's program |
 | Terminal | the shell |
-| Agents | the agents AtomaCode knows, and the wire log |
+| Agents | the agents Atoma Code knows, and the wire log |
 | Keyboard | every command with its shortcut: **Change** then press the new keys; **Reset** gives the default back |
 | Trust | the folders you trusted, with **Stop trusting** |
 | About | the version, and where the files are |
@@ -41,8 +41,8 @@ The window writes plain files, and you can edit them yourself too: **Open settin
 - **User:** `%APPDATA%\AtomaCode\settings.toml` on Windows, `~/Library/Application Support/AtomaCode/settings.toml` on macOS, `~/.config/atomacode/settings.toml` on Linux.
 - **Folder:** `.atomacode/settings.toml` in the project. It overrides the user file.
   - Sections that run programs, `[lsp]`, `[format]`, `[agents]` and `[terminal]`, apply only once you trust the folder. So do its `[editor] font` and `[window] font`, since a font can be a path to another computer.
-- **Trust:** AtomaCode asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger, a git command). **Not now** keeps the folder open for reading and editing, in Restricted mode:
-  - Until you trust the folder, AtomaCode runs none of its programs: no tasks, Run, Build, tests or debugger; no git at all (no Source control, gutter marks, blame or branch), because a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; no language server that can run the folder's code (rust-analyzer, gopls, clangd, typescript, pyright, zls and the bash server: the status bar says `Rust (rust-analyzer) server waits for trust`, and a click asks the trust question); and none of the language servers, formatter, agents, shell or fonts named in the folder's own settings file. The JSON, HTML, CSS, YAML, TOML and Markdown servers, and Luau's, start in any folder.
+- **Trust:** Atoma Code asks **Do you trust this folder?** the first time you open a folder, and again when you try to run something in a folder you haven't trusted (a task, Run, a test, the debugger, a git command). **Not now** keeps the folder open for reading and editing, in Restricted mode:
+  - Until you trust the folder, Atoma Code runs none of its programs: no tasks, Run, Build, tests or debugger; no git at all (no Source control, gutter marks, blame or branch), because a repository's own settings can name programs git runs; no agent checkpoints or worktree threads; no language server that can run the folder's code (rust-analyzer, gopls, clangd, typescript, pyright, zls and the bash server: the status bar says `Rust (rust-analyzer) server waits for trust`, and a click asks the trust question); and none of the language servers, formatter, agents, shell or fonts named in the folder's own settings file. The JSON, HTML, CSS, YAML, TOML and Markdown servers, and Luau's, start in any folder.
   - A **Restricted** chip in the status bar shows the mode for as long as it lasts. Click it, or **Trust this folder** in Source control or the command palette, to trust the folder. Git starts at once; you don't need to reopen the folder.
   - The terminal still opens, with your own shell. What you type there runs as you typed it.
 
@@ -50,7 +50,7 @@ The window writes plain files, and you can edit them yourself too: **Open settin
 
 ```toml
 [editor]
-theme = "system"        # "light" or "dark"; "system" follows the OS while AtomaCode runs
+theme = "system"        # "light" or "dark"; "system" follows the OS while Atoma Code runs
 auto_save = "off"       # "after_delay" or "focus_change"
 hot_exit = true
 font_size = 14          # the code's size, 8 to 40
@@ -83,11 +83,11 @@ comment = "//"          # the line comment Ctrl+/ uses for these files
 
 **Files that change on disk.** A file with no unsaved edits reloads by itself when another program changes it, and the status bar says `Reloaded {name} from disk`; Ctrl+Z puts the old text back. To follow a growing log (a build or serial log, like `tail -f`), put the caret at its very end (Ctrl+End): each reload keeps it at the end and scrolls there. Scrolling away from the end (with the wheel or the scroll bar) pauses following, so you can read earlier lines while the file grows; scroll back to the end, or press Ctrl+End, and it follows again. With the caret elsewhere, the caret and the scroll stay where they are. A file with unsaved edits is never reloaded by itself: a CHANGED ON DISK banner asks first.
 
-**A save never writes over a change on disk.** Before it writes, every save reads the file again: Ctrl+S, Save all, the quit sheet's Save, Save in the agent window, auto-save, and the save before Run, Build, Debug and the test commands. If another program (an agent, git, a formatter) changed or deleted the file since you started editing it, nothing is written, even when no banner was showing yet, and a sheet asks: **Overwrite** writes your version over the disk's (or recreates a deleted file), **Compare** shows the disk's text against yours with the same choices, **Reload and discard** takes the disk's text and drops your edits, and **Cancel** leaves both alone. Enter doesn't answer it, and no shortcut runs until you answer it. When Save all or quitting meets such files, one sheet lists them: **Overwrite all**, **Save the others** (the rest are saved; these stay unsaved) or **Cancel**. Run, Build, Debug and the tests wait for the answer: Overwrite saves and runs, Cancel runs nothing (`Not run: {name} changed on disk`). Auto-save never asks: it skips the file and shows the CHANGED ON DISK banner. **Keep mine** on the banner counts as the answer, so the next Ctrl+S writes without asking. Save as to a new path is not checked. A file another program holds open so it can't be read (OneDrive, an antivirus) is saved as before, and the status bar says AtomaCode couldn't check it against the disk.
+**A save never writes over a change on disk.** Before it writes, every save reads the file again: Ctrl+S, Save all, the quit sheet's Save, Save in the agent window, auto-save, and the save before Run, Build, Debug and the test commands. If another program (an agent, git, a formatter) changed or deleted the file since you started editing it, nothing is written, even when no banner was showing yet, and a sheet asks: **Overwrite** writes your version over the disk's (or recreates a deleted file), **Compare** shows the disk's text against yours with the same choices, **Reload and discard** takes the disk's text and drops your edits, and **Cancel** leaves both alone. Enter doesn't answer it, and no shortcut runs until you answer it. When Save all or quitting meets such files, one sheet lists them: **Overwrite all**, **Save the others** (the rest are saved; these stay unsaved) or **Cancel**. Run, Build, Debug and the tests wait for the answer: Overwrite saves and runs, Cancel runs nothing (`Not run: {name} changed on disk`). Auto-save never asks: it skips the file and shows the CHANGED ON DISK banner. **Keep mine** on the banner counts as the answer, so the next Ctrl+S writes without asking. Save as to a new path is not checked. A file another program holds open so it can't be read (OneDrive, an antivirus) is saved as before, and the status bar says Atoma Code couldn't check it against the disk.
 
-**Unsaved edits on quit (hot exit).** With `hot_exit = true` (the default) quitting never asks: your unsaved edits, tabs and panels come back the next time you open the folder. One window keeps them per folder. If you open a folder that is already open in another AtomaCode window, the new window says `{folder} is open in another AtomaCode window, so this one won't keep unsaved edits for next time.`: it opens the folder's tabs from disk, without the first window's unsaved text, keeps nothing for next time, and asks about changed files when you quit, as with `hot_exit = false`. Closing the first window doesn't change that; open the folder again in the second window (Ctrl+O) and it keeps your edits from then on.
+**Unsaved edits on quit (hot exit).** With `hot_exit = true` (the default) quitting never asks: your unsaved edits, tabs and panels come back the next time you open the folder. One window keeps them per folder. If you open a folder that is already open in another Atoma Code window, the new window says `{folder} is open in another Atoma Code window, so this one won't keep unsaved edits for next time.`: it opens the folder's tabs from disk, without the first window's unsaved text, keeps nothing for next time, and asks about changed files when you quit, as with `hot_exit = false`. Closing the first window doesn't change that; open the folder again in the second window (Ctrl+O) and it keeps your edits from then on.
 
-**Big folders and many changes at once.** A package install or a branch switch that changes thousands of files doesn't stop the window: AtomaCode takes the changes in over the next frames, so Go to file and the Files tree catch up a moment later. Files your `.gitignore` or `.ignore` leaves out stay out of Go to file and Search (the Files tree shows them; `.git` and `node_modules` are drawn dimmed). In **Settings › Files**:
+**Big folders and many changes at once.** A package install or a branch switch that changes thousands of files doesn't stop the window: Atoma Code takes the changes in over the next frames, so Go to file and the Files tree catch up a moment later. Files your `.gitignore` or `.ignore` leaves out stay out of Go to file and Search (the Files tree shows them; `.git` and `node_modules` are drawn dimmed). In **Settings › Files**:
 - **Leave out** (`[files] exclude`, default `**/.git`) hides folders and files from the Files tree, Go to file and Search.
 - **Don't follow changes in** (`[files] watcher_exclude`, default `**/node_modules/**, **/target/**`) is for folders that tools rewrite by the thousand. A tab open on a file there doesn't reload by itself, and the Files tree shows changes there after **Refresh**. Add your own build folders (`dist`, `build`, `out`) if they are large.
 
@@ -95,7 +95,7 @@ Both take globs separated by commas, written as in `.gitignore`; a glob for a fo
 
 ## Extensions
 
-AtomaCode reads extensions in VS Code's format and uses their data: languages and the grammars that colour them, snippets, colour themes and problem matchers. **It never runs an extension's code**, so an extension's commands, views and its own language server do nothing.
+Atoma Code reads extensions in VS Code's format and uses their data: languages and the grammars that colour them, snippets, colour themes and problem matchers. **It never runs an extension's code**, so an extension's commands, views and its own language server do nothing.
 
 1. Open the **Extensions** view: Ctrl+Shift+X, or the last icon of the side panel.
 2. Type in **Search Open VSX**. The results come from [open-vsx.org](https://open-vsx.org), the open registry of VS Code extensions. VS Code's own language grammars are there under the `vscode` publisher: search `rust language basics` for `vscode.rust`.
@@ -109,7 +109,7 @@ AtomaCode reads extensions in VS Code's format and uses their data: languages an
 Click an extension's name, in the search results or among the installed ones, to see its page where the code is. Esc or the × closes it, as do opening a file or a folder and switching to another tab.
 
 - **Details** is its README, with its pictures. Links open in your browser.
-- **What it gives** lists what AtomaCode uses from it: its languages and their file endings, the languages it colours, its colour themes, snippets, language servers, formatters and tasks. Under **For VS Code only** it counts what it holds that AtomaCode doesn't run: its program code, commands, settings, debuggers and the like. Read this tab before installing an extension you know from VS Code: it says how much of it works here.
+- **What it gives** lists what Atoma Code uses from it: its languages and their file endings, the languages it colours, its colour themes, snippets, language servers, formatters and tasks. Under **For VS Code only** it counts what it holds that Atoma Code doesn't run: its program code, commands, settings, debuggers and the like. Read this tab before installing an extension you know from VS Code: it says how much of it works here.
 - **Changelog** is its list of changes, when it ships one.
 - The page also has **Install**, **Update** or **Uninstall**, and links to its repository, home page and issues.
 
@@ -117,7 +117,7 @@ Pictures may be PNG, JPEG, GIF, WebP or SVG; a moving GIF or WebP moves. A READM
 
 **Colours are built in** for Luau, Python, JavaScript, TypeScript, Rust, Go, C, C++, C#, Java, HTML, CSS, shell scripts, JSON, Markdown, YAML and TOML. A file of any other language is shown without colours until its extension is installed: search for its name with `language basics`, for example `ruby language basics` for `vscode.ruby`.
 
-**A tool extension is not the colours.** Extensions such as `ms-python.python` are programs for VS Code; AtomaCode doesn't run them, and they bring no colours. The colours of a language are in its `Language Basics` extension.
+**A tool extension is not the colours.** Extensions such as `ms-python.python` are programs for VS Code; Atoma Code doesn't run them, and they bring no colours. The colours of a language are in its `Language Basics` extension.
 
 ### Snippets
 
@@ -127,21 +127,21 @@ A snippet lands with its first placeholder selected: type over it, then press Ta
 
 ### Colour themes
 
-A theme extension recolours the code. Search for one in the Extensions view (for example `monokai`, or `theme-defaults` for VS Code's own themes), install it, and choose **Use** under it in the list of installed extensions. **Use AtomaCode's colours** at the top of that list goes back.
+A theme extension recolours the code. Search for one in the Extensions view (for example `monokai`, or `theme-defaults` for VS Code's own themes), install it, and choose **Use** under it in the list of installed extensions. **Use Atoma Code's colours** at the top of that list goes back.
 
-The theme applies to the code at once. The panels around the code keep AtomaCode's own look; with a dark theme in the light look (or the other way round), they change the next time AtomaCode starts.
+The theme applies to the code at once. The panels around the code keep Atoma Code's own look; with a dark theme in the light look (or the other way round), they change the next time Atoma Code starts.
 
 ### Completion and diagnostics in other languages
 
-**Tooltips.** Rest the mouse on a name and AtomaCode shows what it is: a function's signature and its documentation, a variable's type. This comes from the language's *language server*, a program you install once per language. On a keyword (`async`, `def`, `await`, `local`...) AtomaCode shows its own short note, with or without a server.
+**Tooltips.** Rest the mouse on a name and Atoma Code shows what it is: a function's signature and its documentation, a variable's type. This comes from the language's *language server*, a program you install once per language. On a keyword (`async`, `def`, `await`, `local`...) Atoma Code shows its own short note, with or without a server.
 
-AtomaCode knows 13 common language servers and starts one when you open a file of its language, if the program is installed and on your `PATH`.
+Atoma Code knows 13 common language servers and starts one when you open a file of its language, if the program is installed and on your `PATH`.
 
 **In a folder you haven't trusted,** the servers that can run the folder's own code (Rust, Go, C and C++, Python, TypeScript and JavaScript, Zig and shell scripts: build scripts, the project's toolchain, programs found in the folder) don't start. The status bar shows `{server} server waits for trust`, for example `Rust (rust-analyzer) server waits for trust`; click it to answer the trust question. Once you trust the folder the server starts. A server of your own in `[lsp.<name>]` that takes the place of one of these, by its name or for its files (`[lsp.rust-analyzer]` with other arguments, or another server for `.rs`), waits the same way. A server of your own for other files starts in any folder.
 
-**When the server is missing,** the status bar shows `{server} server not installed`, for example `Python (pyright) server not installed` on a Python file, or `JavaScript and TypeScript server not installed` on a `.js` or `.ts` file. Click it: AtomaCode shows the install command and, when you choose **Run in terminal**, types it into a terminal tab. When the install is done the server starts by itself. AtomaCode itself downloads nothing.
+**When the server is missing,** the status bar shows `{server} server not installed`, for example `Python (pyright) server not installed` on a Python file, or `JavaScript and TypeScript server not installed` on a `.js` or `.ts` file. Click it: Atoma Code shows the install command and, when you choose **Run in terminal**, types it into a terminal tab. When the install is done the server starts by itself. Atoma Code itself downloads nothing.
 
-**When a server can't start,** the status bar says why in the server's own words for a few seconds (a long reason is cut with `…`: rest the mouse on it to read it all), and so does its channel in Output, where it stays. A server that started and then refused, as the JavaScript and TypeScript server does, keeps a chip that shows it stopped: rest the mouse on it to read why again, and click it to try again after the fix. For JavaScript and TypeScript the usual reason is TypeScript 7, which has no `tsserver` yet, or no TypeScript at all: the status bar then says `Run npm install -g typescript@6: no usable TypeScript (TypeScript 7 has no tsserver yet).`, and the server's own words are in Output › JavaScript and TypeScript. AtomaCode's install command already installs TypeScript 6. A project's own TypeScript in its `node_modules` is used first when it works.
+**When a server can't start,** the status bar says why in the server's own words for a few seconds (a long reason is cut with `…`: rest the mouse on it to read it all), and so does its channel in Output, where it stays. A server that started and then refused, as the JavaScript and TypeScript server does, keeps a chip that shows it stopped: rest the mouse on it to read why again, and click it to try again after the fix. For JavaScript and TypeScript the usual reason is TypeScript 7, which has no `tsserver` yet, or no TypeScript at all: the status bar then says `Run npm install -g typescript@6: no usable TypeScript (TypeScript 7 has no tsserver yet).`, and the server's own words are in Output › JavaScript and TypeScript. Atoma Code's install command already installs TypeScript 6. A project's own TypeScript in its `node_modules` is used first when it works.
 
 | Language | Install this program |
 |---|---|
@@ -156,12 +156,12 @@ AtomaCode knows 13 common language servers and starts one when you open a file o
 
 - To use another server, or other arguments, add `[lsp.<name>]` to the settings, as shown above. It replaces the known server of that name.
 - To turn a known server off: `[lsp.rust-analyzer]` with `enabled = false`.
-- An extension can also name a language server or a formatter. AtomaCode runs such a program only after you choose **Allow** under that extension in the Extensions view, where its whole command line is shown.
+- An extension can also name a language server or a formatter. Atoma Code runs such a program only after you choose **Allow** under that extension in the Extensions view, where its whole command line is shown.
 - **Format document** (Edit menu) uses the language server's own formatting when no formatter is named for the file: for example rustfmt through `rust-analyzer`, or gofmt through `gopls`.
 
-Problems with an extension are listed in **Output › AtomaCode**. An extension marked `Has code that AtomaCode doesn't run` still gives its languages and grammars.
+Problems with an extension are listed in **Output › Atoma Code**. An extension marked `Has code that Atoma Code doesn't run` still gives its languages and grammars.
 
-Extensions live in the `extensions` folder of AtomaCode's state folder (see "Where things are kept"). `.luau` and `.lua` files always use AtomaCode's own Luau colouring. For completion and diagnostics in another language, add its language server under `[lsp.<name>]` in the settings, as above.
+Extensions live in the `extensions` folder of Atoma Code's state folder (see "Where things are kept"). `.luau` and `.lua` files always use Atoma Code's own Luau colouring. For completion and diagnostics in another language, add its language server under `[lsp.<name>]` in the settings, as above.
 
 ## Source control
 
@@ -175,7 +175,7 @@ Ctrl+Shift+G shows the Source control view: stage files with `+`, unstage with `
 
 **Conflicts.** When a merge, rebase, cherry-pick or revert stops on conflicts, a banner at the top of the view says so, for example `Merging feature/discount into main`, `Merging main of origin into main` (after a `git pull`) or `Rebasing main onto origin/main (step 2 of 5)`. To finish it:
 - Open each file under **Conflicts**. Each conflict block is tinted: green for the current side (the name after `<<<<<<<`, such as `HEAD`), indigo for the incoming side (the name after `>>>>>>>`). Put the caret in a block and run **Accept current change**, **Accept incoming change** or **Accept both changes** from the Git menu or the command palette, or edit the block by hand. Ctrl+Z undoes an accept. **Next conflict** and **Previous conflict** move between blocks.
-- Save the file, then click `+` on its row to mark it resolved. If it still has conflict markers, AtomaCode asks first. A file one side deleted and the other changed asks whether to keep it or delete it.
+- Save the file, then click `+` on its row to mark it resolved. If it still has conflict markers, Atoma Code asks first. A file one side deleted and the other changed asks whether to keep it or delete it.
 - **A merge:** once no conflict is left, **Commit**. The message box already holds git's merge message.
 - **A rebase, cherry-pick or revert:** **Continue** in the banner. A rebase can also **Skip** the commit it stopped on.
 - **Abort** in the banner puts everything back as it was before the command started. It asks first. After an aborted merge, the merge message leaves the message box, unless you edited it.
@@ -186,10 +186,10 @@ There is no three-way merge editor.
 
 - **Run** (F5, or `RUN` in the header) runs the project. With no run task in the folder, it saves the open file and runs that file, in the file's own folder.
 - **Build** (Ctrl+Shift+B, or `BUILD` in the header) runs the default task. With none, it compiles the open file.
-- **No setup is needed** in a folder with a `Cargo.toml`, a `package.json` with scripts, a `go.mod`, a `CMakeLists.txt`, a .NET project or solution, or a Makefile: AtomaCode makes tasks from it, and **Run task** lists them. For example a Cargo project gets `cargo build` (Build), `cargo run` (Run), `cargo test`, `cargo check` and `cargo clippy`.
+- **No setup is needed** in a folder with a `Cargo.toml`, a `package.json` with scripts, a `go.mod`, a `CMakeLists.txt`, a .NET project or solution, or a Makefile: Atoma Code makes tasks from it, and **Run task** lists them. For example a Cargo project gets `cargo build` (Build), `cargo run` (Run), `cargo test`, `cargo check` and `cargo clippy`.
   - The same goes for Maven (`pom.xml`), Gradle, Zig (`build.zig`), Swift packages, Mix, Dart (`pubspec.yaml`), sbt, Stack, Dune, Shards, xmake, Bazel, Ant, Rake, SCons and Ninja.
 
-**A single file** runs with the language's own tool, which must be installed and on your `PATH`. AtomaCode installs none; when the tool is missing, the status bar names it.
+**A single file** runs with the language's own tool, which must be installed and on your `PATH`. Atoma Code installs none; when the tool is missing, the status bar names it.
 
 | The file is | It runs with the first of these that is installed |
 |---|---|
@@ -214,13 +214,13 @@ There is no three-way merge editor.
 ## Tests
 
 - **Test: Run the test at the caret** (F6) runs the test the caret is in. **Test: Run the tests in this file** (Shift+F6) and **Test: Run all tests** (Ctrl+Shift+F6) do what they say. All three are in the Run menu.
-- AtomaCode knows Cargo, Go, pytest and Node (its own `node --test`, and vitest, jest or mocha when the package names one).
+- Atoma Code knows Cargo, Go, pytest and Node (its own `node --test`, and vitest, jest or mocha when the package names one).
 - The run shows in a terminal tab. Afterwards each test in the open file has a mark in the gutter: a tick when it passed, a cross when it failed, a ring when it was skipped. Failures are also in the Problems tab, and the status bar sums the run up.
 - The marks are those of the last run. They leave while you type and come back when you pause.
 
 ## Debugging
 
-AtomaCode debugs through a debugger you already have on your `PATH`. It downloads none.
+Atoma Code debugs through a debugger you already have on your `PATH`. It downloads none.
 
 | To debug | Install |
 |---|---|
@@ -230,7 +230,7 @@ AtomaCode debugs through a debugger you already have on your `PATH`. It download
 - **Set a breakpoint:** F9 on the caret's line, or click in the strip left of the line numbers. A filled circle marks it.
 - **Start:** **Debug: Start debugging** (Ctrl+F5, Run menu).
   - With a Python file open, that file is debugged.
-  - In a Cargo project, AtomaCode runs `cargo build` first, then debugs the package's program.
+  - In a Cargo project, Atoma Code runs `cargo build` first, then debugs the package's program.
   - For anything else, say what to debug in `.atomacode/launch.toml`:
 
     ```toml
@@ -289,10 +289,10 @@ args = ["run", "${file}"]                      # the open file
 - A step's problems join the Problems tab while it runs, and are read once more when it ends. A `background` step, such as a watcher, keeps reporting.
 - A failing step stops the rest of its chain.
 - Several tasks can run at the same time. The same task can't be started twice.
-- `${input:Label}` asks you for a value before the task starts, and remembers your last answer until AtomaCode closes. `${file}` is the open file's path. Both work in `command`, `program`, `args`, `cwd` and `env` values.
+- `${input:Label}` asks you for a value before the task starts, and remembers your last answer until Atoma Code closes. `${file}` is the open file's path. Both work in `command`, `program`, `args`, `cwd` and `env` values.
 - In a `command`, `${file}` is quoted for your shell, so a path with spaces or quotes stays one word: write `python ${file}`, with no quotes of your own (quotes right around it are dropped). Under cmd a path with `"`, `%` or `!` in it is refused. An `${input:Label}` answer goes into a `command` as you typed it, so quote it yourself if it needs quotes.
 - On Windows a program that is a batch file (`.bat` or `.cmd`, such as `mvn` or `gradle`) can't be given an argument with `& | < > ^ % !` in it: the task stops and says which argument.
-- Tasks run only in a trusted folder. In another one, AtomaCode asks whether you trust it.
+- Tasks run only in a trusted folder. In another one, Atoma Code asks whether you trust it.
 - An extension can give a problem matcher: name it as `problem_matcher = "$name"`. An extension can also offer tasks, which follow the folder's own in the list once you allowed them in the Extensions view.
 
 ## Agents
@@ -306,18 +306,18 @@ The agents have a window of their own. **AGENT** in the header, or Ctrl+Alt+B, o
 - **Commands and options:** `/` lists the agent's own commands. The chips next to the mode chip are its options, such as the model.
 - **Queue:** a message sent while the agent works waits for the turn to end.
 - **Follow** shows what the agent's tools point at in the Code column.
-- **Changes:** after a turn, the Changes card lists the files this thread changed. Files changed during the turn that AtomaCode can't tie to this thread alone (a command the agent ran, another program, or another thread or you as well) are listed apart, under **Changed during this turn, not attributed**. Files only another thread or your own saves in AtomaCode changed are not listed. You can:
+- **Changes:** after a turn, the Changes card lists the files this thread changed. Files changed during the turn that Atoma Code can't tie to this thread alone (a command the agent ran, another program, or another thread or you as well) are listed apart, under **Changed during this turn, not attributed**. Files only another thread or your own saves in Atoma Code changed are not listed. You can:
   - reject one hunk, a file, or **Restore all**: files go back, but the conversation stays;
-  - **Restore all** puts back this thread's own files. Its sheet also names the not-attributed files no other thread and no edit of yours in AtomaCode touched (most often what the agent's commands changed): tick **Also put back** to restore those too. It always leaves files another thread or you also changed, and any file changed since the turn, and its message names each one it left. Reject a not-attributed file on its own row: it asks first, and says it may not be the agent's. A new file that may not be the agent's goes to the Recycle Bin, never away for good;
+  - **Restore all** puts back this thread's own files. Its sheet also names the not-attributed files no other thread and no edit of yours in Atoma Code touched (most often what the agent's commands changed): tick **Also put back** to restore those too. It always leaves files another thread or you also changed, and any file changed since the turn, and its message names each one it left. Reject a not-attributed file on its own row: it asks first, and says it may not be the agent's. A new file that may not be the agent's goes to the Recycle Bin, never away for good;
   - start a thread with **New thread in a worktree** to keep the agent's work in a separate copy of the folder until you **Apply to folder**. Apply as often as you like: each one brings what changed since the last. **Remove** asks first and says how many files there aren't applied yet; **Apply, then remove** brings them over before the worktree goes. Both are off while a turn runs.
-- **Checkpoints:** AtomaCode keeps them as hidden git refs (`refs/atomacode/checkpoints/…`). They never touch your branches, index or history. The first turn in a repository explains how to delete them. In a folder you haven't trusted there are no checkpoints and no worktree threads, since both run git: the Changes card then lists only what the agent reported, and a **Restricted** strip in the agent window says so. A thread that already has a worktree or checkpoints (from before, or from when the folder was trusted) can't be deleted there: **Delete thread…** asks you to trust the folder first, since removing them runs git, and the thread stays until you delete it again.
-- **MCP:** agents can call AtomaCode's own tools, `get_diagnostics`, `get_open_editors`, `get_selection` and `reveal`. AtomaCode passes them to each agent session itself; nothing to set up.
+- **Checkpoints:** Atoma Code keeps them as hidden git refs (`refs/atomacode/checkpoints/…`). They never touch your branches, index or history. The first turn in a repository explains how to delete them. In a folder you haven't trusted there are no checkpoints and no worktree threads, since both run git: the Changes card then lists only what the agent reported, and a **Restricted** strip in the agent window says so. A thread that already has a worktree or checkpoints (from before, or from when the folder was trusted) can't be deleted there: **Delete thread…** asks you to trust the folder first, since removing them runs git, and the thread stays until you delete it again.
+- **MCP:** agents can call Atoma Code's own tools, `get_diagnostics`, `get_open_editors`, `get_selection` and `reveal`. Atoma Code passes them to each agent session itself; nothing to set up.
 
 ## Keyboard
 
 The command palette (Ctrl+Shift+P) shows every command with its keys. The **Keyboard** page of the Settings window (Ctrl+,) changes them: **Change**, then press the new keys. A two-step chord such as Ctrl+K Ctrl+C, or a shortcut that works only in one part of the window, is written in the file: **Open keyboard shortcuts**.
 
-**Comments.** Ctrl+/ comments out the selected lines with the file's own comment, `//`, `#`, `;` or `--`, or takes it off again. In a language with block comments only, such as CSS, HTML or Markdown, it wraps each line instead: `/* a */`, `<!-- a -->`. Shift+Alt+A (**Toggle block comment** in the Edit menu) wraps exactly what is selected, or unwraps it. AtomaCode refuses to wrap text that already holds the comment's start or end (`/*`, `*/`, `<!--`, `-->`), since block comments don't nest, and it doesn't unwrap two comments as if they were one (`/* a */ b /* c */`). For a file type it doesn't know, nothing changes and the status bar says so: install its language extension. CSS or JavaScript inside an HTML file gets `<!-- -->` too.
+**Comments.** Ctrl+/ comments out the selected lines with the file's own comment, `//`, `#`, `;` or `--`, or takes it off again. In a language with block comments only, such as CSS, HTML or Markdown, it wraps each line instead: `/* a */`, `<!-- a -->`. Shift+Alt+A (**Toggle block comment** in the Edit menu) wraps exactly what is selected, or unwraps it. Atoma Code refuses to wrap text that already holds the comment's start or end (`/*`, `*/`, `<!--`, `-->`), since block comments don't nest, and it doesn't unwrap two comments as if they were one (`/* a */ b /* c */`). For a file type it doesn't know, nothing changes and the status bar says so: install its language extension. CSS or JavaScript inside an HTML file gets `<!-- -->` too.
 
 ## Where things are kept
 

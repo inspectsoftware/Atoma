@@ -462,7 +462,7 @@ impl CodeView {
                 self.label
             )),
             _ => Err(format!(
-                "AtomaCode doesn't know how {} comments. Install its language extension.",
+                "Atoma Code doesn't know how {} comments. Install its language extension.",
                 self.label
             )),
         };

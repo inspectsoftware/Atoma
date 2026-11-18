@@ -78,7 +78,7 @@ pub fn summary(e: &Extension) -> String {
         (true, true, true) if e.programs.is_empty() && !e.themes.is_empty() => {
             format!("Colour themes: {}", e.themes.len())
         }
-        (true, true, true) if e.programs.is_empty() => "Nothing AtomaCode uses yet.".to_owned(),
+        (true, true, true) if e.programs.is_empty() => "Nothing Atoma Code uses yet.".to_owned(),
         (true, true, true) => format!("Formatters: {}", e.programs.len()),
         (true, true, false) => format!("Language servers: {}", servers.join(", ")),
         (true, false, _) => format!("Grammars: {}", e.grammars.len()),
@@ -319,7 +319,7 @@ impl View {
                     format!("Colour theme: {}", t.label),
                     theme::TEXT_SECONDARY(),
                 ));
-                let back = "Use AtomaCode's colours";
+                let back = "Use Atoma Code's colours";
                 if paint::pill(ui, back, PillKind::Outlined, PillSize::Inline).clicked() {
                     *action = Some(Action::UseTheme(None));
                 }
@@ -328,7 +328,7 @@ impl View {
         if extensions.iter().all(|e| e.builtin) {
             Frame::NONE.inner_margin(pad).show(ui, |ui| {
                 let hint = "An extension adds a language: its file types and its colours. \
-                            AtomaCode reads VS Code extensions and never runs their code. \
+                            Atoma Code reads VS Code extensions and never runs their code. \
                             Search above, or install a .vsix file.";
                 ui.label(small(hint, theme::TEXT_SECONDARY()));
             });
@@ -357,10 +357,13 @@ impl View {
                         }
                         ui.label(small(summary(e), theme::TEXT_SECONDARY()));
                         if e.has_code {
-                            ui.label(small("Has code that AtomaCode doesn't run.", theme::WARN()));
+                            ui.label(small(
+                                "Has code that Atoma Code doesn't run.",
+                                theme::WARN(),
+                            ));
                         }
                         if e.builtin {
-                            ui.label(small("Built into AtomaCode.", theme::TEXT_MUTED()));
+                            ui.label(small("Built into Atoma Code.", theme::TEXT_MUTED()));
                             return;
                         }
                         // Its colour themes, each with the pill that puts it to use.
@@ -438,7 +441,7 @@ mod tests {
         found[0].languages.clear();
         assert_eq!(summary(&found[0]), "Grammars: 1");
         found[0].grammars.clear();
-        assert_eq!(summary(&found[0]), "Nothing AtomaCode uses yet.");
+        assert_eq!(summary(&found[0]), "Nothing Atoma Code uses yet.");
         assert_eq!(
             [0, 999, 1_000, 324_755, 7_730_687].map(short_count),
             ["0", "999", "1.0K", "324.8K", "7.7M"]

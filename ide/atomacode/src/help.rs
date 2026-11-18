@@ -378,14 +378,14 @@ mod tests {
             .filter_map(|(_, n)| Some((n.role(), n.label()?)))
             .collect();
         assert!(
-            named.contains(&(egui::Role::Heading, "AtomaCode user guide")),
+            named.contains(&(egui::Role::Heading, "Atoma Code user guide")),
             "{named:?}"
         );
         // A paragraph is a label whose value is its text.
         assert!(update.nodes.iter().any(|(_, n)| {
             n.role() == egui::Role::Label
                 && n.value()
-                    .is_some_and(|v| v.starts_with("New to AtomaCode?"))
+                    .is_some_and(|v| v.starts_with("New to Atoma Code?"))
         }));
         assert!(named.contains(&(egui::Role::Button, "Where things are kept")));
 
