@@ -29,7 +29,7 @@
    | `[discord] repository` | true | The `View Repository` button. |
    | `[discord] elapsed` | true | The time since Atoma Code started. |
 
-   - **`Idling...`** shows when no file is open, and after 5 minutes with no change of the folder, the file or the caret [choice]. The caret counts whether or not `position` shows it.
+   - **`Idling...`** shows when no file is open, and after 10 minutes with no change of the folder, the file or the caret (the owner, 2026-11-18: "auto idles after 10m of no interaction with the code"; it was 5 minutes, the builder's choice). Typing moves the caret, so it counts; scrolling alone doesn't. The caret counts whether or not `position` shows it.
    - The Settings panel has a **Discord** page with the seven toggles.
 
 3. **A folder's own `[discord]` waits for trust**, as its fonts do (ADR 0007). A repository someone cloned must not be able to switch the card on. In a trusted folder it applies, so a user can keep one project off the card from that folder's file.

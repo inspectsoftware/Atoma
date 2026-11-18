@@ -29,8 +29,9 @@ const MAX_FRAME: usize = 64 * 1024;
 /// The least time between two updates, and between two tries to reach Discord. Discord's
 /// documentation names no limit today; 15 s is the one its older RPC pages gave.
 const EVERY: Duration = Duration::from_secs(15);
-/// With no change for this long, the card says so.
-const IDLE: Duration = Duration::from_secs(5 * 60);
+/// With no change of the folder, the file or the caret for this long, the card says so
+/// (owner, 2026-11-18).
+const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// What is open, as the window knows it. [`activity`] leaves out what `show` hides.
 #[derive(Clone, Debug, PartialEq, Eq)]

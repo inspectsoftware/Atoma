@@ -677,7 +677,8 @@ impl View {
             DISCORD => Self::note(
                 ui,
                 "Everyone who can see your Discord profile sees the card. It says \
-                 \"Idling...\" when no file is open, and after 5 minutes without a change.",
+                 \"Idling...\" when no file is open, and after 10 minutes without typing or moving \
+                 the caret.",
             ),
             KEYBOARD => self.keyboard_ui(ui, data, actions),
             TRUST => Self::trust_ui(ui, data, actions),
