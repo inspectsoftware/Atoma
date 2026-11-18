@@ -390,8 +390,8 @@ const ROWS: &[Row] = &[
         DISCORD,
         "discord.language",
         "Language logo",
-        "The language's logo as the big picture, with Atoma Code's as the small one. Off, \
-         the big picture is Atoma Code's.",
+        "The language's logo as a small badge on Atoma Code's. Off, Atoma Code's logo is \
+         shown alone.",
         Kind::Toggle(true),
     ),
     row(

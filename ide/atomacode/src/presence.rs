@@ -130,18 +130,19 @@ fn activity(c: &Card, idle: bool) -> Value {
             None => "Working on a file".to_owned(),
         },
     };
-    let assets = match language {
-        Some((key, name)) => {
-            // Discord refuses a hover text of one character.
-            let text = if name.len() < 2 {
-                format!("{name} language")
-            } else {
-                name.to_owned()
-            };
-            json!({"large_image": key, "large_text": text, "small_image": LOGO, "small_text": NAME})
-        }
-        None => json!({"large_image": LOGO, "large_text": NAME}),
-    };
+    // The Atoma Code logo is the big picture; the language's is the badge on it (owner,
+    // 2026-11-18).
+    let mut assets = json!({"large_image": LOGO, "large_text": NAME});
+    if let Some((key, name)) = language {
+        // Discord refuses a hover text of one character.
+        let text = if name.len() < 2 {
+            format!("{name} language")
+        } else {
+            name.to_owned()
+        };
+        assets["small_image"] = key.into();
+        assets["small_text"] = text.into();
+    }
     let mut a = json!({"state": clip(&state), "assets": assets});
     if let Some(f) = c.folder.as_ref().filter(|_| show.folder) {
         a["details"] = clip(&format!("In {f}")).into();
@@ -470,8 +471,8 @@ mod tests {
                 "details": "In Atoma",
                 "state": "Working on main.rs:8:12",
                 "assets": {
-                    "large_image": "rust", "large_text": "Rust",
-                    "small_image": "atoma-code", "small_text": "Atoma Code",
+                    "large_image": "atoma-code", "large_text": "Atoma Code",
+                    "small_image": "rust", "small_text": "Rust",
                 },
                 "buttons": [{"label": "View Repository", "url": "https://github.com/o/r"}],
             })
@@ -504,11 +505,14 @@ mod tests {
         assert_eq!(with(|c| c.file = None)["state"], "Idling...");
         let idle = activity(&card(), true);
         assert_eq!(idle["state"], "Idling...");
-        assert_eq!(idle["assets"]["large_image"], "atoma-code");
+        assert_eq!(
+            idle["assets"],
+            json!({"large_image": "atoma-code", "large_text": "Atoma Code"})
+        );
         assert_eq!(idle["details"], "In Atoma");
         // One character is no hover text for Discord; a long name is cut.
         let c = with(|c| c.file = Some(("a.c".into(), language(Path::new("a.c")))));
-        assert_eq!(c["assets"]["large_text"], "C language");
+        assert_eq!(c["assets"]["small_text"], "C language");
         let long = with(|c| c.folder = Some("x".repeat(300)));
         assert_eq!(long["details"].as_str().unwrap().chars().count(), 128);
     }

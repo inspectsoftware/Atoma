@@ -9,7 +9,7 @@
 
 ## Context
 
-- **What the owner asked for.** Atoma Code on the user's Discord profile, as editors show there: the app's name, the folder, the file with line and column, how long the app has run, a `View Repository` button, the language's logo as the big picture and the Atoma Code logo as the small one. A toggle in Settings, and a choice of what is shown.
+- **What the owner asked for.** Atoma Code on the user's Discord profile, as editors show there: the app's name, the folder, the file with line and column, how long the app has run, a `View Repository` button, the language's logo as the big picture and the Atoma Code logo as the small one (swapped by the owner the same day, after seeing the card: "the language image is supposed to be the small icon"; decision 2). A toggle in Settings, and a choice of what is shown.
 - **How Discord takes it.** The Discord desktop app listens on a local pipe (`\\?\pipe\discord-ipc-0` to `-9` on Windows, a Unix socket of the same name under `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`, `TEMP` or `/tmp` elsewhere). A program sends a handshake with the id of an application registered with Discord, then `SET_ACTIVITY` commands. Each frame is a 4-byte opcode, a 4-byte length and JSON [V: Discord's RPC page; the byte order is little-endian in its example].
 - **What it costs the user.** The card is public to whoever can see the user's profile. It carries the folder's name, the file's name and the repository's address.
 
@@ -25,7 +25,7 @@
    | `[discord] folder` | true | `In <folder>`. |
    | `[discord] file` | true | `Working on <file>`. Without it: `Working in <language>`, or `Working on a file`. |
    | `[discord] position` | true | `:<line>:<column>` after the file's name. |
-   | `[discord] language` | true | The language's logo as the big picture, with the Atoma Code logo as the small one. Without it, or for a file whose language has no logo: the Atoma Code logo, big. |
+   | `[discord] language` | true | The language's logo as the small picture, a badge on the Atoma Code logo, which is always the big one (amended 2026-11-18 by the owner; it was the other way round). Without it, or for a file whose language has no logo: the Atoma Code logo alone. |
    | `[discord] repository` | true | The `View Repository` button. |
    | `[discord] elapsed` | true | The time since Atoma Code started. |
 
@@ -53,7 +53,7 @@
 7. **Discord's side is the owner's.** The card's name and pictures come from the application registered with Discord (id `1572659930601623705`, named "Atoma Code"), not from the app.
    - The id is public by design; it is a constant in `presence.rs`.
    - The pictures are that application's art assets, found by key: `atoma-code` for the logo, and `luau`, `rust`, `python`, `javascript`, `typescript`, `go`, `c`, `cpp`, `csharp`, `java`, `html`, `css`, `json`, `yaml`, `toml`, `markdown`, `shell` for the languages `icons.rs` knows. The owner uploads them; nothing is in the repository, so it carries no other project's logo.
-   - A key with no uploaded picture shows no picture [V: before any upload, Discord's answer to the card kept `large_text` and `small_text` and dropped both pictures, 2026-11-18].
+   - A key with no uploaded picture shows no picture [V: before any upload, Discord's answer to the card kept `large_text` and `small_text` and dropped both pictures, 2026-11-18]. With no big picture, Discord shows the application's icon in its place and no small one [V: the owner's screenshot, 2026-11-18, while the application had one art asset, `atoma-mark-discord`].
    - Discord took the card as built: its answer named the application "Atoma Code", type Playing, with the details, the state, the timer and the button [V: `real_discord_takes_the_card_and_clears_it`, run against the Discord app on the development machine, 2026-11-18]. How the card looks on a profile was not seen.
 
 ## Not decided here

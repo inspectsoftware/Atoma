@@ -78,7 +78,7 @@ presence = false        # the card itself; each key below is on by default
 folder = true           # "In MyGame"
 file = true             # "Working on main.rs"
 position = true         # ":8:12" after the file's name
-language = true         # the language's logo as the big picture
+language = true         # the language's logo as a badge on Atoma Code's
 repository = true       # the View Repository button
 elapsed = true          # the time since Atoma Code started
 
@@ -103,7 +103,7 @@ comment = "//"          # the line comment Ctrl+/ uses for these files
 
 Both take globs separated by commas, written as in `.gitignore`; a glob for a folder covers everything in it. A folder's own `.atomacode/settings.toml` can set them too.
 
-**Discord.** **Settings › Discord › Discord Rich Presence** shows on your Discord profile that you are in Atoma Code: `In MyGame`, `Working on main.rs:8:12`, how long Atoma Code has been open, the language's logo with Atoma Code's beside it, and a **View Repository** button. It is off until you turn it on, and it needs the Discord app running on the same computer (Discord in a browser can't see it). Everyone who can see your profile sees the card.
+**Discord.** **Settings › Discord › Discord Rich Presence** shows on your Discord profile that you are in Atoma Code: `In MyGame`, `Working on main.rs:8:12`, how long Atoma Code has been open, Atoma Code's logo with the language's as a small badge on it, and a **View Repository** button. It is off until you turn it on, and it needs the Discord app running on the same computer (Discord in a browser can't see it). Everyone who can see your profile sees the card.
 - A switch for each part chooses what is on it. With **File name** off, the card says `Working in Rust` instead. With no file open, or after 5 minutes without a change, it says `Idling...`.
 - **View Repository** opens the folder's `origin` remote in a browser. It shows only in a trusted folder (git runs only there), and its address is sent without the user name, password or token a remote can hold. A remote that isn't on the web (a folder on disk) gives no button.
 - Turning it off takes the card away at once; so does quitting. Discord's answer when it refuses the card is in **Output › Atoma Code**.

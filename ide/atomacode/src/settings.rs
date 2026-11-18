@@ -53,7 +53,7 @@ pub const SETTINGS_TEMPLATE: &str = "\
 # folder = true              # \"In <folder>\"
 # file = true                # \"Working on <file>\"
 # position = true            # the line and column after the file's name
-# language = true            # the language's logo as the big picture
+# language = true            # the language's logo as a badge on Atoma Code's
 # repository = true          # the View Repository button
 # elapsed = true             # the time since Atoma Code started
 ";
