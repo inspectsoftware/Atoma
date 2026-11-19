@@ -1961,7 +1961,8 @@ impl App {
         // Applies as the panels' first size: at startup, not when switching folders.
         self.side_w = s.side_width.unwrap_or(self.side_w);
         self.bottom_h = s.bottom_height.unwrap_or(self.bottom_h);
-        self.show_agent = s.show_agent;
+        // The agent window stays closed at startup, whatever it was at the last quit (owner,
+        // 2026-11-19): `show_agent` is still saved, for older builds that read it.
         self.not_roblox = s.not_roblox;
         // A width from before ADR 0022 is the old panel's: too narrow for the window.
         let saved = [s.agent_width, s.agent_height].map(Option::unwrap_or_default);
