@@ -345,6 +345,8 @@ enum Click {
     GhAutofix(u64),
     FoldersRefresh,
     RemoteToggle,
+    DropComment(usize),
+    ToggleFollow,
     /// A mode that skips the agent's questions, asked first (id, name).
     AskMode(String, String),
     CancelMode,
@@ -1177,6 +1179,19 @@ impl AgentPanel {
         path: &Path,
         ctx: &egui::Context,
     ) -> Vec<(std::ops::Range<usize>, Color32)> {
+        let running: HashSet<String> = self
+            .session
+            .iter()
+            .chain(self.parked.iter().map(|p| &p.session))
+            .filter(|s| s.thread.is_turn_running())
+            .map(|s| s.thread.meta.id.clone())
+            .collect();
+        // While its turn runs, an edit counts as just made.
+        for l in &mut self.live {
+            if running.contains(&l.thread) {
+                l.at = Instant::now();
+            }
+        }
         self.live.retain(|l| l.at.elapsed() < LIVE_FOR);
         let Some(l) = self.live.iter().find(|l| l.path == path) else {
             return Vec::new();
@@ -1485,6 +1500,7 @@ impl AgentPanel {
     fn open_thread(&mut self, path: &Path, out: &mut Vec<PanelEvent>) {
         match Thread::load(path) {
             Ok((thread, skipped)) => {
+                self.focus = true;
                 let id = &thread.meta.id;
                 if self
                     .session
@@ -1859,6 +1875,8 @@ const LIVE_FOR: Duration = Duration::from_secs(4);
 
 /// One write by an agent: the file, the 0-based lines it changed, and when.
 struct LiveEdit {
+    /// The thread that wrote it: its tint stays while its turn runs.
+    thread: String,
     path: PathBuf,
     lines: Vec<std::ops::Range<usize>>,
     at: Instant,
@@ -1935,6 +1953,7 @@ fn poll_session(
                             if !lines.is_empty() {
                                 live.retain(|l| l.path != path);
                                 live.push(LiveEdit {
+                                    thread: s.thread.meta.id.clone(),
                                     path: path.clone(),
                                     lines,
                                     at: Instant::now(),
@@ -2299,6 +2318,21 @@ impl AgentPanel {
             .show(ui, |ui| self.tasks(ui, &mut clicks));
         if self.page == Page::Chat {
             self.terminal_panel(ui, &mut clicks, &mut out);
+        }
+        // Ctrl+1 to Ctrl+8 open the rail's pages, in its order (ADR 0029).
+        for (key, page) in [
+            (Key::Num1, Page::Chat),
+            (Key::Num2, Page::Inbox),
+            (Key::Num3, Page::Board),
+            (Key::Num4, Page::Automations),
+            (Key::Num5, Page::GitHub),
+            (Key::Num6, Page::Usage),
+            (Key::Num7, Page::Folders),
+            (Key::Num8, Page::Remote),
+        ] {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                clicks.push(Click::Page(page));
+            }
         }
         // Ctrl+K searches the threads (ADR 0029).
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
@@ -2722,13 +2756,30 @@ impl AgentPanel {
                 }
             }
             Click::ClearComments => self.comments.clear(),
+            Click::DropComment(i) => {
+                if i < self.comments.len() {
+                    self.comments.remove(i);
+                }
+            }
+            Click::ToggleFollow => {
+                self.follow = !self.follow;
+                self.followed = None;
+            }
             Click::DiffMode(on) => {
                 self.diff_mode = on;
                 self.browser_mode = false;
                 self.code_open = true;
             }
             Click::DiffAll(on) => self.diff_all = on,
-            Click::Comment(path, line) => self.commenting = Some((path, line, String::new())),
+            Click::Comment(path, line) => {
+                let had = self
+                    .comments
+                    .iter()
+                    .find(|(p, l, _, _)| *p == path && *l == line)
+                    .map(|(_, _, c, _)| c.clone())
+                    .unwrap_or_default();
+                self.commenting = Some((path, line, had));
+            }
             Click::CancelComment => self.commenting = None,
             Click::AddComment => {
                 if let Some((path, line, text)) = self.commenting.take()
@@ -2737,6 +2788,8 @@ impl AgentPanel {
                     let code = current_text(editors, &path)
                         .and_then(|t| t.lines().nth(line.saturating_sub(1)).map(str::to_owned))
                         .unwrap_or_default();
+                    self.comments
+                        .retain(|(p, l, _, _)| !(*p == path && *l == line));
                     self.comments.push((
                         path,
                         line,
@@ -2987,6 +3040,7 @@ impl AgentPanel {
                 self.page = Page::Chat;
                 self.new_thread(&agent, out);
                 self.composer = text;
+                self.focus = true;
                 if send {
                     self.send(ctx, editors, out);
                 }
@@ -3688,7 +3742,9 @@ impl AgentPanel {
                 ui,
                 &format!("New thread with {name}"),
                 Some(&format!(
-                    "{name} uses your own {name} settings, including its MCP servers and hooks."
+                    "Say what you want done, for example: change the Buy button's text to \
+                     Purchase. {name} reads your files, makes the change, and lists every file it \
+                     touched for you to keep or undo. It uses your own {name} settings."
                 )),
             );
             return;
@@ -4361,22 +4417,31 @@ impl AgentPanel {
                             .iter()
                             .map(|(p, l, c, _)| format!("{}:{l}: {c}", file_name(p)))
                             .collect();
-                        if soft::chip(
+                        let chip = soft::chip(
                             ui,
                             22.0,
                             chip_style,
                             ChipGlyph::Dot(theme::WARN()),
-                            &format!("{n} {}  ×", if n == 1 { "comment" } else { "comments" }),
+                            &format!("{n} {}", if n == 1 { "comment" } else { "comments" }),
                             Sense::click(),
                             None,
                         )
-                        .on_hover_text(
-                            list.join("\n") + "\n\nGo with the next message. Click to drop them.",
-                        )
-                        .clicked()
-                        {
-                            clicks.push(Click::ClearComments);
-                        }
+                        .on_hover_text("Go with the next message. Click to see or drop them.");
+                        egui::Popup::menu(&chip).show(|ui| {
+                            for (i, c) in list.iter().enumerate() {
+                                if ui
+                                    .button(format!("×  {c}"))
+                                    .on_hover_text("Drop this comment")
+                                    .clicked()
+                                {
+                                    clicks.push(Click::DropComment(i));
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Drop all").clicked() {
+                                clicks.push(Click::ClearComments);
+                            }
+                        });
                     }
                     if self.page_text.is_some()
                         && soft::chip(
@@ -5333,9 +5398,17 @@ fn items_ui(
                 let drawn = child.min_rect();
                 if matches.contains(&i) {
                     let bar = Rect::from_min_max(
-                        pos2(drawn.left() - 7.0, drawn.top()),
+                        pos2(drawn.left() - 9.0, drawn.top()),
                         pos2(drawn.left() - 5.0, drawn.bottom()),
                     );
+                    if current == Some(i) {
+                        ui.painter().rect_stroke(
+                            drawn.expand(3.0),
+                            soft::R,
+                            Stroke::new(1.5, theme::ACCENT()),
+                            StrokeKind::Outside,
+                        );
+                    }
                     let colour = if current == Some(i) {
                         theme::ACCENT()
                     } else {

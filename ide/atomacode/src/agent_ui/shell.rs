@@ -305,6 +305,33 @@ impl AgentPanel {
                     {
                         clicks.push(c.clone());
                     }
+                    if let Some(i) = r.parked
+                        && ui.rect_contains_pointer(resp.rect)
+                    {
+                        let b = Rect::from_center_size(
+                            pos2(resp.rect.right() - 26.0, resp.rect.center().y),
+                            vec2(24.0, 24.0),
+                        );
+                        let split = self.split.as_deref() == Some(r.id.as_str());
+                        let name = if split {
+                            "Close side by side"
+                        } else {
+                            "Show side by side"
+                        };
+                        let side =
+                            ui.interact(b, Id::unique(("side-by-side", &r.id)), Sense::click());
+                        paint::named(&side, egui::Role::Button, name, true);
+                        let p = ui.painter();
+                        p.rect_filled(b, soft::R, theme::BG_PILL());
+                        soft::icon(p, b.center(), Icon::Panel, theme::TEXT_PRIMARY());
+                        if side.on_hover_text(name).clicked() {
+                            clicks.push(if split {
+                                Click::Unsplit
+                            } else {
+                                Click::Split(i)
+                            });
+                        }
+                    }
                     let Some(path) = r.path.clone() else { continue };
                     resp.context_menu(|ui| {
                         if ui.button("Rename…").clicked() {

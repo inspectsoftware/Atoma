@@ -169,10 +169,10 @@ impl AgentPanel {
                             }
                             ui.horizontal(|ui| {
                                 if soft::pill(ui, "Send to agent", PillKind::Outlined, PillSize::Inline)
-                                    .on_hover_text("A new thread that reviews it")
+                                    .on_hover_text("A new thread with a review request in its message box: pick the model, then send")
                                     .clicked()
                                 {
-                                    clicks.push(Click::GhSend(review_prompt(p), true));
+                                    clicks.push(Click::GhSend(review_prompt(p), false));
                                 }
                                 if soft::pill(ui, "Ask", PillKind::Ghost, PillSize::Inline)
                                     .on_hover_text("A new thread with it in the composer, to ask your own question")
@@ -212,7 +212,7 @@ impl AgentPanel {
                             });
                             ui.horizontal(|ui| {
                                 if soft::pill(ui, "Send to agent", PillKind::Outlined, PillSize::Inline)
-                                    .on_hover_text("A new thread that works on it")
+                                    .on_hover_text("A new thread with the task in its message box: pick the model, then send")
                                     .clicked()
                                 {
                                     clicks.push(Click::GhSend(
@@ -220,7 +220,7 @@ impl AgentPanel {
                                             "Work on issue #{} “{}” ({}). Read it with `gh issue view {}`, then fix it.",
                                             i.number, i.title, i.url, i.number
                                         ),
-                                        true,
+                                        false,
                                     ));
                                 }
                                 if soft::pill(ui, "Ask", PillKind::Ghost, PillSize::Inline).clicked() {

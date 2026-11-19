@@ -69,6 +69,11 @@ impl AgentPanel {
                 (Column::Review, "Review"),
                 (Column::Done, "Done"),
             ];
+            let states: HashMap<String, (Option<Color32>, String)> = self
+                .task_rows()
+                .into_iter()
+                .map(|r| (r.id.clone(), (r.dot, r.sub.clone())))
+                .collect();
             let todos: Vec<(Column, crate::board::Todo)> = self
                 .board
                 .todos
@@ -98,6 +103,19 @@ impl AgentPanel {
                                         )
                                         .wrap(),
                                     );
+                                    if let Some((dot, sub)) =
+                                        t.thread.as_ref().and_then(|id| states.get(id))
+                                    {
+                                        ui.horizontal(|ui| {
+                                            let (r, _) = ui.allocate_exact_size(
+                                                vec2(8.0, 14.0),
+                                                Sense::hover(),
+                                            );
+                                            let c = dot.unwrap_or(theme::TEXT_MUTED());
+                                            ui.painter().circle_filled(r.center(), 3.0, c);
+                                            small(ui, sub);
+                                        });
+                                    }
                                     ui.add_space(4.0);
                                     ui.horizontal_wrapped(|ui| {
                                         let b = |c| Click::Board(c);
@@ -426,10 +444,12 @@ impl AgentPanel {
                         g,
                         colour,
                     );
-                    let commented = self
+                    let comment = self
                         .comments
                         .iter()
-                        .any(|(p, l, _, _)| *p == path && l == line);
+                        .find(|(p, l, _, _)| *p == path && l == line)
+                        .map(|(_, _, c, _)| c.clone());
+                    let commented = comment.is_some();
                     if commented && *kind != '@' {
                         ui.painter().circle_filled(
                             pos2(r.right() - 8.0, r.center().y),
@@ -437,11 +457,11 @@ impl AgentPanel {
                             theme::WARN(),
                         );
                     }
-                    if resp
-                        .on_hover_text("Click to comment on this line for the agent")
-                        .clicked()
-                        && *kind != '@'
-                    {
+                    let hint = match &comment {
+                        Some(c) => format!("Your comment: {c}\nClick to edit it"),
+                        None => "Click to comment on this line for the agent".to_owned(),
+                    };
+                    if resp.on_hover_text(hint).clicked() && *kind != '@' {
                         clicks.push(Click::Comment(path.clone(), *line));
                     }
                     // The comment box under the line it is about.

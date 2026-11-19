@@ -69,7 +69,7 @@ fn level_name(name: &str) -> String {
 fn shown(c: &Choice) -> String {
     match &c.about {
         Some(about) if c.value.0.eq_ignore_ascii_case("default") && !about.is_empty() => {
-            about.clone()
+            format!("Default ({about})")
         }
         _ => c.name.clone(),
     }
@@ -213,8 +213,22 @@ impl AgentPanel {
                             } else {
                                 about.to_owned()
                             };
+                            let step = level
+                                && ui.input_mut(|i| {
+                                    i.consume_key(
+                                        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                                        Key::E,
+                                    )
+                                });
+                            let stepped = step.then(|| at.map_or(0, |a| (a + 1) % choices.len()));
+                            let hint = if level {
+                                format!("{hint}\nCtrl+Shift+E steps through the levels.")
+                            } else {
+                                hint
+                            };
                             if let Some(i) =
                                 soft::field_levels(ui, &opt.name, &names, current, hint.trim())
+                                    .or(stepped)
                             {
                                 set(clicks, choices[i].value.clone().into());
                             }
@@ -246,7 +260,12 @@ impl AgentPanel {
                                 }
                                 if first < choices.len() {
                                     ui.separator();
-                                    let more = format!("More ({})", choices.len() - first);
+                                    let rest = choices.len() - first;
+                                    let more = if opt.category == Some(Category::Model) {
+                                        format!("Older models ({rest})")
+                                    } else {
+                                        format!("More ({rest})")
+                                    };
                                     ui.menu_button(more, |ui| {
                                         for c in &choices[first..] {
                                             item(ui, clicks, c);
@@ -267,6 +286,12 @@ impl AgentPanel {
                 }
                 _ => {}
             }
+        }
+        if soft::field_switch(ui, "Follow", self.follow)
+            .on_hover_text("The editor goes to each file the agent writes or points at")
+            .clicked()
+        {
+            clicks.push(Click::ToggleFollow);
         }
     }
 }
@@ -309,7 +334,7 @@ mod tests {
         assert_eq!(control_for(true, &seven), Control::Menu);
         // The button names the model a default stands for.
         let default = choice("default", "Default (recommended)", Some("Opus 5.5"));
-        assert_eq!(shown(&default), "Opus 5.5");
+        assert_eq!(shown(&default), "Default (Opus 5.5)");
         assert_eq!(
             shown(&choice("opus", "Opus 5.5", Some("For complex work"))),
             "Opus 5.5"

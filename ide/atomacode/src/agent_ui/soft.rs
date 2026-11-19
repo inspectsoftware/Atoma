@@ -573,6 +573,7 @@ pub fn field_levels(
     let track = Rect::from_min_max(pos2(x, rect.top() + 1.0), rect.max - vec2(0.0, 1.0));
     ui.painter().rect_filled(track, R, theme::BG_TRACK());
     let mut clicked = None;
+    let mut focused = None;
     let mut left = track.left() + 2.0;
     for (i, (name, w)) in names.iter().zip(&widths).enumerate() {
         let seg = Rect::from_min_size(
@@ -588,9 +589,18 @@ pub fn field_levels(
             true,
         );
         let on = i == current;
+        if r.has_focus() {
+            focused = Some(i);
+        }
         let p = ui.painter();
         if on {
             p.rect_filled(seg, R - 2.0, theme::BG_PILL());
+            p.rect_stroke(
+                seg,
+                R - 2.0,
+                Stroke::new(1.0, theme::ACCENT()),
+                StrokeKind::Inside,
+            );
         } else if r.hovered() {
             p.rect_filled(seg, R - 2.0, theme::BG_RAISED());
         }
@@ -606,6 +616,27 @@ pub fn field_levels(
         }
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
             clicked = Some(i);
+        }
+    }
+    if let Some(f) = focused {
+        let (back, on) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+            )
+        });
+        let to = if back {
+            f.checked_sub(1)
+        } else if on {
+            Some(f + 1).filter(|&t| t < names.len())
+        } else {
+            None
+        };
+        if let Some(t) = to {
+            ui.memory_mut(|m| m.request_focus(resp.id.with(t)));
+            if t != current {
+                clicked = Some(t);
+            }
         }
     }
     clicked
