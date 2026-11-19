@@ -613,6 +613,7 @@ impl App {
             minimap: s.minimap,
         };
         self.editors.tidy = (s.trim_trailing_whitespace, s.final_newline);
+        self.intel.set_word_completion(s.word_completion);
         self.settings = s;
         // The files as written, for the Settings window.
         let (table, problem) = user

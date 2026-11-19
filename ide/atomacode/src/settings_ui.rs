@@ -237,6 +237,14 @@ const ROWS: &[Row] = &[
     ),
     row(
         1,
+        "editor.word_completion",
+        "Complete words",
+        "In a file no language server completes, typing a word of three letters lists the \
+         file's words, those of other open files of its language, and its keywords.",
+        Kind::Toggle(true),
+    ),
+    row(
+        1,
         "editor.indent",
         "Indentation of a new file",
         "What Tab inserts in a file that has no indentation yet. An indented file keeps its own.",

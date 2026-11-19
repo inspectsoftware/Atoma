@@ -88,6 +88,21 @@ impl Language {
     }
 }
 
+/// The keywords of the file's language, each once: what word completion offers after the
+/// file's own words (§4.28). Empty for a file whose language has no table.
+pub fn of_file(path: &Path) -> Vec<&'static str> {
+    let Some(language) = Language::of(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<&'static str> = Vec::new();
+    for (k, _) in language.tables().iter().flat_map(|t| t.iter()) {
+        if !out.contains(k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
 /// The hover card's Markdown for `word` in the file `path`, when `word` is a keyword there.
 pub fn card(path: &Path, word: &str) -> Option<String> {
     let language = Language::of(path)?;

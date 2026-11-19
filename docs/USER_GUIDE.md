@@ -61,6 +61,7 @@ highlight_line = true   # the band on the caret's line
 auto_close = true       # an opening bracket or quote adds its closer
 wrap = false            # long lines go on in the rows below
 minimap = false         # the whole file, small, at the right of the code
+word_completion = true  # with no language server completing a file, its words are offered
 trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
 final_newline = false   # Save ends the file with a line break
 font = "Consolas"       # the code's font: a font on this system, or the full path of a font file on this computer
@@ -137,7 +138,7 @@ Pictures may be PNG, JPEG, GIF, WebP or SVG; a moving GIF or WebP moves. A READM
 
 ### Snippets
 
-An extension's snippets appear in the completion list of their language, also in a file with no language server: type the first letters of a snippet's name, or press Ctrl+Space, then Enter or Tab.
+An extension's snippets appear in the completion list of their language, also in a file with no language server (after the file's words there, see "Completing words, with no server" below): type the first letters of a snippet's name, or press Ctrl+Space, then Enter or Tab.
 
 A snippet lands with its first placeholder selected: type over it, then press Tab for the next one and Shift+Tab for the one before. Esc leaves the snippet. A language server's snippets work the same way.
 
@@ -150,6 +151,8 @@ The theme applies to the code at once. The panels around the code keep Atoma Cod
 ### Completion and diagnostics in other languages
 
 **Tooltips.** Rest the mouse on a name and Atoma Code shows what it is: a function's signature and its documentation, a variable's type. This comes from the language's *language server*, a program you install once per language. On a keyword (`async`, `def`, `await`, `local`...) Atoma Code shows its own short note, with or without a server.
+
+**Completing words, with no server.** In a file no language server completes (none installed, one waiting for trust or still starting, or a `.txt` file), typing the third letter of a word opens a list of words: those of the file, nearest the caret first, then those of the other open files of the same language, then the language's keywords, and any snippets. Enter or Tab puts the chosen word in, Esc closes the list. It doesn't open by itself inside a string or a comment; Ctrl+Space opens it anywhere. These are only words that are already there, with no idea of what they mean. Once the language's server runs, its own completion takes over. **Complete words** in the Settings window (`[editor] word_completion = false`) turns it off.
 
 Atoma Code knows 13 common language servers and starts one when you open a file of its language, if the program is installed and on your `PATH`.
 

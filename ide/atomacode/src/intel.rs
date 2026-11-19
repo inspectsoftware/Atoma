@@ -2,7 +2,7 @@
 //! server: completion, hover, signature help, go to definition and references. Each one asks
 //! only when the server offers it, never waits, and drops an answer the editor has moved past.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -206,6 +206,138 @@ fn word_at(doc: &Document, at: usize) -> Option<(usize, usize)> {
         e += 1;
     }
     (e > s).then_some((s, e))
+}
+
+/// Word completion (§4.28): a word is offered from this many chars, and the list opens by
+/// itself when the word being typed reaches it.
+const WORD_MIN: usize = 3;
+/// At most this many lines are read for words: around the caret in its own file, from the
+/// top in another one.
+const WORD_LINES: usize = 20_000;
+/// At most this many distinct words, the nearest ones.
+const WORD_CAP: usize = 5_000;
+/// At most this many rows of a word list are shown.
+const WORD_SHOWN: usize = 50;
+/// Another open file over this many bytes gives no words.
+const WORD_FILE_MAX: usize = 1 << 20;
+
+/// The words already met.
+type WordSet = HashSet<String>;
+
+/// The words on `line` of [`WORD_MIN`] chars or more that don't start with a digit, each
+/// given once to `add` (in the order they come) unless it is in `seen`; the word that spans
+/// char column `skip` (the one being typed) is left out. Stops when `add` says so.
+fn line_words(
+    line: &str,
+    skip: Option<usize>,
+    seen: &mut WordSet,
+    add: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    let mut start: Option<(usize, usize)> = None; // (byte, char column)
+    let mut col = 0;
+    let mut chars = line.char_indices();
+    loop {
+        let next = chars.next();
+        match (next, start) {
+            (Some((i, c)), None) if is_word(c) => start = Some((i, col)),
+            (Some((_, c)), Some(_)) if is_word(c) => {}
+            (next, Some((s, s_col))) => {
+                let end = next.map_or(line.len(), |(i, _)| i);
+                let word = &line[s..end];
+                let spans_skip = skip.is_some_and(|k| s_col <= k && k <= col);
+                if !spans_skip
+                    && col - s_col >= WORD_MIN
+                    && !word.starts_with(|c: char| c.is_ascii_digit())
+                    && !seen.contains(word)
+                {
+                    seen.insert(word.to_owned());
+                    if !add(word) {
+                        return false;
+                    }
+                }
+                start = None;
+            }
+            (_, None) => {}
+        }
+        if next.is_none() {
+            return true;
+        }
+        col += 1;
+    }
+}
+
+/// The words of `rope` at lines `lines`, after the ones in `seen`, until `out` holds
+/// [`WORD_CAP`]. The caret's line leaves out the word being typed. Lines over the code
+/// view's `LONG_LINE` are skipped.
+fn words_of<'a>(
+    lines: impl Iterator<Item = (usize, ropey::RopeSlice<'a>)>,
+    caret: Option<(usize, usize)>,
+    seen: &mut WordSet,
+    out: &mut Vec<String>,
+) {
+    if out.len() >= WORD_CAP {
+        return;
+    }
+    let mut add = |w: &str| {
+        out.push(w.to_owned());
+        out.len() < WORD_CAP
+    };
+    for (l, line) in lines {
+        if line.len_chars() > crate::code_view::LONG_LINE {
+            continue;
+        }
+        let text: std::borrow::Cow<str> = line.into();
+        let skip = caret.filter(|(cl, _)| *cl == l).map(|(_, c)| c);
+        if !line_words(&text, skip, seen, &mut add) {
+            return;
+        }
+    }
+}
+
+/// The lines of `rope` nearest line `at` first, with their numbers: `at`, the line above,
+/// the line below, and so on, [`WORD_LINES`] of them at most. Walked with two line
+/// iterators: looking each line up by number cost 200 ns a line [measured, 2026-11-19].
+fn lines_around(
+    rope: &ropey::Rope,
+    at: usize,
+) -> impl Iterator<Item = (usize, ropey::RopeSlice<'_>)> {
+    let at = at.min(rope.len_lines().saturating_sub(1));
+    let mut down = rope.lines_at(at).enumerate();
+    let mut up = rope.lines_at(at);
+    let mut above = at;
+    // Toggled before each look: the first is `at` itself, below.
+    let mut take_up = true;
+    std::iter::from_fn(move || {
+        for _ in 0..2 {
+            take_up = !take_up;
+            if !take_up {
+                if let Some((k, l)) = down.next() {
+                    return Some((at + k, l));
+                }
+            } else if above > 0
+                && let Some(l) = up.prev()
+            {
+                above -= 1;
+                return Some((above, l));
+            }
+        }
+        None
+    })
+    .take(WORD_LINES)
+}
+
+/// Whether two files are of one language for word completion: the same `keywords.rs`
+/// language, or, for files it doesn't know, the same ending.
+fn same_language(a: &Path, b: &Path) -> bool {
+    use crate::keywords::Language;
+    match (Language::of(a), Language::of(b)) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) => {
+            let ending = |p: &Path| p.extension().map(|e| e.to_ascii_lowercase());
+            ending(a) == ending(b)
+        }
+        _ => false,
+    }
 }
 
 fn position(doc: &Document, at: usize) -> Value {
@@ -456,11 +588,20 @@ struct Completion {
     incomplete: bool,
     /// The selected item's documentation, laid out.
     docs: Option<(usize, Markdown)>,
+    /// Made without a server: the extension snippets, and the file's words when `words`.
+    local: bool,
+    /// Holds the words and keywords of word completion, ordered as [`Completion::filter_words`]
+    /// says.
+    words: bool,
 }
 
 impl Completion {
     /// Filters and orders the items by the word typed so far.
     fn filter(&mut self, typed: &str) {
+        if self.words {
+            self.filter_words(typed);
+            return;
+        }
         let mut scored: Vec<(i32, usize)> = self
             .items
             .iter()
@@ -481,6 +622,44 @@ impl Completion {
                 .then_with(|| sort_key(a.1).cmp(&sort_key(b.1)))
         });
         self.shown = scored.into_iter().map(|(_, i)| i).collect();
+        self.selected = 0;
+        self.docs = None;
+    }
+
+    /// Word completion's order (§4.28): words that start with the typed text in its case,
+    /// then in any case, then the other fuzzy matches; within each the better fuzzy score, then
+    /// the nearer word (a word of this file by its distance from the caret, then other files'
+    /// words, then keywords, then snippets: their `sort_text`). A word or keyword the same as
+    /// the typed text is left out, and at most [`WORD_SHOWN`] rows are kept.
+    fn filter_words(&mut self, typed: &str) {
+        use crate::commands::fold;
+        let n = typed.chars().count();
+        let mut scored: Vec<(u8, i32, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| it.kind == Some(CompletionItemKind::SNIPPET) || it.label != typed)
+            .filter_map(|(i, it)| {
+                let key = it.filter_text.as_deref().unwrap_or(&it.label);
+                let (score, _) = crate::commands::fuzzy(typed, key)?;
+                let class = if key.starts_with(typed) {
+                    0
+                } else if key.chars().take(n).map(fold).eq(typed.chars().map(fold)) {
+                    1
+                } else {
+                    2
+                };
+                Some((class, score, i))
+            })
+            .collect();
+        let sort_key = |i: usize| self.items[i].sort_text.as_deref().unwrap_or("");
+        scored.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(b.1.cmp(&a.1))
+                .then_with(|| sort_key(a.2).cmp(sort_key(b.2)))
+        });
+        scored.truncate(WORD_SHOWN);
+        self.shown = scored.into_iter().map(|(_, _, i)| i).collect();
         self.selected = 0;
         self.docs = None;
     }
@@ -508,6 +687,10 @@ pub struct Intel {
     completion: Option<Completion>,
     /// Extension snippets (ADR 0020 decision 9) as completion items, by file ending.
     snippets: HashMap<String, Vec<CompletionItem>>,
+    /// `[editor] word_completion = false`: a file no server completes offers no words.
+    words_off: bool,
+    /// The words of the other open files, with the revision and length they were read at.
+    word_index: HashMap<PathBuf, (u64, usize, Vec<String>)>,
     asked: Option<(ReqId, PathBuf, usize)>,
     sig: Option<Signature>,
     sig_asked: Option<ReqId>,
@@ -1029,22 +1212,111 @@ impl Intel {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Opens the list with the extension snippets alone, for a file whose language has no
-    /// server (or one that doesn't complete). The word being completed starts at `start`.
-    fn open_snippets(&mut self, b: &Buffer, start: usize) {
+    /// `[editor] word_completion` (§4.28).
+    pub fn set_word_completion(&mut self, on: bool) {
+        self.words_off = !on;
+    }
+
+    /// Opens the list for a file whose language has no server running (or one that doesn't
+    /// complete): the extension snippets, after the file's words and keywords when `words`.
+    /// The word being completed starts at `start`.
+    fn open_local(&mut self, editors: &Editors, b: &Buffer, start: usize, words: bool) {
         let caret = b.text.selections().primary().head;
         let typed = b.text.rope().slice(start.min(caret)..caret).to_string();
+        let mut items = if words {
+            self.word_items(editors, b)
+        } else {
+            Vec::new()
+        };
+        items.extend(self.snippets_for(&b.path).iter().cloned());
         let mut c = Completion {
             path: b.path.clone(),
             start,
-            items: self.snippets_for(&b.path).to_vec(),
+            items,
             shown: Vec::new(),
             selected: 0,
             incomplete: false,
             docs: None,
+            local: true,
+            words,
         };
         c.filter(&typed);
         self.completion = (!c.shown.is_empty()).then_some(c);
+    }
+
+    /// Word completion's items (§4.28): the words of `b` nearest the caret first, then those
+    /// of the other open files of its language, then its language's keywords. A word that is
+    /// also a keyword is shown as a keyword.
+    fn word_items(&mut self, editors: &Editors, b: &Buffer) -> Vec<CompletionItem> {
+        let rope = b.text.rope();
+        let caret = b.text.selections().primary().head.min(rope.len_chars());
+        let line = rope.char_to_line(caret);
+        let col = caret - rope.line_to_char(line);
+        let mut seen = WordSet::default();
+        let mut words = Vec::new();
+        words_of(
+            lines_around(rope, line),
+            Some((line, col)),
+            &mut seen,
+            &mut words,
+        );
+        // Other files' words: read again only when they changed.
+        self.word_index
+            .retain(|p, _| editors.bufs.iter().any(|o| o.path == *p));
+        for o in &editors.bufs {
+            let len = o.text.rope().len_bytes();
+            if words.len() >= WORD_CAP
+                || o.path == b.path
+                || len > WORD_FILE_MAX
+                || !same_language(&o.path, &b.path)
+            {
+                continue;
+            }
+            let rev = o.text.revision();
+            let index = self.word_index.entry(o.path.clone()).or_default();
+            if (index.0, index.1) != (rev, len) {
+                let (mut own_seen, mut own) = (WordSet::default(), Vec::new());
+                let lines = o.text.rope().lines().take(WORD_LINES).enumerate();
+                words_of(lines, None, &mut own_seen, &mut own);
+                *index = (rev, len, own);
+            }
+            for w in &index.2 {
+                if words.len() >= WORD_CAP {
+                    break;
+                }
+                if seen.insert(w.clone()) {
+                    words.push(w.clone());
+                }
+            }
+        }
+        let keywords = crate::keywords::of_file(&b.path);
+        let is_keyword: HashSet<&str> = keywords.iter().copied().collect();
+        let mut items: Vec<CompletionItem> = words
+            .into_iter()
+            .enumerate()
+            .map(|(i, w)| CompletionItem {
+                kind: Some(if is_keyword.contains(w.as_str()) {
+                    CompletionItemKind::KEYWORD
+                } else {
+                    CompletionItemKind::TEXT
+                }),
+                sort_text: Some(format!("0{i:05}")),
+                label: w,
+                ..Default::default()
+            })
+            .collect();
+        items.extend(
+            keywords
+                .into_iter()
+                .filter(|k| !seen.contains(*k))
+                .map(|k| CompletionItem {
+                    label: k.to_owned(),
+                    kind: Some(CompletionItemKind::KEYWORD),
+                    sort_text: Some(format!("1{k}")),
+                    ..Default::default()
+                }),
+        );
+        items
     }
 
     /// Ctrl+Space.
@@ -1058,7 +1330,7 @@ impl Intel {
             .is_none()
         {
             let caret = b.text.selections().primary().head;
-            self.open_snippets(b, word_start(&b.text, caret));
+            self.open_local(editors, b, word_start(&b.text, caret), !self.words_off);
             return;
         }
         let caret = b.text.selections().primary().head;
@@ -1384,7 +1656,7 @@ impl Intel {
         }
         match &prev {
             Some((p, _, _)) if *p != path => self.close_all(),
-            Some((_, r, _)) if *r != rev => self.typed(lsp, b, *r),
+            Some((_, r, _)) if *r != rev => self.typed(lsp, editors, b, *r),
             Some((_, _, c)) if *c != caret => {
                 // The caret moved without an edit.
                 if self.completion.as_ref().is_some_and(|c| caret < c.start) {
@@ -1524,7 +1796,7 @@ impl Intel {
 
     /// The document changed since revision `before`: typing opens, filters or closes the
     /// completion list and signature help.
-    fn typed(&mut self, lsp: &mut Lsp, b: &Buffer, before: u64) {
+    fn typed(&mut self, lsp: &mut Lsp, editors: &Editors, b: &Buffer, before: u64) {
         let doc = &b.text;
         let caret = doc.selections().primary().head;
         // One short insertion at the caret is typing; anything else closes the popups.
@@ -1558,6 +1830,14 @@ impl Intel {
             .unwrap_or_default();
         let has_completion = caps.and_then(|c| c.completion_provider.as_ref()).is_some();
         let is_trigger = |c: char, list: &[String]| list.iter().any(|t| t.starts_with(c));
+        // Word completion (§4.28): only with no server completing this file, and not by itself
+        // inside a string or a comment.
+        let words_on = !self.words_off && !has_completion;
+        let in_text = |at: usize| {
+            use crate::luau::Tok;
+            matches!(b.view.tok_at(doc.rope(), at), Some(Tok::Str | Tok::Comment))
+        };
+        let typed_len = typed.chars().count();
         // Completion: decided first, then done.
         enum Next {
             Close,
@@ -1565,8 +1845,8 @@ impl Intel {
             Refilter,
             AskAgain(usize),
             Open(usize, Option<char>),
-            /// The extension snippets alone: there is no server to ask.
-            OpenSnippets(usize),
+            /// No server to ask: the extension snippets, and the file's words when `true`.
+            OpenLocal(usize, bool),
             Nothing,
         }
         let next = match (&self.completion, last) {
@@ -1578,20 +1858,46 @@ impl Intel {
                     Next::Close
                 }
             }
+            // A server that started since replaces the list made without one.
+            (Some(c), Some(_)) if c.local && has_completion => Next::Open(c.start, None),
+            // A list of snippets alone takes the words in once the word is long enough.
+            (Some(c), Some(_))
+                if c.local
+                    && !c.words
+                    && words_on
+                    && caret - c.start >= WORD_MIN
+                    && !in_text(c.start) =>
+            {
+                Next::OpenLocal(c.start, true)
+            }
             (Some(c), _) if c.incomplete => Next::AskAgain(c.start),
             (Some(_), _) => Next::Refilter,
             (None, Some(ch)) if has_completion && is_trigger(ch, &triggers) && ch != '\n' => {
                 Next::Open(caret, Some(ch))
             }
-            (None, Some(ch))
-                if is_word(ch) && (has_completion || !self.snippets_for(&b.path).is_empty()) =>
-            {
+            (None, Some(ch)) if is_word(ch) => {
                 let start = word_start(doc, caret);
-                // The first char of a word, not one after a digit run.
-                match (caret - start == 1 && !ch.is_ascii_digit(), has_completion) {
-                    (true, true) => Next::Open(start, None),
-                    (true, false) => Next::OpenSnippets(start),
-                    (false, _) => Next::Nothing,
+                let n = caret - start;
+                // A word, not a number.
+                if n == 0 || doc.rope().char(start).is_ascii_digit() {
+                    Next::Nothing
+                } else if has_completion {
+                    // The first char of a word.
+                    if n == 1 {
+                        Next::Open(start, None)
+                    } else {
+                        Next::Nothing
+                    }
+                } else if words_on
+                    && n >= WORD_MIN
+                    && n.saturating_sub(typed_len) < WORD_MIN
+                    && !in_text(start)
+                {
+                    Next::OpenLocal(start, true)
+                } else if n == 1 && !self.snippets_for(&b.path).is_empty() {
+                    Next::OpenLocal(start, false)
+                } else {
+                    Next::Nothing
                 }
             }
             _ => Next::Nothing,
@@ -1613,7 +1919,7 @@ impl Intel {
             }
             Next::AskAgain(start) => self.ask_completion(lsp, b, start, None),
             Next::Open(start, trigger) => self.ask_completion(lsp, b, start, trigger),
-            Next::OpenSnippets(start) => self.open_snippets(b, start),
+            Next::OpenLocal(start, words) => self.open_local(editors, b, start, words),
             Next::Nothing => {}
         }
         // Signature help.
@@ -1657,6 +1963,8 @@ impl Intel {
                     selected: 0,
                     incomplete,
                     docs: None,
+                    local: false,
+                    words: false,
                 };
                 c.filter(&typed);
                 self.completion = (!c.shown.is_empty()).then_some(c);
@@ -2453,6 +2761,8 @@ mod tests {
             selected: 0,
             incomplete: false,
             docs: None,
+            local: false,
+            words: false,
         };
         c.filter("");
         assert_eq!(c.shown.len(), 3);
@@ -3109,6 +3419,224 @@ mod tests {
         run(&mut intel, &mut e, vec![esc]);
         run(&mut intel, &mut e, vec![]);
         assert!(intel.rename.is_none() && intel.rename_asked.is_none());
+    }
+
+    /// As [`frame`], with the active code view shown first, as the app does, so its lines are
+    /// lexed (word completion asks whether the caret is in a string).
+    fn shown_frame(ctx: &egui::Context, intel: &mut Intel, lsp: &mut Lsp, e: &mut Editors) {
+        let mut ev = Vec::new();
+        lsp.poll(&mut ev);
+        lsp.sync(e, &mut ev);
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if let Some(i) = e.active {
+                let b = &mut e.bufs[i];
+                b.view.show(ui, &mut b.text);
+            }
+            intel.frame(ui.ctx(), lsp, e);
+        });
+        full.textures_delta.clear();
+    }
+
+    /// Types `s` one char at a time at the caret of the active buffer, a frame after each.
+    fn type_in(ctx: &egui::Context, intel: &mut Intel, lsp: &mut Lsp, e: &mut Editors, s: &str) {
+        for ch in s.chars() {
+            let i = e.active.unwrap();
+            e.bufs[i].text.insert(&ch.to_string(), 0.0);
+            shown_frame(ctx, intel, lsp, e);
+        }
+    }
+
+    fn shown_labels(intel: &Intel) -> Vec<String> {
+        intel.completion.as_ref().map_or(Vec::new(), |c| {
+            c.shown.iter().map(|&i| c.items[i].label.clone()).collect()
+        })
+    }
+
+    /// Word completion (§4.28): a file no server completes offers its words, then other open
+    /// files' words of its language, then its keywords, from the third letter.
+    #[test]
+    fn a_file_without_a_server_completes_its_words_and_keywords() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-words");
+        std::fs::write(root.join("other.py"), "def print_report():\n    pass\n").unwrap();
+        std::fs::write(root.join("notes.txt"), "printable_only_in_text\n").unwrap();
+        let (mut e, _) = open(
+            &root,
+            "main.py",
+            "print_total = 0\nresult_value = \"pri inside\"\n12345 = 1\n\n",
+        );
+        // The built-in grammars, as the app has them: Python's strings are strings.
+        let (grammars, _) = crate::grammar::Grammars::new(&crate::ext::builtin(), None);
+        e.set_grammars(Some(Arc::new(grammars)));
+        e.open(&root.join("other.py")).unwrap();
+        e.open(&root.join("notes.txt")).unwrap();
+        e.open(&root.join("main.py")).unwrap();
+        assert_eq!(e.bufs[0].view.lexer_kind(), "grammar");
+        let mut lsp = Lsp::new(None);
+        let mut intel = Intel::default();
+        let i = e.active.unwrap();
+        let end = e.bufs[i].text.rope().len_chars();
+        e.bufs[i]
+            .text
+            .set_selections(Selections::single(Selection::caret(end)));
+        shown_frame(&ctx, &mut intel, &mut lsp, &mut e);
+        // Two letters: nothing yet.
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "pr");
+        assert!(intel.completion.is_none());
+        // The third opens the list: this file's word, then the other Python file's; not the
+        // Text file's, not the word being typed, not a number.
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "i");
+        let labels = shown_labels(&intel);
+        assert_eq!(labels[..2], ["print_total", "print_report"], "{labels:?}");
+        assert!(
+            !labels
+                .iter()
+                .any(|l| l == "pri" || l == "printable_only_in_text")
+        );
+        let c = intel.completion.as_ref().unwrap();
+        assert_eq!(c.items[c.shown[0]].kind, Some(CompletionItemKind::TEXT));
+        // Enter accepts as one edit.
+        intel.accept(&mut e, &mut lsp);
+        let text = e.bufs[i].text.text();
+        assert!(text.ends_with("\n\nprint_total"), "{text:?}");
+        // On a new line: `ret` offers the keyword `return` (a prefix) before the word
+        // `result_value` (a fuzzy match).
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "\nret");
+        let labels = shown_labels(&intel);
+        assert_eq!(
+            labels.first().map(String::as_str),
+            Some("return"),
+            "{labels:?}"
+        );
+        assert!(labels.contains(&"result_value".to_owned()), "{labels:?}");
+        let c = intel.completion.as_ref().unwrap();
+        assert_eq!(c.items[c.shown[0]].kind, Some(CompletionItemKind::KEYWORD));
+        // Esc's job: closed lists stay closed while the word goes on.
+        intel.completion = None;
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "u");
+        assert!(intel.completion.is_none());
+        // A space ends the word; inside a string the list doesn't open by itself.
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, " = \"pri");
+        assert!(intel.completion.is_none(), "{:?}", shown_labels(&intel));
+        // Ctrl+Space still opens it there.
+        intel.complete(&mut lsp, &e);
+        assert!(shown_labels(&intel).contains(&"print_total".to_owned()));
+    }
+
+    /// `[editor] word_completion = false`, and a file a server completes: no words.
+    #[test]
+    fn word_completion_is_off_by_setting_and_with_a_server() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-words-off");
+        let (mut e, _) = open(&root, "a.py", "print_total = 0\n");
+        let mut lsp = Lsp::new(None);
+        let mut intel = Intel::default();
+        intel.set_word_completion(false);
+        let end = e.bufs[0].text.rope().len_chars();
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(end)));
+        shown_frame(&ctx, &mut intel, &mut lsp, &mut e);
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "pri");
+        assert!(intel.completion.is_none());
+        intel.complete(&mut lsp, &e);
+        assert!(intel.completion.is_none());
+
+        // The fake server completes `.luau`: its answer alone, no words.
+        let (mut e, _) = open(&root, "M.luau", "local Utility = {}\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        let mut intel = Intel::default();
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            !seen.lock().unwrap().texts.is_empty()
+        });
+        let end = e.bufs[0].text.rope().len_chars();
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(end)));
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        // The first letter asks the server.
+        e.bufs[0].text.insert("U", 0.0);
+        frame(&ctx, &mut intel, &mut lsp, &mut e);
+        assert!(intel.asked.is_some(), "the server is asked");
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            intel.asked.is_none()
+        });
+        // Its answer has no `Utility`; the third letter opens no word list.
+        for ch in ["t", "i"] {
+            e.bufs[0].text.insert(ch, 1.0);
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+        }
+        assert!(intel.completion.as_ref().is_none_or(|c| !c.local));
+        intel.complete(&mut lsp, &e);
+        assert!(intel.asked.is_some(), "Ctrl+Space asks the server");
+        assert!(intel.completion.as_ref().is_none_or(|c| !c.local));
+    }
+
+    /// The word index: the nearest words first, the caret's word left out, at most
+    /// [`WORD_CAP`] words, Unicode words, long lines skipped.
+    #[test]
+    fn the_word_index_is_nearest_first_and_capped() {
+        let rope = ropey::Rope::from_str("alpha beta\ngamma\nzeta épée_un\n");
+        let mut seen = WordSet::default();
+        let mut out = Vec::new();
+        // The caret at the end of `gamma`, on line 1.
+        words_of(lines_around(&rope, 1), Some((1, 5)), &mut seen, &mut out);
+        assert_eq!(out, ["alpha", "beta", "zeta", "épée_un"]);
+        let five = ropey::Rope::from_str("0\n1\n2\n3\n4");
+        let lines: Vec<(usize, String)> = lines_around(&five, 2)
+            .map(|(l, s)| (l, s.to_string()))
+            .collect();
+        let numbers: Vec<usize> = lines.iter().map(|(l, _)| *l).collect();
+        assert_eq!(numbers, [2, 1, 3, 0, 4]);
+        assert!(
+            lines.iter().all(|(l, s)| s.trim() == l.to_string()),
+            "{lines:?}"
+        );
+        assert_eq!(lines_around(&five, 0).count(), 5);
+        assert_eq!(lines_around(&five, 4).count(), 5);
+        // Many distinct words: the cap.
+        let many: String = (0..WORD_CAP + 100).map(|k| format!("word{k}\n")).collect();
+        let long = format!("{}\n", "x".repeat(crate::code_view::LONG_LINE + 1));
+        let rope = ropey::Rope::from_str(&format!("{long}{many}\n"));
+        let (mut seen, mut out) = (WordSet::default(), Vec::new());
+        words_of(rope.lines().enumerate(), None, &mut seen, &mut out);
+        assert_eq!(out.len(), WORD_CAP);
+        assert_eq!(out[0], "word0", "the long line gives nothing");
+        // Fifty rows at most.
+        let mut c = Completion {
+            path: PathBuf::new(),
+            start: 0,
+            items: out
+                .iter()
+                .map(|w| CompletionItem {
+                    label: w.clone(),
+                    kind: Some(CompletionItemKind::TEXT),
+                    ..Default::default()
+                })
+                .collect(),
+            shown: vec![],
+            selected: 0,
+            incomplete: false,
+            docs: None,
+            local: true,
+            words: true,
+        };
+        c.filter("wor");
+        assert_eq!(c.shown.len(), WORD_SHOWN);
+        // Exact case first.
+        c.items = ["Print", "print_x", "xprint"]
+            .iter()
+            .map(|w| CompletionItem {
+                label: (*w).into(),
+                kind: Some(CompletionItemKind::TEXT),
+                ..Default::default()
+            })
+            .collect();
+        c.filter("Pri");
+        let order: Vec<&str> = c.shown.iter().map(|&i| c.items[i].label.as_str()).collect();
+        assert_eq!(order, ["Print", "print_x", "xprint"]);
     }
 
     /// With no language server, a hover on a keyword shows AtomaCode's own note; a name

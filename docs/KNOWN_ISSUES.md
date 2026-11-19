@@ -75,6 +75,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **Keyword notes** (ADR 0020 decision 12) are AtomaCode's own text: 459 notes, not checked by anyone else. A word that is a keyword only in some places (`type`, `match`, `get`, `record`) gets its note wherever it stands, also as a plain name, when no server explains it.
     - With a colour theme from an extension, a keyword inside a string or a comment still gets its note: the theme's tokens carry no class to tell them apart.
     - HTML and CSS have none.
+  - **Word completion without a server (§4.28, 2026-11-19) offers words only:** what is already written in the open files, and the keyword table. No members after `.`, no types, no imports, nothing from files that aren't open. Python's `print`, `len` and the like are built-in functions, not keywords, so they are offered only once a file holds them.
+    - It opens on the third letter, not the first as a server's list does.
+    - Only 20,000 lines around the caret are read: in a longer file a word written only farther away isn't offered. Another open file over 1 MB gives no words, and only its first 20,000 lines are read.
+    - Reading the words when the list opens takes about 5 ms on a 100k-line file [measured, release build, this machine: the keystrokes that opened the list, median 5.5 ms, at most 10.2 ms, against 1.3 ms and 4.5 ms with it off].
+    - With a colour theme from an extension, it opens inside strings and comments too: the theme's tokens carry no class to tell them apart, as for keyword notes. A file whose lines aren't coloured yet (just opened, off screen) counts as code.
+    - The word list doesn't change while it is open: a word typed elsewhere meanwhile waits for the next time it opens.
   - A known server gets no settings of its own. A server that needs configuration is set up under `[lsp.<name>]`, which replaces the built-in entry of that name.
   - **Format document** uses a named formatter first (StyLua for Luau, or an extension's), then the file's language server (ADR 0021 decision 3). There is no built-in formatter list.
     - Format on save runs a named formatter only, not the language server.

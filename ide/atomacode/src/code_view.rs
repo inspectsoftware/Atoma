@@ -48,7 +48,7 @@ const LEX_BUDGET: Duration = Duration::from_millis(4);
 /// (B3, ADR 0006 amended 2026-11-16), its columns placed by the advance of `0`. It is VS
 /// Code's `editor.stopRenderingLineAfter`. Below it a line is one galley: at most about
 /// 800 KB of vertices (80 bytes a glyph), which egui caches and draws whole.
-const LONG_LINE: usize = 10_000;
+pub(crate) const LONG_LINE: usize = 10_000;
 /// A long line's slice is cut at multiples of this many chars, at least half of it past each
 /// side of the view, so it stays the same, and egui's galley cache keeps it, while the view
 /// moves within it.

@@ -1243,7 +1243,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 
 ### 4.28 Code intelligence (M6)
 
-**Status:** with ADR 0012 (accepted 2026-11-13). Everything here appears only for a file whose language has a running server. All of it is built (M6a to M6c); where it differs is in `docs/KNOWN_ISSUES.md`.
+**Status:** with ADR 0012 (accepted 2026-11-13). Everything here appears only for a file whose language has a running server, except a keyword's note and word completion below. All of it is built (M6a to M6c); where it differs is in `docs/KNOWN_ISSUES.md`.
 
 **Squiggles.** A wavy 1.2px underline under the range: 2px amplitude, 4px period, at the text's baseline + 2.
 - Colours: error, warn, and text.muted for information and hints.
@@ -1267,7 +1267,7 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
   - the label in 13px mono, with the typed characters in semibold text.primary;
   - `labelDetails` or `detail` right-aligned, in 12px text.muted, cut with `…`.
 - The selected row has a bg.pill fill. Its documentation shows to the right in a hover-card frame (Markdown), when there is room.
-- **Opening:** a server trigger character; one typed word character; or Ctrl+Space.
+- **Opening:** a server trigger character; one typed word character; or Ctrl+Space. Without a server, see word completion below.
 - **Filtering:** as you type, with the palette's fuzzy match (§4.20) on `filterText` or the label.
 - **Keys:** Up and Down move. Enter or Tab inserts. Esc closes. Typing a character that isn't a word character closes it, unless it is a trigger character.
 - **Inserting:**
@@ -1280,6 +1280,13 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
   - Esc ends the snippet and keeps the focus. So does moving the caret out of the snippet's text.
   - With the completion list open, Tab still accepts its selected item.
   - A snippet with no numbered stop has nothing to step through: the caret goes to `$0`, or to the end.
+- **Word completion (2026-11-19, user study item edit-05).** For a file no running server completes (none installed, waiting for trust, starting, crashed, or one without `completionProvider`), the same popup lists words instead of a server's items. `[editor] word_completion` (default `true`; Settings › Editor › Complete words) turns it off; the list is then the extension snippets alone, as before.
+  - **Items:** the file's words of 3 or more chars, nearest the caret first; then the words of the other open files of the same language (`keywords.rs`'s language, or the same ending for a file it doesn't know); then the language's keywords (`keywords::of_file`); then the extension snippets. A word that is also a keyword is one row, with the keyword icon. Never the word being typed, never a word that starts with a digit. Words are `intel.rs`'s word chars (letters and digits of any script, and `_`).
+  - **Icons:** a word has the plain-text icon (three lines) in text.secondary, a keyword the key in syn.keyword.
+  - **Order:** the words that start with the typed text in its case, then in any case, then the other fuzzy matches (§4.20); within each, the better fuzzy score, then nearness (this file by distance from the caret, then other files, then keywords, then snippets). At most 50 rows.
+  - **Opening:** by itself when the word being typed reaches its third char (a list of snippets alone, opened on the first char, takes the words in then), not when that word starts in a string or a comment (`CodeView::tok_at`); Ctrl+Space anywhere. Keys, filtering and inserting as above.
+  - **Reading the words:** when the list opens, at most 20,000 lines of the file around the caret, and up to 5,000 distinct words in all. Another open file is read again only when its revision changed; one over 1 MB is skipped, and only its first 20,000 lines are read. Lines over the code view's `LONG_LINE` (10,000 chars) are skipped. Nothing is read on the other keystrokes.
+  - A server that starts later replaces the list at the next word char, and is asked from then on.
 
 **Signature help.**
 - A 1-line card above the caret, in the hover card's frame: `name(a: number, b: string): number`.

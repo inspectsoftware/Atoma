@@ -404,6 +404,80 @@ fn lsp_report(lines: usize) -> Report {
     }
 }
 
+/// The code view with code intelligence and no language server (§4.28 word completion):
+/// typing `scor ` over and over at the start of the middle line, so every fifth keystroke
+/// opens the word list (its third letter) and the space closes it; with `words` false, the
+/// same typing with word completion off (as before it). Returns the report and the times of
+/// the keystrokes that open the list.
+///
+/// It warms up 30 frames, not 5: the code view's own work on a 100k-line file takes the
+/// first dozen frames after opening at about 4.5 ms each [measured, 2026-11-19, word
+/// completion off], which is not what this measures.
+fn no_server_report(lines: usize, words: bool) -> (Report, Stats) {
+    use crate::intel::Intel;
+    use crate::lsp::Lsp;
+    let ctx = Context::default();
+    theme::choose(&ctx, false);
+    let root = crate::lsp::tests::temp_folder(&format!("bench-words-{lines}-{words}"));
+    let text = luau_file(lines);
+    let bytes = text.len();
+    let (mut e, _) = crate::lsp::tests::open(&root, "Bench.luau", &text);
+    // No folder: no server starts.
+    let mut lsp = Lsp::new(None);
+    let mut intel = Intel::default();
+    intel.set_word_completion(words);
+    let mid = e.bufs[0].text.rope().line_to_char(lines / 2);
+    e.bufs[0]
+        .text
+        .set_selections(Selections::single(Selection::caret(mid)));
+    e.bufs[0].view.request_focus();
+    let mut t = 0.0;
+    let mut step = |t: &mut f64, events, e: &mut crate::editor::Editors, lsp: &mut Lsp| {
+        frame(&ctx, t, events, &mut |ui| {
+            let b = &mut e.bufs[0];
+            b.view.show(ui, &mut b.text);
+            black_box(intel.frame(ui.ctx(), lsp, e));
+        })
+    };
+    for _ in 0..30 {
+        step(&mut t, vec![], &mut e, &mut lsp);
+    }
+    let keys = ["s", "c", "o", "r", " "];
+    let keystroke: Vec<f64> = (0..KEYSTROKES)
+        .map(|k| {
+            step(
+                &mut t,
+                vec![Event::Text(keys[k % 5].into())],
+                &mut e,
+                &mut lsp,
+            )
+        })
+        .collect();
+    let opens: Vec<f64> = keystroke.iter().skip(2).step_by(5).copied().collect();
+    let idle = (0..IDLE)
+        .map(|_| step(&mut t, vec![], &mut e, &mut lsp))
+        .collect();
+    let scroll = (0..SCROLLS)
+        .map(|k| {
+            e.bufs[0].view.scroll_to(k as f32 * 400.0);
+            step(&mut t, vec![], &mut e, &mut lsp)
+        })
+        .collect();
+    assert_eq!(
+        e.bufs[0].text.rope().len_bytes(),
+        bytes + KEYSTROKES,
+        "keystrokes were not applied"
+    );
+    let report = Report {
+        lines,
+        bytes,
+        keystroke: Stats::of(keystroke),
+        idle: Stats::of(idle),
+        scroll: Stats::of(scroll),
+    };
+    (report, Stats::of(opens))
+}
+
 /// One line of `bytes` of `unit` repeated, no line break (B3: a one-line hex dump, minified
 /// JSON): the first frame with the caret in the middle, typing there, idle frames, then the
 /// caret sent to 30 places along the line, each a sideways (or, wrapped, a vertical) scroll;
@@ -1028,6 +1102,34 @@ mod tests {
         print(&format!("Code view with LSP ({server})"), &reports);
         let big = reports.last().unwrap();
         assert!(big.keystroke.median < 8.0, "{}", big.keystroke);
+    }
+
+    /// §4.28 word completion gate: 100k lines with no server, median under 8 ms and p95 under
+    /// 16 ms per keystroke, the keystrokes that open the word list included.
+    #[test]
+    #[ignore = "benchmark: run in --release with --ignored --nocapture"]
+    fn bench_code_view_no_server() {
+        let mut last = None;
+        for words in [false, true] {
+            let (reports, opens): (Vec<Report>, Vec<Stats>) =
+                SIZES.iter().map(|&n| no_server_report(n, words)).unzip();
+            let on = if words { "on" } else { "off" };
+            print(
+                &format!("Code view, no server, word completion {on}"),
+                &reports,
+            );
+            for (r, o) in reports.iter().zip(&opens) {
+                println!(
+                    "{:>7} lines: the keystrokes that open the list {o}",
+                    r.lines
+                );
+            }
+            last = reports.into_iter().zip(opens).next_back();
+        }
+        let (big, opens) = last.as_ref().unwrap();
+        assert!(big.keystroke.median < 8.0, "{}", big.keystroke);
+        assert!(big.keystroke.p95 < 16.0, "{}", big.keystroke);
+        assert!(opens.max < 16.0, "{opens}");
     }
 
     #[test]

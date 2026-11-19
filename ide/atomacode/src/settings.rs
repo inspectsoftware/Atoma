@@ -32,6 +32,7 @@ pub const SETTINGS_TEMPLATE: &str = "\
 # auto_close = true          # an opening bracket or quote adds its closer
 # wrap = false               # long lines wrap at the window's width
 # minimap = false            # the whole file, small, at the right of the code
+# word_completion = true     # with no language server completing a file, its words are offered
 # trim_trailing_whitespace = false   # Save removes spaces at the ends of lines
 # final_newline = false      # Save ends the file with a line break
 # font = \"\"                  # the code's font: a font installed on this system, or a file
@@ -218,6 +219,8 @@ pub struct Settings {
     pub auto_close: bool,
     pub wrap: bool,
     pub minimap: bool,
+    /// Word completion where no language server completes (§4.28).
+    pub word_completion: bool,
     /// What Save (not auto-save) tidies first.
     pub trim_trailing_whitespace: bool,
     pub final_newline: bool,
@@ -255,6 +258,7 @@ impl Default for Settings {
             auto_close: true,
             wrap: false,
             minimap: false,
+            word_completion: true,
             trim_trailing_whitespace: false,
             final_newline: false,
             code_font: String::new(),
@@ -311,6 +315,7 @@ struct EditorLayer {
     auto_close: Option<bool>,
     wrap: Option<bool>,
     minimap: Option<bool>,
+    word_completion: Option<bool>,
     trim_trailing_whitespace: Option<bool>,
     final_newline: Option<bool>,
     font: Option<String>,
@@ -427,6 +432,7 @@ pub fn load(
         s.auto_close = e.auto_close.unwrap_or(s.auto_close);
         s.wrap = e.wrap.unwrap_or(s.wrap);
         s.minimap = e.minimap.unwrap_or(s.minimap);
+        s.word_completion = e.word_completion.unwrap_or(s.word_completion);
         s.trim_trailing_whitespace = e
             .trim_trailing_whitespace
             .unwrap_or(s.trim_trailing_whitespace);
@@ -969,14 +975,17 @@ mod tests {
         fs::write(
             &user,
             "[editor]\nfont_size = 99\nindent = \"spaces_2\"\nline_numbers = false\n\
-             auto_close = false\ntrim_trailing_whitespace = true\n\n[window]\nzoom = 0.1\n",
+             auto_close = false\ntrim_trailing_whitespace = true\nword_completion = false\n\n\
+             [window]\nzoom = 0.1\n",
         )
         .unwrap();
+        assert!(Settings::default().word_completion);
         let (s, p) = load(Some(&user), None, false);
         assert!(p.is_empty(), "{p:?}");
         assert_eq!((s.font_size, s.zoom), (40.0, 0.5), "kept in range");
         assert_eq!(s.indent.spaces(), 2);
         assert!(!s.line_numbers && !s.auto_close && s.trim_trailing_whitespace);
+        assert!(!s.word_completion);
         assert!(
             s.highlight_line && !s.final_newline,
             "the rest keep defaults"
