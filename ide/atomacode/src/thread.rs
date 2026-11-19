@@ -188,6 +188,10 @@ pub enum Item {
 /// One file a turn changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
+    /// What `after` was before each Undo this part, oldest first (ADR 0029): a Ctrl+Z of
+    /// one brings the file back to one of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<String>,
     pub path: PathBuf,
     /// The text before the turn's first change to it; `None` when the turn created it.
     pub before: Option<String>,
@@ -811,6 +815,7 @@ impl Thread {
                     _ => false,
                 };
                 Some(FileChange {
+                    earlier: Vec::new(),
                     ours: ours.is_some(),
                     deleted: f.after.is_none(),
                     before: before.flatten(),
@@ -832,6 +837,7 @@ impl Thread {
         match self.writes.iter_mut().find(|c| c.path == path) {
             Some(c) => c.after = after.to_owned(),
             None => self.writes.push(FileChange {
+                earlier: Vec::new(),
                 path: path.to_path_buf(),
                 before,
                 after: after.to_owned(),
@@ -862,6 +868,7 @@ impl Thread {
                     Some(f) if f.ours => {}
                     Some(f) => f.after = d.new_text.clone(),
                     None => files.push(FileChange {
+                        earlier: Vec::new(),
                         path: d.path.clone(),
                         before: d.old_text.clone(),
                         after: d.new_text.clone(),
@@ -888,7 +895,25 @@ impl Thread {
         if let Some(Item::Changes { files, .. }) = self.items.get_mut(index)
             && let Some(f) = files.get_mut(file)
         {
-            f.after = after;
+            let old = std::mem::replace(&mut f.after, after);
+            f.earlier.push(old);
+            if f.earlier.len() > 8 {
+                f.earlier.remove(0);
+            }
+            self.dirty.insert(index);
+        }
+    }
+
+    /// The file holds `earlier[k]` again (an undo of a reject): that is its `after` now, and
+    /// it isn't rejected.
+    pub fn restore_after(&mut self, index: usize, file: usize, k: usize) {
+        if let Some(Item::Changes { files, .. }) = self.items.get_mut(index)
+            && let Some(f) = files.get_mut(file)
+            && k < f.earlier.len()
+        {
+            f.after = f.earlier[k].clone();
+            f.earlier.truncate(k);
+            f.rejected = false;
             self.dirty.insert(index);
         }
     }

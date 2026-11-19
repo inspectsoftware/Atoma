@@ -477,3 +477,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 ## The agent window needs a hidden helper window (eframe 0.37)
 
 eframe draws an immediate viewport only from its parent's frame, and skips that frame when the parent and every viewport drawn from it count as hidden. It learns that a drawn viewport is no longer minimized only by drawing it, so two minimized windows never start again when only the child is restored. `App::agent_window` keeps a 1 by 1 window that is never shown to hold the frame open. Take it out when eframe refreshes its viewports' state before that check; not reported upstream yet.
+
+## Agent window: what the persona review left (ADR 0029)
+
+No F6 between the window's regions, no Up and Down in the thread search, and no key for the model menu. Find outlines the matching item but doesn't highlight the words. An Undo this part on a file that isn't open in a tab can't be undone. The Code column's find also moves the main editor. Text size follows the zoom only. One side-by-side pane. A hub's coordinator hears from its workers by message but shows Done while they run.

@@ -607,6 +607,9 @@ pub struct AgentPanel {
     /// earlier thread listed, the Code column open, the Environment card shown when it
     /// isn't, and the branch the card last read (when, where, its name).
     search_open: bool,
+    /// The Code column's place last frame, and its file's find (the text, the match).
+    code_rect: Option<Rect>,
+    pane_find: Option<(String, usize)>,
     /// Usage shows today's threads only; the Threads column is folded to the rail.
     usage_today: bool,
     threads_folded: bool,
@@ -882,6 +885,8 @@ impl AgentPanel {
             remote: None,
             live: Vec::new(),
             search_open: false,
+            code_rect: None,
+            pane_find: None,
             usage_today: false,
             threads_folded: false,
             search_enter: false,
@@ -1459,6 +1464,7 @@ impl AgentPanel {
         hunk: usize,
         editors: &mut Editors,
     ) -> Vec<PanelEvent> {
+        self.catch_up(editors, item, file);
         let Some(c) = self.change(item, file) else {
             return Vec::new();
         };
@@ -2124,6 +2130,12 @@ impl AgentPanel {
             .map(Path::to_path_buf)
             .map(|p| self.live_bands(&p, ui.ctx()))
             .unwrap_or_default();
+        if let (Some((query, at)), Some(path)) = (
+            self.pane_find.clone(),
+            self.pane_path().map(Path::to_path_buf),
+        ) {
+            self.pane_find_strip(ui, editors, &path, query, at, out);
+        }
         let items: &[Item] = self.session.as_ref().map_or(&[], |s| &s.thread.items);
         // The file left the editor's tabs: nothing to show.
         if let Some((path, _)) = &self.pane
@@ -2192,6 +2204,10 @@ impl AgentPanel {
                             clicks.push(Click::DiffMode(false));
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            // No room left beside the buttons: the name is in the list below.
+                            if ui.available_width() < 48.0 {
+                                return;
+                            }
                             let (g, _) = ui.allocate_exact_size(vec2(14.0, 24.0), Sense::hover());
                             paint::file_glyph(
                                 ui.painter(),
@@ -2418,11 +2434,24 @@ impl AgentPanel {
             return out;
         }
         self.start_early(ui.ctx(), &mut out);
-        // Ctrl+F looks through the shown thread (ADR 0025).
+        // Ctrl+F looks through the shown thread (ADR 0025), or, last clicked in the Code
+        // column's file, through that file (ADR 0029).
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
-            let q = self.find.take().map(|(q, _)| q).unwrap_or_default();
-            self.find = Some((q, 0));
-            ui.memory_mut(|m| m.request_focus(find_id()));
+            let at = ui.input(|i| i.pointer.interact_pos());
+            let in_code = self.code_open
+                && self.pane.is_some()
+                && !self.diff_mode
+                && !self.browser_mode
+                && self.code_rect.zip(at).is_some_and(|(r, p)| r.contains(p));
+            if in_code {
+                let q = self.pane_find.take().map(|(q, _)| q).unwrap_or_default();
+                self.pane_find = Some((q, 0));
+                ui.memory_mut(|m| m.request_focus(Id::unique("agent-pane-find")));
+            } else {
+                let q = self.find.take().map(|(q, _)| q).unwrap_or_default();
+                self.find = Some((q, 0));
+                ui.memory_mut(|m| m.request_focus(find_id()));
+            }
         }
         // What the rail and the Threads column leave: the Code column never takes the
         // conversation under CONVERSATION_MIN.
@@ -2441,6 +2470,7 @@ impl AgentPanel {
                 .show_separator_line(false)
                 .frame(Frame::NONE.fill(theme::BG_CODE()))
                 .show(ui, |ui| {
+                    self.code_rect = Some(ui.max_rect());
                     if split {
                         self.split_pane(ui, &mut clicks);
                     } else {
@@ -3167,6 +3197,7 @@ impl AgentPanel {
                 }
             }
             Click::Reject(i, f) => {
+                self.catch_up(editors, i, f);
                 let Some(c) = self.change(i, f) else { return };
                 // Only a file that still holds what the turn left can be put back.
                 if self.untouched(editors, i, &c) {
@@ -3221,6 +3252,26 @@ impl AgentPanel {
 
     /// Whether the file still holds what the turn left: the agent's text, the turn's bytes
     /// (binary, through its checkpoint), or no file when the turn deleted it.
+    /// After a Ctrl+Z of an Undo this part, the file holds an earlier `after`: the card
+    /// takes it back, so the file's other undos still work (ADR 0029).
+    fn catch_up(&mut self, editors: &Editors, item: usize, file: usize) {
+        let Some(c) = self.change(item, file) else {
+            return;
+        };
+        let Some(now) = current_text(editors, &c.path) else {
+            return;
+        };
+        if now == c.after {
+            return;
+        }
+        if let Some(k) = c.earlier.iter().position(|e| *e == now)
+            && let Some(s) = &mut self.session
+        {
+            s.thread.restore_after(item, file, k);
+            self.view.stale.remove(&(item, file));
+        }
+    }
+
     fn untouched(&self, editors: &Editors, item: usize, c: &FileChange) -> bool {
         if c.binary {
             let (Some(r), Some(s)) = (self.refs(item), &self.session) else {
@@ -3737,6 +3788,104 @@ impl AgentPanel {
                     }
                 });
             });
+        }
+    }
+
+    /// The Code column's own find (ADR 0029): the file's lines that hold the text; Enter and
+    /// the arrows step, and the file goes to the match.
+    fn pane_find_strip(
+        &mut self,
+        ui: &mut Ui,
+        editors: &mut Editors,
+        path: &Path,
+        query: String,
+        at: usize,
+        out: &mut Vec<PanelEvent>,
+    ) {
+        let q = query.to_lowercase();
+        let hits: Vec<usize> = if q.is_empty() {
+            Vec::new()
+        } else {
+            editors
+                .text_of(path)
+                .map(|t| {
+                    t.lines()
+                        .enumerate()
+                        .filter(|(_, l)| l.to_lowercase().contains(&q))
+                        .map(|(i, _)| i + 1)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut go: Option<usize> = None;
+        let mut close = false;
+        egui::Panel::top("agent-pane-find")
+            .exact_size(32.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::NONE
+                    .fill(theme::BG_PANEL())
+                    .inner_margin(Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    soft::micro_label(ui, "Find in file", theme::TEXT_MUTED());
+                    let Some((text, _)) = &mut self.pane_find else {
+                        return;
+                    };
+                    let edit = ui.add(
+                        TextEdit::singleline(text)
+                            .id(Id::unique("agent-pane-find"))
+                            .desired_width((ui.available_width() - 200.0).max(60.0)),
+                    );
+                    paint::name_input(&edit, "Find in this file");
+                    let n = hits.len();
+                    let count = match n {
+                        _ if q.is_empty() => String::new(),
+                        0 => "No match".into(),
+                        n => format!("{} of {n}", at.min(n - 1) + 1),
+                    };
+                    soft::micro_label(ui, &count, theme::TEXT_MUTED());
+                    let (enter, shift, esc) = ui.input(|i| {
+                        (
+                            i.key_pressed(Key::Enter),
+                            i.modifiers.shift,
+                            i.key_pressed(Key::Escape),
+                        )
+                    });
+                    let focused = edit.has_focus() || edit.lost_focus();
+                    if edit.changed() && n > 0 {
+                        go = Some(0);
+                    }
+                    if n > 0 && focused && enter {
+                        go = Some(if shift {
+                            (at + n - 1) % n
+                        } else {
+                            (at + 1) % n
+                        });
+                        edit.request_focus();
+                    }
+                    if soft::pill(ui, "Next", PillKind::Ghost, PillSize::Inline).clicked() && n > 0
+                    {
+                        go = Some((at + 1) % n);
+                    }
+                    if soft::pill(ui, "Close", PillKind::Ghost, PillSize::Inline).clicked()
+                        || (focused && esc)
+                    {
+                        close = true;
+                    }
+                });
+            });
+        if close {
+            self.pane_find = None;
+        } else if let Some(k) = go {
+            if let Some((_, a)) = &mut self.pane_find {
+                *a = k;
+            }
+            if let Some(&line) = hits.get(k) {
+                self.show_file(editors, path, line, out);
+            }
         }
     }
 
@@ -5857,7 +6006,10 @@ fn diff_rows(
                         Id::unique(("reject-hunk", *item, *file, hunk)),
                         Sense::click(),
                     )
-                    .on_hover_text("Put these lines back as they were before the turn");
+                    .on_hover_text(
+                        "Put these lines back as they were before the turn. Ctrl+Z in the \
+                         editor takes it back while the file is open.",
+                    );
                 if resp.hovered() {
                     ui.painter().rect_filled(b, 0.0, theme::ERROR_WASH());
                 }
@@ -6999,7 +7151,14 @@ mod tests {
             e.text_of(&file).as_deref(),
             Some("local a = 2 -- by the agent\n")
         );
-        // After the undo the buffer no longer holds what the row says: refused.
+        // The undo brought back the agent's text: the card takes it back (ADR 0029), so the
+        // part can be undone again, and the file isn't marked rejected any more.
+        let ev = p.reject_hunk(i, 0, 0, &mut e);
+        assert!(matches!(&ev[..], [PanelEvent::Status(_, false)]), "{ev:?}");
+        assert_eq!(e.text_of(&file).as_deref(), Some("local a = 1\n"));
+        // Text nobody wrote is still refused.
+        let _ = e.bufs[0].text.undo();
+        let _ = e.bufs[0].text.insert("-- mine\n", 0.0);
         let ev = p.reject_hunk(i, 0, 0, &mut e);
         assert!(matches!(&ev[..], [PanelEvent::Status(_, true)]), "{ev:?}");
     }

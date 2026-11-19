@@ -406,6 +406,25 @@ impl AgentPanel {
             _ => None,
         });
         let (first, last) = (changes.clone().next(), changes.next_back());
+        // Where the last turn's change is, for Undo this part (ADR 0029).
+        let undo_at: Option<(usize, usize)> = if self.diff_all {
+            None
+        } else {
+            items.iter().enumerate().rev().find_map(|(i, it)| match it {
+                Item::Changes { files, .. } => files
+                    .iter()
+                    .position(|f| crate::thread::path_key(&f.path) == want && !f.rejected)
+                    .filter(|&fi| {
+                        let f = &files[fi];
+                        f.is_own()
+                            && !f.deleted
+                            && f.before.is_some()
+                            && current_text(editors, &path).as_deref() == Some(f.after.as_str())
+                    })
+                    .map(|fi| (i, fi)),
+                _ => None,
+            })
+        };
         let Some(last) = last else {
             centered(ui, "This thread didn't change this file.", None);
             return;
@@ -438,6 +457,7 @@ impl AgentPanel {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let w = ui.available_width().max(200.0);
+                let mut hunk = 0usize;
                 for (k, (kind, text, line)) in rows.iter().enumerate() {
                     let (fill, colour, prefix) = match kind {
                         '+' => (theme::ACCENT_WASH(), theme::TEXT_CODE(), "+"),
@@ -458,18 +478,44 @@ impl AgentPanel {
                     } else {
                         line.to_string()
                     };
-                    let g = one_line(
-                        ui,
-                        &format!("{num:>5} {prefix}{text}"),
-                        theme::mono(12.0),
-                        colour,
-                        w - 8.0,
-                    );
+                    let shown = if *kind == '@' {
+                        format!("      {}", hunk_words(text))
+                    } else {
+                        format!("{num:>5} {prefix}{text}")
+                    };
+                    let g = one_line(ui, &shown, theme::mono(12.0), colour, w - 8.0);
                     ui.painter().galley(
                         pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0),
                         g,
                         colour,
                     );
+                    if *kind == '@' {
+                        if let Some((item, file)) = undo_at {
+                            let job = soft::job("Undo this part", theme::ERROR());
+                            let label = ui.fonts_mut(|f| f.layout_job(job));
+                            let b = Rect::from_min_size(
+                                pos2(r.right() - label.size().x - 16.0, r.top() + 1.0),
+                                vec2(label.size().x + 8.0, 16.0),
+                            );
+                            let undo = ui
+                                .interact(
+                                    b,
+                                    Id::unique(("pane-undo-part", item, file, hunk)),
+                                    Sense::click(),
+                                )
+                                .on_hover_text("Put these lines back as they were before the turn");
+                            paint::named(&undo, egui::Role::Button, "Undo this part", true);
+                            if undo.hovered() {
+                                ui.painter().rect_filled(b, soft::R, theme::ERROR_WASH());
+                            }
+                            ui.painter()
+                                .galley(b.min + vec2(4.0, 0.0), label, theme::ERROR());
+                            if undo.clicked() {
+                                clicks.push(Click::RejectHunk(item, file, hunk));
+                            }
+                        }
+                        hunk += 1;
+                    }
                     let comment = self
                         .comments
                         .iter()
