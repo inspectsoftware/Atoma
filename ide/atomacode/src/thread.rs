@@ -69,6 +69,15 @@ pub struct Meta {
     /// The automation that started the thread, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation: Option<String>,
+    /// Hidden from the Tasks column until then, seconds since the epoch (ADR 0026).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_until: Option<u64>,
+    /// Pinned messages, by item index (ADR 0026).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<usize>,
+    /// A turn was running when Atoma Code closed: offer to resume it (ADR 0026).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume: bool,
 }
 
 impl Meta {
@@ -401,6 +410,9 @@ impl Thread {
                 seed: None,
                 draft: String::new(),
                 automation: None,
+                snooze_until: None,
+                pins: Vec::new(),
+                resume: false,
             },
             items: Vec::new(),
             turn_start: None,
@@ -541,6 +553,18 @@ impl Thread {
         t.meta.side = side;
         t.meta.seed = Some(transcript_text(&self.items[..upto]));
         t
+    }
+
+    /// Every message's text, lowercase, for the Tasks column's search (ADR 0026).
+    pub fn search_text(&self) -> String {
+        let mut out = self.meta.title.to_lowercase();
+        for i in &self.items {
+            if let Item::User { text, .. } | Item::Agent { text } = i {
+                out.push(' ');
+                out.push_str(&text.to_lowercase());
+            }
+        }
+        out
     }
 
     /// The thread as Markdown (`Export…`, ADR 0025).

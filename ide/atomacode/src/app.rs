@@ -758,6 +758,7 @@ impl App {
         self.format = format;
         problems.extend(more);
         let (shell, more) = crate::terminal::from_settings(self.settings.terminal.as_ref());
+        self.agent.set_shell(shell.clone());
         self.terminals.shell = shell;
         problems.extend(more);
         let fresh: Vec<String> = problems

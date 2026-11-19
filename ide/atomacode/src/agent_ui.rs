@@ -291,6 +291,26 @@ enum Click {
     SetGoal(Option<String>),
     KeepGoing,
     Board(BoardClick),
+    ToggleTerminal,
+    RestartTerminal,
+    SendTermOutput,
+    DropTermOutput,
+    CloseTab(String),
+    ShowThread(String),
+    /// Snooze the thread kept in this file: minutes, or `None` for tomorrow 09:00.
+    Snooze(PathBuf, Option<u64>),
+    /// Pin or unpin message `.0`.
+    PinMessage(usize),
+    /// Quote message `.0` in the composer.
+    Quote(usize),
+    /// Scroll to item `.0`.
+    GoTo(usize),
+    Resume,
+    DismissResume,
+    /// Ask the agent to go on after a stop or an error.
+    Continue,
+    /// Hand the thread to this agent.
+    HandOff(String),
     Answer(usize, String),
     Toggle(usize),
     ShowAll(usize),
@@ -473,6 +493,19 @@ pub struct AgentPanel {
     auto_form: AutoForm,
     /// When automations were last looked at.
     last_tick: Option<Instant>,
+    /// The window's terminal (ADR 0026): open, the shell, each thread's terminal by id,
+    /// and a screen to send with the next message.
+    term_open: bool,
+    shell: Option<crate::terminal::ShellSpec>,
+    terms: HashMap<String, crate::terminal::Terminal>,
+    term_text: Option<String>,
+    /// The open-thread tabs, by id, most recent first (ADR 0026).
+    tabs: Vec<String>,
+    /// Each earlier thread's text for the search, with its file's time.
+    bodies: HashMap<PathBuf, (Option<std::time::SystemTime>, String)>,
+    /// Threads a quit stopped mid-turn, offered for resuming; `None` before the folder's
+    /// threads were looked at.
+    resumable: Option<Vec<PathBuf>>,
 }
 
 /// The Automations page's form.
@@ -494,7 +527,9 @@ const GOAL_MET: &str = "GOAL MET";
 /// The biggest image a message takes.
 const IMAGE_MAX: usize = 8 * 1024 * 1024;
 
+mod more;
 mod pages;
+mod term;
 mod work;
 
 /// The pane's gutter marks follow the text once it has rested this long.
@@ -692,6 +727,13 @@ impl AgentPanel {
             todo_text: String::new(),
             auto_form: AutoForm::default(),
             last_tick: None,
+            term_open: false,
+            shell: None,
+            terms: HashMap::new(),
+            term_text: None,
+            tabs: Vec::new(),
+            bodies: HashMap::new(),
+            resumable: None,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
@@ -869,6 +911,11 @@ impl AgentPanel {
         self.composer.clear();
         self.attach = false;
         self.split = None;
+        self.tabs.clear();
+        self.bodies.clear();
+        self.resumable = None;
+        self.terms.clear();
+        self.term_text = None;
         self.files.clear();
         self.comments.clear();
         self.board = crate::board::Board::default();
@@ -885,6 +932,10 @@ impl AgentPanel {
             .into_iter()
             .map(|p| p.session);
         for mut s in self.session.take().into_iter().chain(parked) {
+            // Offered for resuming when the folder opens again (ADR 0026).
+            if s.thread.is_turn_running() {
+                s.thread.edit_meta(|m| m.resume = true);
+            }
             if s.is_live() {
                 s.stop();
             }
@@ -1304,10 +1355,24 @@ impl AgentPanel {
     }
 
     fn send(&mut self, ctx: &egui::Context, editors: &Editors, out: &mut Vec<PanelEvent>) {
-        let text = self.composer.trim().to_owned();
+        let mut text = self.composer.trim().to_owned();
         // While a turn runs the session queues it (M11).
         if text.is_empty() || self.folder.is_none() {
             return;
+        }
+        // `@agent message` (ADR 0026): the message goes to that agent in a copy of the thread.
+        if let Some((agent, rest)) = self.agent_mention(&text) {
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|s| !s.thread.items.is_empty())
+            {
+                self.hand_off(&agent, out);
+            } else {
+                self.new_thread(&agent, out);
+            }
+            text = rest;
+            self.composer = text.clone();
         }
         if self.session.is_none() {
             let id = self.current.clone();
@@ -1369,6 +1434,7 @@ impl AgentPanel {
     /// answered from open buffers, or from disk for files that aren't open.
     pub fn poll(&mut self, editors: &mut Editors) -> Vec<PanelEvent> {
         let mut out = Vec::new();
+        self.poll_terms();
         let mut follow = None;
         // Who else wrote what, before any turn ends this frame (ADR 0016, amended 2026-11-16).
         let user = editors.take_user_writes();
@@ -1684,16 +1750,40 @@ impl AgentPanel {
             paint::name_input(&edit, "Search threads");
         });
         ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width() - 12.0);
+                self.resume_strip(ui, clicks);
+            });
+        });
         let rows = self.task_rows();
         let archived = rows.iter().filter(|r| r.meta.archived).count();
         let query = self.search.trim().to_lowercase();
+        // Two letters or more also look inside the threads (ADR 0026).
+        let inside = if query.chars().count() >= 2 {
+            self.text_matches(&query)
+        } else {
+            HashSet::new()
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let snoozed = rows
+            .iter()
+            .filter(|r| r.meta.snooze_until.is_some_and(|t| t > now))
+            .count();
         let shown: Vec<&TaskRow> = rows
             .iter()
             .filter(|r| self.show_archived || !r.meta.archived || r.selected)
             .filter(|r| {
+                r.selected || !query.is_empty() || r.meta.snooze_until.is_none_or(|t| t <= now)
+            })
+            .filter(|r| {
                 query.is_empty()
                     || r.title.to_lowercase().contains(&query)
                     || r.sub.to_lowercase().contains(&query)
+                    || inside.contains(&r.id)
             })
             .collect();
         ScrollArea::vertical()
@@ -1771,6 +1861,18 @@ impl AgentPanel {
                         if ui.button(archive).clicked() {
                             clicks.push(Click::Archive(path.clone()));
                         }
+                        ui.menu_button("Snooze", |ui| {
+                            for (label, minutes) in [
+                                ("30 minutes", Some(30)),
+                                ("1 hour", Some(60)),
+                                ("2 hours", Some(120)),
+                                ("Tomorrow at 09:00", None),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    clicks.push(Click::Snooze(path.clone(), minutes));
+                                }
+                            }
+                        });
                         if let Some(i) = r.parked {
                             let split = self.split.as_deref() == Some(r.id.as_str());
                             let label = if split {
@@ -1809,6 +1911,14 @@ impl AgentPanel {
                                 "No threads in this folder yet."
                             },
                         );
+                    });
+                }
+                if snoozed > 0 {
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let what = if snoozed == 1 { "thread" } else { "threads" };
+                        muted(ui, &format!("{snoozed} snoozed {what}: search shows them."));
                     });
                 }
                 if archived > 0 {
@@ -2146,6 +2256,13 @@ impl AgentPanel {
                     );
                 });
             });
+        if self.page == Page::Chat {
+            self.terminal_panel(ui, &mut clicks, &mut out);
+        }
+        // Ctrl+` opens and closes the terminal (ADR 0026).
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Backtick)) {
+            clicks.push(Click::ToggleTerminal);
+        }
         egui::Panel::left("agent-tasks")
             .resizable(true)
             .default_size(310.0)
@@ -2235,6 +2352,7 @@ impl AgentPanel {
     ) {
         let rect = ui.max_rect();
         self.take_drops(ui, rect, out);
+        self.tab_strip(ui, clicks);
         egui::Panel::top("agent-header")
             .exact_size(36.0)
             .resizable(false)
@@ -2242,6 +2360,7 @@ impl AgentPanel {
             .frame(Frame::NONE)
             .show(ui, |ui| self.header(ui, clicks));
         self.strips(ui, clicks);
+        self.pins_strip(ui, clicks);
         if let Some(work) = self
             .session
             .as_ref()
@@ -2583,6 +2702,73 @@ impl AgentPanel {
                 }
             }
             Click::Board(b) => self.board_click(b, ctx, editors, out),
+            c @ (Click::ToggleTerminal | Click::RestartTerminal | Click::SendTermOutput) => {
+                self.term_click(&c, out)
+            }
+            Click::DropTermOutput => self.term_text = None,
+            Click::CloseTab(id) => self.tabs.retain(|t| *t != id),
+            Click::ShowThread(id) => self.show_thread(&id, out),
+            Click::Snooze(path, minutes) => {
+                let (now, tod) = (
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs()),
+                    crate::board::local_tod().unwrap_or(0),
+                );
+                let until = more::snooze_end(minutes, now, tod);
+                self.edit_thread(&path, |m| m.snooze_until = Some(until), out);
+                out.push(PanelEvent::Status(
+                    "Snoozed: it comes back with a reminder".into(),
+                    false,
+                ));
+            }
+            Click::PinMessage(i) => {
+                if let Some(s) = &mut self.session {
+                    s.thread.edit_meta(|m| {
+                        if let Some(k) = m.pins.iter().position(|&p| p == i) {
+                            m.pins.remove(k);
+                        } else {
+                            m.pins.push(i);
+                            m.pins.sort_unstable();
+                        }
+                    });
+                    if let Err(e) = s.thread.flush() {
+                        out.push(PanelEvent::Log(Level::Error, e));
+                    }
+                }
+            }
+            Click::Quote(i) => {
+                let text = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| searchable(s.thread.items.get(i)?).map(str::to_owned));
+                if let Some(t) = text {
+                    let quoted: String = t.lines().map(|l| format!("> {l}\n")).collect();
+                    if !self.composer.is_empty() && !self.composer.ends_with('\n') {
+                        self.composer.push('\n');
+                    }
+                    self.composer += &quoted;
+                    self.composer.push('\n');
+                    self.focus = true;
+                }
+            }
+            Click::GoTo(i) => {
+                if let Some(user) = self.session.as_ref().and_then(|s| {
+                    s.thread.items[..=i.min(s.thread.items.len().saturating_sub(1))]
+                        .iter()
+                        .rposition(|x| matches!(x, Item::User { .. }))
+                }) {
+                    self.view.turns_open.insert(user);
+                }
+                self.scroll_to = Some(i);
+            }
+            Click::Resume => self.resume_all(ctx, out),
+            Click::DismissResume => self.dismiss_resume(out),
+            Click::Continue => {
+                self.composer = "Go on where you stopped.".into();
+                self.send(ctx, editors, out);
+            }
+            Click::HandOff(agent) => self.hand_off(&agent, out),
             Click::Reject(i, ALL_FILES) => {
                 let (n, also) = self.files_left(i);
                 if n > 0 || !also.is_empty() {
@@ -2849,6 +3035,24 @@ impl AgentPanel {
                         clicks.push(Click::NewThread(a.id.clone()));
                     }
                 }
+                let has = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| !s.thread.items.is_empty());
+                if has && !running {
+                    ui.separator();
+                    for a in self.agents.list.iter().filter(|a| a.id != id) {
+                        if ui
+                            .button(format!("Continue this thread with {}", a.name))
+                            .on_hover_text(
+                                "A copy of the thread for that agent, with this conversation",
+                            )
+                            .clicked()
+                        {
+                            clicks.push(Click::HandOff(a.id.clone()));
+                        }
+                    }
+                }
                 ui.separator();
                 let r = ui
                     .add_enabled(
@@ -2875,7 +3079,7 @@ impl AgentPanel {
                 .map(|s| s.thread.meta.title.clone())
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| "New thread".into());
-            let w = (ui.available_width() - 110.0).max(20.0);
+            let w = (ui.available_width() - 210.0).max(20.0);
             ui.allocate_ui(vec2(w, 24.0), |ui| {
                 ui.add(
                     Label::new(
@@ -2889,6 +3093,31 @@ impl AgentPanel {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
                 self.thread_menu(ui, clicks);
+                let style = ChipStyle {
+                    fill: Color32::TRANSPARENT,
+                    border: theme::LINE_STRONG(),
+                    text: theme::TEXT_SECONDARY(),
+                    hover_fill: Some(theme::BG_RAISED()),
+                };
+                let dot = if self.term_open {
+                    theme::ACCENT()
+                } else {
+                    theme::TEXT_MUTED()
+                };
+                if paint::chip(
+                    ui,
+                    24.0,
+                    style,
+                    ChipGlyph::Dot(dot),
+                    "Terminal",
+                    Sense::click(),
+                    None,
+                )
+                .on_hover_text("A shell where this thread's agent works (Ctrl+`)")
+                .clicked()
+                {
+                    clicks.push(Click::ToggleTerminal);
+                }
             });
         });
     }
@@ -3194,7 +3423,13 @@ impl AgentPanel {
             None => (empty, false, false),
         };
         let find = self.find.as_ref().map(|(q, at)| (q.to_lowercase(), *at));
+        let pins = self
+            .session
+            .as_ref()
+            .map(|s| s.thread.meta.pins.clone())
+            .unwrap_or_default();
         let opts = Opts {
+            pins: &pins,
             find: find.as_ref().map(|(q, at)| (q.as_str(), *at)),
             scroll_to: self.scroll_to.take(),
             menu: true,
@@ -3272,6 +3507,7 @@ impl AgentPanel {
                 let s = &p.session;
                 p.view.terms = s.term_outputs();
                 let opts = Opts {
+                    pins: &[],
                     find: None,
                     scroll_to: None,
                     menu: false,
@@ -3423,6 +3659,43 @@ impl AgentPanel {
                 &format!("This thread can't be continued: {name} can't reload past sessions."),
             ),
             State::Idle | State::Ready => {}
+        }
+        // After Stop or an error (ADR 0026): go on, or hand the thread to another agent.
+        let stopped = !s.thread.is_turn_running()
+            && matches!(
+                s.thread.items.last(),
+                Some(Item::TurnEnd {
+                    stop: Some(StopReason::Cancelled) | None,
+                    ..
+                })
+            )
+            && s.state != State::CantContinue;
+        if stopped {
+            ui.horizontal(|ui| {
+                muted(ui, "The turn stopped.");
+                if paint::pill(ui, "Continue", PillKind::Outlined, PillSize::Inline)
+                    .on_hover_text("Ask the agent to go on where it stopped")
+                    .clicked()
+                {
+                    clicks.push(Click::Continue);
+                }
+                let others: Vec<(String, String)> = self
+                    .agents
+                    .list
+                    .iter()
+                    .filter(|a| a.id != s.thread.meta.agent)
+                    .map(|a| (a.id.clone(), a.name.clone()))
+                    .collect();
+                if !others.is_empty() {
+                    ui.menu_button("Continue with…", |ui| {
+                        for (id, name) in others {
+                            if ui.button(name).clicked() {
+                                clicks.push(Click::HandOff(id));
+                            }
+                        }
+                    });
+                }
+            });
         }
     }
 
@@ -3931,6 +4204,21 @@ impl AgentPanel {
                     clicks.push(Click::ClearComments);
                 }
             }
+            if self.term_text.is_some()
+                && paint::chip(
+                    ui,
+                    22.0,
+                    chip_style,
+                    ChipGlyph::Dot(theme::ACCENT()),
+                    "Terminal output  ×",
+                    Sense::click(),
+                    None,
+                )
+                .on_hover_text("The terminal's screen goes with the next message. Click to drop it.")
+                .clicked()
+            {
+                clicks.push(Click::DropTermOutput);
+            }
             if paint::chip(
                 ui,
                 22.0,
@@ -4046,10 +4334,19 @@ impl AgentPanel {
             return Vec::new();
         };
         let q = q.to_lowercase();
+        // `@agent` first in a message hands it to that agent (ADR 0026).
+        let first = !self.composer.trim_start().contains(char::is_whitespace);
+        let agents = self
+            .agents
+            .list
+            .iter()
+            .filter(|a| first && a.id.starts_with(q.as_str()))
+            .map(|a| a.id.clone());
         MENTION_WORDS
             .iter()
             .filter(|w| w.starts_with(&q))
             .map(|w| w.to_string())
+            .chain(agents)
             .chain(self.mentions.iter().cloned())
             .take(8)
             .collect()
@@ -4460,6 +4757,8 @@ fn item_ui(
 
 /// How a transcript is drawn besides its items.
 struct Opts<'a> {
+    /// The thread's pinned messages.
+    pins: &'a [usize],
     /// Ctrl+F: the lowercase query and the current match's place among the matches.
     find: Option<(&'a str, usize)>,
     /// Scroll to this item.
@@ -4622,6 +4921,7 @@ fn item_menu(
     i: usize,
     item: &Item,
     running: bool,
+    pinned: bool,
     clicks: &mut Vec<Click>,
 ) {
     let user = matches!(item, Item::User { .. });
@@ -4648,6 +4948,13 @@ fn item_menu(
     egui::Popup::menu(&resp).show(|ui| {
         if ui.button("Copy").clicked() {
             clicks.push(Click::Copy(i));
+        }
+        if ui.button("Quote in reply").clicked() {
+            clicks.push(Click::Quote(i));
+        }
+        let pin = if pinned { "Unpin message" } else { "Pin message" };
+        if ui.button(pin).clicked() {
+            clicks.push(Click::PinMessage(i));
         }
         if user {
             let r = ui
@@ -4765,7 +5072,7 @@ fn items_ui(
                     ui.painter().rect_filled(bar, 0.0, colour);
                 }
                 if opts.menu && !matches!(fold[i], Fold::Head { open: false, .. }) {
-                    item_menu(ui, drawn, i, item, running, clicks);
+                    item_menu(ui, drawn, i, item, running, opts.pins.contains(&i), clicks);
                 }
                 let measured = drawn.height();
                 if (measured - h).abs() > 0.5 {
@@ -6964,6 +7271,63 @@ mod tests {
         p.apply(Click::Page(Page::Automations), &ctx, &mut e, &mut out);
         assert_eq!(p.board.automations.len(), 1);
         window(&ctx, &mut p, &mut e);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// ADR 0026: search looks inside threads, a snoozed thread leaves the list, a pin and a
+    /// quote reach the thread and the composer, `@agent` names another agent.
+    #[test]
+    fn search_snooze_pins_and_agent_mentions() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("more");
+        let state = folder.join("state");
+        let dir = threads_dir(&state, &folder);
+        let mut t = finished_turn(&folder, Some(&dir));
+        t.flush().unwrap();
+        let path = t.file().unwrap().to_path_buf();
+        let id = t.meta.id.clone();
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state));
+        let mut e = Editors::new();
+        p.refresh_threads();
+        assert!(
+            p.text_matches("fixed it").contains(&id),
+            "found by its answer"
+        );
+        assert!(p.text_matches("no such words").is_empty());
+        let mut out = Vec::new();
+        p.apply(
+            Click::Snooze(path.clone(), Some(30)),
+            &ctx,
+            &mut e,
+            &mut out,
+        );
+        assert!(Thread::load(&path).unwrap().0.meta.snooze_until.is_some());
+        window(&ctx, &mut p, &mut e);
+        let _ = p.resume(&path);
+        p.apply(Click::PinMessage(4), &ctx, &mut e, &mut out);
+        assert_eq!(p.session.as_ref().unwrap().thread.meta.pins, [4]);
+        p.apply(Click::Quote(4), &ctx, &mut e, &mut out);
+        assert_eq!(
+            p.composer,
+            "> Fixed it.
+
+"
+        );
+        window(&ctx, &mut p, &mut e);
+        let mut agents = p.agents.clone();
+        let mut other = agents.list[0].clone();
+        other.id = "gemini".into();
+        agents.list.push(other);
+        p.set_agents(agents);
+        assert_eq!(
+            p.agent_mention("@gemini check this"),
+            Some(("gemini".into(), "check this".into()))
+        );
+        assert_eq!(p.agent_mention("@nobody hi"), None);
+        p.apply(Click::HandOff("gemini".into()), &ctx, &mut e, &mut out);
+        assert_eq!(p.session.as_ref().unwrap().thread.meta.agent, "gemini");
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -305,6 +305,12 @@ impl AgentPanel {
                 text,
             });
         }
+        if let Some(text) = &self.term_text {
+            out.push(acp::Attachment::Text {
+                label: "My terminal's screen".into(),
+                text: text.clone(),
+            });
+        }
         if let Some(seed) = self
             .session
             .as_ref()
@@ -322,6 +328,7 @@ impl AgentPanel {
     pub(super) fn sent_extras(&mut self) {
         self.files.clear();
         self.comments.clear();
+        self.term_text = None;
         if let Some(s) = &mut self.session {
             s.thread.edit_meta(|m| m.seed = None);
         }
@@ -439,6 +446,10 @@ impl AgentPanel {
         let Some(dir) = self.threads_dir() else {
             return out;
         };
+        if self.resumable.is_none() {
+            self.refresh_threads();
+        }
+        self.tick_more(&mut out);
         if self.page == Page::Chat {
             self.board = crate::board::Board::load(&dir);
         }
