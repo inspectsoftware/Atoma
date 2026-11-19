@@ -2907,11 +2907,16 @@ impl App {
     }
 
     /// Answers the agents' MCP tool calls (ADR 0017), on the frame after they arrive.
-    fn answer_mcp(&mut self) {
+    fn answer_mcp(&mut self, ctx: &egui::Context) {
         let Some(server) = &self.mcp else { return };
         let queries: Vec<crate::mcp::Query> = server.queries().collect();
         for q in queries {
-            let answer = self.mcp_tool(&q.tool, &q.args);
+            // The agent window's tools (ADR 0026) know which thread asks.
+            let answer = if crate::agent_ui::AGENT_TOOLS.contains(&q.tool.as_str()) {
+                self.agent.mcp_tool(&q.tool, &q.args, &q.caller, ctx)
+            } else {
+                self.mcp_tool(&q.tool, &q.args)
+            };
             let _ = q.reply.send(answer);
         }
     }
@@ -6021,7 +6026,7 @@ impl eframe::App for App {
         self.handle_close_request(&ctx);
         self.poll_watcher(&ctx);
         self.poll_link(&ctx);
-        self.answer_mcp();
+        self.answer_mcp(&ctx);
         self.feed_mentions();
         self.terminals.poll(&ctx);
         if self.tick_tasks() {

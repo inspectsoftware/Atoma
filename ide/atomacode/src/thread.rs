@@ -84,6 +84,12 @@ pub struct Meta {
     /// The context in use and the window, as last reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<(u64, u64)>,
+    /// Started by another thread's agent (`thread_create`, ADR 0026): listed under `parent`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker: bool,
+    /// A hub's coordinator, with how many workers it may start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<u8>,
 }
 
 impl Meta {
@@ -152,6 +158,17 @@ pub enum Item {
     /// Something AtomaCode explains once, in the transcript (the checkpoint refs).
     Notice {
         text: String,
+    },
+    /// A card the agent showed with `show_visual` (ADR 0026): Markdown, and choices the user
+    /// can click to answer.
+    Visual {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        markdown: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picked: Option<String>,
     },
     /// The turn ended. `stop` is the ACP stop reason, or `None` when the prompt failed (an
     /// `Error` item comes before it).
@@ -289,6 +306,7 @@ impl Item {
             Item::Error { .. }
             | Item::Changes { .. }
             | Item::Notice { .. }
+            | Item::Visual { .. }
             | Item::TurnEnd { .. } => true,
         }
     }
@@ -315,6 +333,7 @@ pub fn transcript_text(items: &[Item]) -> String {
                 out.push('\n');
             }
             Item::Error { text } => out += &format!("- Error: {text}\n\n"),
+            Item::Visual { markdown, .. } => out += &format!("{markdown}\n\n"),
             _ => {}
         }
     }
@@ -421,6 +440,8 @@ impl Thread {
                 resume: false,
                 cost: None,
                 context: None,
+                worker: false,
+                hub: None,
             },
             items: Vec::new(),
             turn_start: None,
@@ -561,6 +582,24 @@ impl Thread {
         t.meta.side = side;
         t.meta.seed = Some(transcript_text(&self.items[..upto]));
         t
+    }
+
+    /// A card from `show_visual`, in the running turn.
+    pub fn add_visual(&mut self, title: Option<String>, markdown: String, choices: Vec<String>) {
+        self.push(Item::Visual {
+            title,
+            markdown,
+            choices,
+            picked: None,
+        });
+    }
+
+    /// The user picked `choice` on the card at item `index`.
+    pub fn pick(&mut self, index: usize, choice: &str) {
+        if let Some(Item::Visual { picked, .. }) = self.items.get_mut(index) {
+            *picked = Some(choice.to_owned());
+            self.dirty.insert(index);
+        }
     }
 
     /// Every message's text, lowercase, for the Tasks column's search (ADR 0026).
@@ -1184,6 +1223,7 @@ mod tests {
                 Item::Error { .. } => "error",
                 Item::Changes { .. } => "changes",
                 Item::Notice { .. } => "notice",
+                Item::Visual { .. } => "visual",
                 Item::TurnEnd { .. } => "end",
             })
             .collect();

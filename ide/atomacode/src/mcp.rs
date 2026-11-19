@@ -1,6 +1,6 @@
 //! AtomaCode as an MCP server (ADR 0017): a hand-written subset of MCP, newline-delimited
-//! JSON-RPC, with four tools (`get_diagnostics`, `get_open_editors`, `get_selection`,
-//! `reveal`).
+//! JSON-RPC, with the editor's tools (`get_diagnostics`, `get_open_editors`, `get_selection`,
+//! `reveal`) and the agent window's (ADR 0026: threads, to-dos, `show_visual`).
 //!
 //! The app listens on loopback with a fresh random token per agent session. Each agent gets
 //! `atomacode --mcp-stdio` as a stdio MCP server in `session/new`; that bridge process sends
@@ -25,6 +25,8 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// One tool call for the app to answer.
 pub struct Query {
+    /// The session token the call came with: which agent session asks.
+    pub caller: String,
     pub tool: String,
     pub args: Value,
     pub reply: Sender<Result<String, String>>,
@@ -35,7 +37,7 @@ pub trait Source {
     fn call(&self, tool: &str, args: &Value) -> Result<String, String>;
 }
 
-/// The four tools, as `tools/list` returns them.
+/// The tools, as `tools/list` returns them.
 pub fn tools() -> Value {
     let path = json!({"type": "string", "description": "A file path, absolute or relative to the open folder"});
     json!([
@@ -53,6 +55,56 @@ pub fn tools() -> Value {
             "name": "get_selection",
             "description": "The text selected in Atoma Code's active editor, with its file and 1-based lines.",
             "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "threads_list",
+            "description": "The agent threads of the folder open in Atoma Code: id, title, agent, state (Working, Needs you, Done, Stopped with an error, Idle, Earlier), and who started each.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "thread_create",
+            "description": "Start a new agent thread in Atoma Code with a first message; it runs in the background. Returns its id. In a hub, this gives a worker its part.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "The first message"},
+                    "title": {"type": "string"},
+                    "agent": {"type": "string", "description": "An agent id from Atoma Code's [agents] settings; the caller's own agent if left out"}
+                },
+                "required": ["prompt"]
+            }
+        },
+        {
+            "name": "thread_read",
+            "description": "A thread's conversation as Markdown, newest last (the last 40,000 characters).",
+            "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+        },
+        {
+            "name": "thread_send",
+            "description": "Send a message to a thread; it waits for a running turn to end.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}, "message": {"type": "string"}},
+                "required": ["id", "message"]
+            }
+        },
+        {
+            "name": "todo_add",
+            "description": "Add a to-do to Atoma Code's Board for this folder.",
+            "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
+        },
+        {
+            "name": "show_visual",
+            "description": "Show a card in the user's conversation with you: Markdown (tables, checklists, code) and, optionally, choices the user can click to answer you.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "markdown": {"type": "string"},
+                    "choices": {"type": "array", "items": {"type": "string"}, "maxItems": 8}
+                },
+                "required": ["markdown"]
+            }
         },
         {
             "name": "reveal",
@@ -218,13 +270,15 @@ fn connection(
         return;
     }
     let _ = conn.set_read_timeout(None);
-    serve(read, conn, &App { tx, ctx });
+    let caller = first.trim().to_owned();
+    serve(read, conn, &App { tx, ctx, caller });
 }
 
 /// Tool calls answered by the UI thread.
 struct App {
     tx: Sender<Query>,
     ctx: Option<egui::Context>,
+    caller: String,
 }
 
 impl Source for App {
@@ -232,6 +286,7 @@ impl Source for App {
         let (reply, answer) = channel();
         self.tx
             .send(Query {
+                caller: self.caller.clone(),
                 tool: tool.to_owned(),
                 args: args.clone(),
                 reply,
@@ -331,6 +386,12 @@ mod tests {
                 "get_diagnostics",
                 "get_open_editors",
                 "get_selection",
+                "threads_list",
+                "thread_create",
+                "thread_read",
+                "thread_send",
+                "todo_add",
+                "show_visual",
                 "reveal"
             ]
         );

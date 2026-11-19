@@ -415,12 +415,17 @@ impl AgentPanel {
         } else {
             None
         };
+        let mcp = self.mcp.as_ref().and_then(crate::mcp::Handle::link);
+        // The token tells the agent tools which thread asks (ADR 0026).
+        if let (Some(l), Ok(mut callers)) = (&mcp, self.callers.lock()) {
+            callers.insert(l.token.clone(), meta.id.clone());
+        }
         let start = Start {
             folder: meta.work_folder().to_path_buf(),
             load: load.clone(),
             mode,
             checkpoint: self.trusted.then(|| meta.id.clone()),
-            mcp: self.mcp.as_ref().and_then(crate::mcp::Handle::link),
+            mcp,
         };
         let wire = self
             .agents

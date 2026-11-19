@@ -205,6 +205,7 @@ fn estimate(item: &Item) -> f32 {
         }
         Item::Error { .. } => 30.0,
         Item::Notice { .. } => 48.0,
+        Item::Visual { markdown, .. } => 40.0 + 20.0 * markdown.lines().count() as f32,
         Item::Changes { files, .. } => 34.0 + 28.0 * files.len() as f32,
         Item::TurnEnd { stop, .. } => {
             if stop_text(stop.as_ref()).is_some() {
@@ -315,6 +316,11 @@ enum Click {
     HandOff(String),
     /// Answer thread `.0`'s question at item `.1` with option `.2`, from the Inbox.
     AnswerIn(String, usize, String),
+    /// Choice `.1` on the card at item `.0`.
+    Pick(usize, String),
+    HubBox,
+    CancelHub,
+    StartHub,
     Answer(usize, String),
     Toggle(usize),
     ShowAll(usize),
@@ -510,6 +516,10 @@ pub struct AgentPanel {
     /// Threads a quit stopped mid-turn, offered for resuming; `None` before the folder's
     /// threads were looked at.
     resumable: Option<Vec<PathBuf>>,
+    /// MCP session tokens and the thread each was minted for (ADR 0026).
+    callers: Mutex<HashMap<String, String>>,
+    /// The New hub box: its goal and how many workers.
+    hub_box: Option<(String, u8)>,
 }
 
 /// The Automations page's form.
@@ -535,7 +545,10 @@ mod inbox;
 mod more;
 mod pages;
 mod term;
+mod tools;
 mod work;
+
+pub use tools::AGENT_TOOLS;
 
 /// The pane's gutter marks follow the text once it has rested this long.
 const MARKS_REST: Duration = Duration::from_millis(300);
@@ -739,6 +752,8 @@ impl AgentPanel {
             tabs: Vec::new(),
             bodies: HashMap::new(),
             resumable: None,
+            callers: Mutex::new(HashMap::new()),
+            hub_box: None,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
@@ -1887,7 +1902,7 @@ impl AgentPanel {
                         ui.add_space(8.0);
                         continue;
                     }
-                    let title = if r.meta.side {
+                    let title = if r.meta.side || r.meta.worker {
                         format!("↳ {}", r.title)
                     } else {
                         r.title.clone()
@@ -2061,7 +2076,7 @@ impl AgentPanel {
         // Side chats go right under their thread.
         let (sides, mut out): (Vec<TaskRow>, Vec<TaskRow>) = rows
             .into_iter()
-            .partition(|r| r.meta.side && r.meta.parent.is_some());
+            .partition(|r| (r.meta.side || r.meta.worker) && r.meta.parent.is_some());
         for side in sides {
             let at = out
                 .iter()
@@ -2831,6 +2846,33 @@ impl AgentPanel {
                 self.send(ctx, editors, out);
             }
             Click::HandOff(agent) => self.hand_off(&agent, out),
+            Click::Pick(i, choice) => {
+                if let Some(s) = &mut self.session {
+                    s.thread.pick(i, &choice);
+                }
+                self.composer = choice;
+                self.send(ctx, editors, out);
+            }
+            Click::HubBox => self.hub_box = Some((String::new(), 3)),
+            Click::CancelHub => self.hub_box = None,
+            Click::StartHub => {
+                if let Some((goal, n)) = self.hub_box.take()
+                    && !goal.trim().is_empty()
+                {
+                    let agent = self.current.clone();
+                    self.new_thread(&agent, out);
+                    if let Some(s) = &mut self.session {
+                        let title: String =
+                            format!("Hub: {}", goal.trim()).chars().take(60).collect();
+                        s.thread.edit_meta(|m| {
+                            m.hub = Some(n);
+                            m.title = title;
+                        });
+                    }
+                    self.composer = tools::hub_prompt(goal.trim(), n);
+                    self.send(ctx, editors, out);
+                }
+            }
             Click::AnswerIn(id, i, option) => {
                 let parked = self.parked.iter_mut().map(|p| &mut p.session);
                 if let Some(s) = self
@@ -3145,6 +3187,15 @@ impl AgentPanel {
                 if r.clicked() {
                     clicks.push(Click::NewWorktreeThread(id.clone()));
                 }
+                if ui
+                    .add_enabled(!running && has_folder, egui::Button::new("New hub…"))
+                    .on_hover_text(
+                        "A coordinator that splits a goal among up to 8 worker threads and                          combines their work",
+                    )
+                    .clicked()
+                {
+                    clicks.push(Click::HubBox);
+                }
             });
             let title = self
                 .session
@@ -3399,6 +3450,26 @@ impl AgentPanel {
                             );
                         });
                     });
+                });
+            });
+        }
+        if let Some((goal, n)) = &mut self.hub_box {
+            strip("agent-hub").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    paint::micro_label(ui, "Hub", theme::TEXT_MUTED());
+                    let edit = ui.add(
+                        TextEdit::singleline(goal)
+                            .hint_text("The goal the workers share")
+                            .desired_width((ui.available_width() - 330.0).max(80.0)),
+                    );
+                    paint::name_input(&edit, "The hub's goal");
+                    ui.add(egui::Slider::new(n, 1..=8).text("workers"));
+                    if paint::pill(ui, "Start", PillKind::Primary, PillSize::Inline).clicked() {
+                        clicks.push(Click::StartHub);
+                    }
+                    if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                        clicks.push(Click::CancelHub);
+                    }
                 });
             });
         }
@@ -4820,6 +4891,47 @@ fn item_ui(
         Item::Changes { files, checkpoint } => {
             changes_card(ui, view, i, files, checkpoint.is_some(), clicks)
         }
+        Item::Visual {
+            title,
+            markdown,
+            choices,
+            picked,
+        } => {
+            Frame::NONE
+                .fill(theme::BG_SURFACE())
+                .stroke(Stroke::new(1.0, theme::LINE_STRONG()))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if let Some(t) = title {
+                        paint::micro_label(ui, t, theme::TEXT_MUTED());
+                        ui.add_space(4.0);
+                    }
+                    let md = view.md.entry(i).or_default();
+                    if md.text() != markdown.as_str() {
+                        *md = Markdown::new(markdown);
+                    }
+                    md.ui(ui);
+                    if !choices.is_empty() {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for c in choices {
+                                let kind = match picked {
+                                    Some(p) if p == c => PillKind::Primary,
+                                    Some(_) => PillKind::Disabled,
+                                    None => PillKind::Outlined,
+                                };
+                                if paint::pill(ui, c, kind, PillSize::Inline).clicked()
+                                    && picked.is_none()
+                                    && live
+                                {
+                                    clicks.push(Click::Pick(i, c.clone()));
+                                }
+                            }
+                        });
+                    }
+                });
+        }
         Item::TurnEnd { stop, .. } => {
             if let Some(t) = stop_text(stop.as_ref()) {
                 muted(ui, t);
@@ -4931,6 +5043,7 @@ fn searchable(item: &Item) -> Option<&str> {
         | Item::Thought { text }
         | Item::Error { text }
         | Item::Notice { text } => Some(text),
+        Item::Visual { markdown, .. } => Some(markdown),
         Item::Tool { call } => Some(&call.title),
         _ => None,
     }
@@ -7425,6 +7538,75 @@ mod tests {
             window(&ctx, &mut p, &mut e);
         }
         assert_eq!(p.needs_you(), 0);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// ADR 0026: agents start, read and message threads, add to-dos and show cards; a card's
+    /// choice answers the agent.
+    #[test]
+    fn agent_tools_reach_threads_the_board_and_the_transcript() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("tools");
+        let state = folder.join("state");
+        let dir = threads_dir(&state, &folder);
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state.clone()));
+        let mut t = finished_turn(&folder, Some(&dir));
+        t.flush().unwrap();
+        let id = t.meta.id.clone();
+        p.session = Some(Session::new(t));
+        p.callers.lock().unwrap().insert("tok".into(), id.clone());
+        let call = |p: &mut AgentPanel, tool: &str, args: serde_json::Value| {
+            p.mcp_tool(tool, &args, "tok", &ctx)
+        };
+        let list = call(&mut p, "threads_list", serde_json::json!({})).unwrap();
+        assert!(list.contains(&id) && list.contains("fix the bug"), "{list}");
+        let read = call(&mut p, "thread_read", serde_json::json!({"id": id})).unwrap();
+        assert!(read.contains("Fixed it."));
+        assert!(call(&mut p, "thread_read", serde_json::json!({"id": "nope"})).is_err());
+        assert!(
+            call(
+                &mut p,
+                "thread_send",
+                serde_json::json!({"id": id, "message": "hi"})
+            )
+            .is_err()
+        );
+        call(
+            &mut p,
+            "todo_add",
+            serde_json::json!({"text": "from the agent"}),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::board::Board::load(&dir).todos[0].text,
+            "from the agent"
+        );
+        call(
+            &mut p,
+            "show_visual",
+            serde_json::json!({"title": "Pick", "markdown": "| a | b |
+|---|---|
+| 1 | 2 |", "choices": ["A", "B"]}),
+        )
+        .unwrap();
+        let n = p.session.as_ref().unwrap().thread.items.len();
+        assert!(
+            matches!(&p.session.as_ref().unwrap().thread.items[n - 1], Item::Visual { choices, .. } if choices.len() == 2)
+        );
+        let mut e = Editors::new();
+        window(&ctx, &mut p, &mut e);
+        // An unknown token can't start threads.
+        assert!(
+            p.mcp_tool(
+                "thread_create",
+                &serde_json::json!({"prompt": "x"}),
+                "other",
+                &ctx
+            )
+            .is_err()
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
