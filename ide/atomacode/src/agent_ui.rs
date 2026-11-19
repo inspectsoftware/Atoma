@@ -236,12 +236,24 @@ pub enum Page {
 /// What the window's Git menu asks the main window's git to do (ADR 0025).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GitAsk {
-    /// Stage every change, then commit with this message.
-    CommitAll(String),
+    /// Stage these paths (relative to the repository's top), then commit with this message.
+    Commit(String, Vec<String>),
+    /// Make a branch here and switch to it.
+    NewBranch(String),
     Push,
     Pull,
     /// `gh pr create` in a terminal.
     PullRequest,
+}
+
+/// What the main window's git knows, for the agent window's git controls (ADR 0029): the
+/// repository's top, the branch, its upstream and the changed paths.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GitView {
+    pub root: Option<PathBuf>,
+    pub branch: String,
+    pub upstream: Option<String>,
+    pub changes: Vec<String>,
 }
 
 /// What the user did while the panel was drawn; applied afterwards.
@@ -333,6 +345,13 @@ enum Click {
     GhAutofix(u64),
     FoldersRefresh,
     RemoteToggle,
+    /// Pull or Push, asked first in a strip (ADR 0029).
+    AskGit(GitAsk),
+    CancelGitAsk,
+    BranchBox,
+    CancelBranch,
+    /// A file in the Commit strip ticked or not.
+    CommitToggle(String),
     /// Open the Code column.
     CodeOpen,
     /// The bar's side panel button: close the Code column, else show or hide the card.
@@ -510,8 +529,9 @@ pub struct AgentPanel {
     scroll_to: Option<usize>,
     /// Files attached with `Attach…` for the next message.
     files: Vec<PathBuf>,
-    /// Review comments for the next message: file, 1-based line, text.
-    comments: Vec<(PathBuf, usize, String)>,
+    /// Review comments for the next message: file, 1-based line, text, and the line's text
+    /// when it was written (ADR 0029: the number moves when the file changes).
+    comments: Vec<(PathBuf, usize, String, String)>,
     /// The comment being written.
     commenting: Option<(PathBuf, usize, String)>,
     /// The Code column shows a diff; of every turn when `diff_all`.
@@ -519,6 +539,14 @@ pub struct AgentPanel {
     diff_all: bool,
     /// The commit message being written, while the box is open.
     commit_msg: Option<String>,
+    /// The first Esc of a running turn's two (ADR 0029).
+    esc_at: Option<Instant>,
+    /// The Commit strip's files left out, Pull or Push waiting for a yes, the new branch's
+    /// name being written, and what the main window's git knows (ADR 0029).
+    commit_skip: HashSet<String>,
+    git_confirm: Option<GitAsk>,
+    branch_new: Option<String>,
+    git: GitView,
     /// The goal being written, while the box is open.
     goal_edit: Option<String>,
     /// Turns started by Keep going, by thread id, so it stops after [`MAX_CONTINUES`].
@@ -805,6 +833,11 @@ impl AgentPanel {
             diff_mode: false,
             diff_all: false,
             commit_msg: None,
+            esc_at: None,
+            commit_skip: HashSet::new(),
+            git_confirm: None,
+            branch_new: None,
+            git: GitView::default(),
             goal_edit: None,
             continues: HashMap::new(),
             board: crate::board::Board::default(),
@@ -863,6 +896,11 @@ impl AgentPanel {
     /// The file in the Code column.
     pub fn pane_path(&self) -> Option<&Path> {
         self.pane.as_ref().map(|(p, _)| p.as_path())
+    }
+
+    /// What the main window's git knows now.
+    pub fn set_git(&mut self, git: GitView) {
+        self.git = git;
     }
 
     /// Shows `text` in this window's notice, for what the app did for it (a reject, git).
@@ -1399,10 +1437,7 @@ impl AgentPanel {
         }
         if c.binary || c.deleted || c.before.is_none() || !self.untouched(editors, item, &c) {
             self.view.stale.insert((item, file));
-            return vec![PanelEvent::Status(
-                format!("{name} changed since the agent wrote it. Nothing was rejected."),
-                true,
-            )];
+            return vec![PanelEvent::Status(stale_text(&name), true)];
         }
         let before = c.before.clone().unwrap_or_default();
         let Some(text) = crate::diff::revert_hunk(&before, &c.after, hunk) else {
@@ -1664,6 +1699,7 @@ impl AgentPanel {
         for (id, paths) in wrote.drain(..) {
             self.tell_others(Some(&id), &paths);
         }
+        let mut hub_notes: Vec<(String, String)> = Vec::new();
         // Background threads (M11): polled the same way; a new reason to look gets a badge
         // and a status message.
         for p in &mut self.parked {
@@ -1680,6 +1716,13 @@ impl AgentPanel {
                 .rev()
                 .take_while(|i| !matches!(i, Item::User { .. }))
                 .any(|i| matches!(i, Item::Error { .. }));
+            // Answered (in the Inbox, side by side) or working again: no longer needs you.
+            if p.attention == Some(Attention::Waiting) && !waiting(s) {
+                p.attention = None;
+            }
+            if p.attention.is_some() && s.thread.is_turn_running() && !waiting(s) {
+                p.attention = None;
+            }
             let attention = if waiting(s) && !was_waiting {
                 Some(Attention::Waiting)
             } else if (was_running && !s.thread.is_turn_running()) || (was_live && !s.is_live()) {
@@ -1693,6 +1736,25 @@ impl AgentPanel {
             };
             if let Some(a) = attention {
                 p.attention = Some(a);
+                // A hub's worker tells its coordinator (ADR 0029).
+                if s.thread.meta.worker
+                    && let Some(parent) = s.thread.meta.parent.clone()
+                {
+                    let what = match a {
+                        Attention::Waiting => "is waiting for the user",
+                        Attention::Finished => "finished its turn",
+                        Attention::Failed => "stopped with an error",
+                    };
+                    let title = thread_title(&s.thread.meta);
+                    hub_notes.push((
+                        parent,
+                        format!(
+                            "[Atoma Code] Your worker \"{title}\" {what}. Read it with \
+                             thread_read (id {}), then go on with the hub's goal.",
+                            s.thread.meta.id
+                        ),
+                    ));
+                }
                 let name = agent_name(&self.agents, &s.thread.meta.agent);
                 let title = thread_title(&s.thread.meta);
                 let text = match a {
@@ -1706,6 +1768,17 @@ impl AgentPanel {
         }
         for (id, paths) in wrote {
             self.tell_others(Some(&id), &paths);
+        }
+        for (parent, note) in hub_notes {
+            let parked = self.parked.iter_mut().map(|p| &mut p.session);
+            if let Some(s) = self
+                .session
+                .iter_mut()
+                .chain(parked)
+                .find(|s| s.thread.meta.id == parent && s.is_live())
+            {
+                s.prompt_with(&note, None, Vec::new());
+            }
         }
         self.note(&out);
         out
@@ -1759,6 +1832,9 @@ fn thread_title(meta: &Meta) -> String {
         meta.title.clone()
     }
 }
+
+/// How soon a second Esc stops the turn.
+const ESC_AGAIN: Duration = Duration::from_secs(2);
 
 /// The narrowest the conversation gets beside the Code column or the Environment card.
 const CONVERSATION_MIN: f32 = 420.0;
@@ -2209,6 +2285,11 @@ impl AgentPanel {
         if self.page == Page::Chat {
             self.terminal_panel(ui, &mut clicks, &mut out);
         }
+        // Ctrl+L puts the cursor in the message box (ADR 0029).
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::L)) {
+            self.page = Page::Chat;
+            self.focus = true;
+        }
         // Ctrl+` opens and closes the terminal (ADR 0026).
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Backtick)) {
             clicks.push(Click::ToggleTerminal);
@@ -2630,7 +2711,15 @@ impl AgentPanel {
                 if let Some((path, line, text)) = self.commenting.take()
                     && !text.trim().is_empty()
                 {
-                    self.comments.push((path, line, text.trim().to_owned()));
+                    let code = current_text(editors, &path)
+                        .and_then(|t| t.lines().nth(line.saturating_sub(1)).map(str::to_owned))
+                        .unwrap_or_default();
+                    self.comments.push((
+                        path,
+                        line,
+                        text.trim().to_owned(),
+                        code.trim().to_owned(),
+                    ));
                 }
             }
             Click::CancelCommit => self.commit_msg = None,
@@ -2659,17 +2748,50 @@ impl AgentPanel {
                     self.commit_msg = Some(title);
                 }
             }
+            Click::AskGit(ask) => {
+                self.git_confirm = Some(ask);
+                self.branch_new = None;
+            }
+            Click::CancelGitAsk => self.git_confirm = None,
+            Click::BranchBox => {
+                self.branch_new = Some(String::new());
+                self.git_confirm = None;
+            }
+            Click::CancelBranch => self.branch_new = None,
+            Click::CommitToggle(path) => {
+                if !self.commit_skip.remove(&path) {
+                    self.commit_skip.insert(path);
+                }
+            }
             Click::Git(ask) => {
-                if let GitAsk::CommitAll(m) = &ask
-                    && m.trim().is_empty()
-                {
-                    out.push(PanelEvent::Status(
-                        "Write a commit message first".into(),
-                        true,
-                    ));
-                    return;
+                match &ask {
+                    GitAsk::Commit(m, _) if m.trim().is_empty() => {
+                        out.push(PanelEvent::Status(
+                            "Write a commit message first".into(),
+                            true,
+                        ));
+                        return;
+                    }
+                    GitAsk::Commit(_, paths) if paths.is_empty() => {
+                        out.push(PanelEvent::Status(
+                            "Tick at least one file to commit".into(),
+                            true,
+                        ));
+                        return;
+                    }
+                    GitAsk::NewBranch(name) if name.trim().is_empty() => {
+                        out.push(PanelEvent::Status(
+                            "Write the new branch's name".into(),
+                            true,
+                        ));
+                        return;
+                    }
+                    _ => {}
                 }
                 self.commit_msg = None;
+                self.commit_skip.clear();
+                self.git_confirm = None;
+                self.branch_new = None;
                 if self.trusted {
                     out.push(PanelEvent::Git(ask));
                 } else {
@@ -2920,6 +3042,7 @@ impl AgentPanel {
                     });
                 } else {
                     self.view.stale.insert((i, f));
+                    out.push(PanelEvent::Status(stale_text(&file_name(&c.path)), true));
                 }
             }
         }
@@ -3019,10 +3142,7 @@ impl AgentPanel {
         let name = file_name(&c.path);
         if !self.untouched(editors, item, &c) {
             self.view.stale.insert((item, file));
-            return vec![PanelEvent::Status(
-                format!("{name} changed since the agent wrote it. Nothing was rejected."),
-                true,
-            )];
+            return vec![PanelEvent::Status(stale_text(&name), true)];
         }
         let refs = self.refs(item);
         let back = if c.is_own() {
@@ -3159,7 +3279,7 @@ impl AgentPanel {
                     .font(theme::ui_font(theme::CAPTION))
                     .color(theme::TEXT_MUTED()),
             );
-            Self::git_menu(ui, clicks);
+            self.git_menu(ui, clicks);
         });
     }
 
@@ -3311,26 +3431,135 @@ impl AgentPanel {
                 });
             });
         }
-        if let Some(msg) = &mut self.commit_msg {
-            strip("agent-commit").show(ui, |ui| {
+        if self.commit_msg.is_some() {
+            let files = self.commit_files();
+            let picked: Vec<String> = files
+                .iter()
+                .filter(|(p, _)| !self.commit_skip.contains(p))
+                .map(|(p, _)| p.clone())
+                .collect();
+            let rows = files.len().clamp(1, 6) as f32;
+            let branch = self.git_branch();
+            let msg = self.commit_msg.as_mut().unwrap_or_else(|| unreachable!());
+            egui::Panel::top("agent-commit")
+                .exact_size(36.0 + rows * 22.0 + 8.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(shell::column_frame(width))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(32.0);
+                        soft::micro_label(ui, "Commit", theme::TEXT_MUTED());
+                        let edit = ui.add(
+                            TextEdit::singleline(msg)
+                                .hint_text("What these changes do")
+                                .desired_width((ui.available_width() - 230.0).max(80.0)),
+                        );
+                        paint::name_input(&edit, "The commit message");
+                        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        let n = picked.len();
+                        let label = format!(
+                            "Commit {n} {} to {branch}",
+                            if n == 1 { "file" } else { "files" }
+                        );
+                        let kind = if n > 0 {
+                            PillKind::Primary
+                        } else {
+                            PillKind::Disabled
+                        };
+                        if soft::pill(ui, &label, kind, PillSize::Inline)
+                            .on_hover_text(
+                                "Stage the ticked files and commit them here. Nothing is pushed.",
+                            )
+                            .clicked()
+                            || (enter && n > 0)
+                        {
+                            clicks.push(Click::Git(GitAsk::Commit(msg.clone(), picked.clone())));
+                        }
+                        if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                            clicks.push(Click::CancelCommit);
+                        }
+                    });
+                    ScrollArea::vertical()
+                        .id_salt("agent-commit-files")
+                        .max_height(rows * 22.0)
+                        .show(ui, |ui| {
+                            if files.is_empty() {
+                                muted(ui, "Nothing changed in this folder.");
+                            }
+                            for (path, mine) in &files {
+                                let mut on = !self.commit_skip.contains(path);
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut on, path.as_str()).changed() {
+                                        clicks.push(Click::CommitToggle(path.clone()));
+                                    }
+                                    if *mine {
+                                        muted(ui, "this thread");
+                                    }
+                                });
+                            }
+                        });
+                });
+        }
+        // Pull or Push asks first, saying where (ADR 0029).
+        if let Some(ask) = self.git_confirm.clone() {
+            let (branch, upstream) = (self.git_branch(), self.git_upstream());
+            let (text, yes) = match &ask {
+                GitAsk::Push => (
+                    format!("Push {branch} to {upstream}? Your commits go to the remote."),
+                    "Push",
+                ),
+                _ => (
+                    format!(
+                        "Pull {upstream} into {branch}? New commits come down; git stops \
+                         if they clash with your changes."
+                    ),
+                    "Pull",
+                ),
+            };
+            strip("agent-git-ask").show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    soft::micro_label(ui, "Commit", theme::TEXT_MUTED());
-                    let edit = ui.add(
-                        TextEdit::singleline(msg)
-                            .hint_text("The commit message")
-                            .desired_width((ui.available_width() - 170.0).max(80.0)),
+                    ui.add(
+                        Label::new(
+                            RichText::new(text)
+                                .font(theme::ui_font(theme::SMALL))
+                                .color(theme::TEXT_PRIMARY()),
+                        )
+                        .truncate(),
                     );
-                    paint::name_input(&edit, "The commit message");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                            clicks.push(Click::CancelGitAsk);
+                        }
+                        if soft::pill(ui, yes, PillKind::Primary, PillSize::Inline).clicked() {
+                            clicks.push(Click::Git(ask.clone()));
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(name) = &mut self.branch_new {
+            strip("agent-branch").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    soft::micro_label(ui, "New branch", theme::TEXT_MUTED());
+                    let edit = ui.add(
+                        TextEdit::singleline(name)
+                            .hint_text("e.g. inventory-save")
+                            .desired_width((ui.available_width() - 200.0).max(80.0)),
+                    );
+                    paint::name_input(&edit, "The new branch's name");
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if soft::pill(ui, "Commit all", PillKind::Primary, PillSize::Inline)
-                        .on_hover_text("Stage every change in the folder, then commit")
+                    if soft::pill(ui, "Create and switch", PillKind::Primary, PillSize::Inline)
+                        .on_hover_text(
+                            "Make the branch here and switch to it. Your changes come with you.",
+                        )
                         .clicked()
                         || enter
                     {
-                        clicks.push(Click::Git(GitAsk::CommitAll(msg.clone())));
+                        clicks.push(Click::Git(GitAsk::NewBranch(name.trim().to_owned())));
                     }
                     if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
-                        clicks.push(Click::CancelCommit);
+                        clicks.push(Click::CancelBranch);
                     }
                 });
             });
@@ -3749,12 +3978,19 @@ impl AgentPanel {
             {
                 complete_mention(&mut self.composer, &first);
             }
-            if esc {
-                if running {
+            // Esc twice within 2 s stops a running turn (ADR 0029): once is too easy to
+            // press by accident. Idle, Esc leaves the box as it is.
+            if esc && running {
+                let again = self.esc_at.is_some_and(|t| t.elapsed() < ESC_AGAIN);
+                if again {
+                    self.esc_at = None;
                     clicks.push(Click::Stop);
                 } else {
-                    ui.memory_mut(|m| m.surrender_focus(id));
-                    out.push(PanelEvent::FocusEditor);
+                    self.esc_at = Some(Instant::now());
+                    out.push(PanelEvent::Status(
+                        "Press Esc again to stop the turn".into(),
+                        false,
+                    ));
                 }
             }
             // Ctrl+V with an image on the clipboard (ADR 0025).
@@ -4051,7 +4287,7 @@ impl AgentPanel {
                         let list: Vec<String> = self
                             .comments
                             .iter()
-                            .map(|(p, l, c)| format!("{}:{l}: {c}", file_name(p)))
+                            .map(|(p, l, c, _)| format!("{}:{l}: {c}", file_name(p)))
                             .collect();
                         if soft::chip(
                             ui,
@@ -5155,8 +5391,9 @@ fn changes_card(
                 let rows = diff_lines(view, i, fi, f.before.as_deref().unwrap_or(""), &f.after);
                 change_row(ui, view, i, fi, f, &rows, open, stale, clicks);
                 if open {
-                    let hunks = (!f.rejected && !f.deleted && f.before.is_some() && f.is_own())
-                        .then_some((i, fi, &mut *clicks));
+                    let hunks =
+                        (!f.rejected && !f.deleted && !stale && f.before.is_some() && f.is_own())
+                            .then_some((i, fi, &mut *clicks));
                     diff_rows(ui, &rows[..rows.len().min(CHANGES_LINES)], hunks);
                     if rows.len() > CHANGES_LINES {
                         muted(
@@ -5222,8 +5459,9 @@ fn change_row(
             } else {
                 if stale {
                     soft::pill(ui, "Reject file", PillKind::Disabled, PillSize::Inline)
-                        .on_hover_text("Changed since the agent wrote it");
+                        .on_hover_text(stale_text(&file_name(&f.path)));
                 } else if soft::pill(ui, "Reject file", PillKind::Danger, PillSize::Inline)
+                    .on_hover_text("Put this file back as it was before this turn (asks first)")
                     .clicked()
                 {
                     clicks.push(Click::Reject(i, fi));
@@ -5730,7 +5968,25 @@ fn permission(
                         &d.new_text,
                     );
                     ui.add_space(4.0);
-                    diff_rows(ui, &lines[..lines.len().min(PREVIEW_LINES)], None);
+                    let all = view.show_all.contains(&i);
+                    let n = if all { CHANGES_LINES } else { PREVIEW_LINES };
+                    diff_rows(ui, &lines[..lines.len().min(n)], None);
+                    if lines.len() > n {
+                        let more = format!("{} more lines", lines.len() - n);
+                        if !all
+                            && soft::pill(
+                                ui,
+                                &format!("Show {more}"),
+                                PillKind::Ghost,
+                                PillSize::Inline,
+                            )
+                            .clicked()
+                        {
+                            clicks.push(Click::ShowAll(i));
+                        } else if all {
+                            muted(ui, &format!("{more}. Open the file to see them."));
+                        }
+                    }
                 }
             }
             ui.add_space(8.0);
@@ -5747,17 +6003,38 @@ fn permission(
                             primary = true;
                             PillKind::Primary
                         }
-                        PermissionOptionKind::RejectOnce | PermissionOptionKind::RejectAlways => {
-                            PillKind::Danger
-                        }
                         _ => PillKind::Outlined,
                     };
-                    if soft::pill(ui, &o.name, kind, PillSize::Inline).clicked() {
+                    if soft::pill(ui, &o.name, kind, PillSize::Inline)
+                        .on_hover_text(option_hint(&o.kind))
+                        .clicked()
+                    {
                         clicks.push(Click::Answer(i, o.option_id.0.to_string()));
                     }
                 }
             });
         });
+}
+
+/// What a reject says of a file changed since the turn, with what still works.
+fn stale_text(name: &str) -> String {
+    format!(
+        "{name} changed since this turn, so it can't be put back from here. Undo in the \
+         editor (Ctrl+Z), or use Revert files to here in the message's ··· menu."
+    )
+}
+
+/// What a permission choice does, by its kind (ADR 0029).
+fn option_hint(kind: &PermissionOptionKind) -> &'static str {
+    match kind {
+        PermissionOptionKind::AllowOnce => "Just this once: it asks again next time",
+        PermissionOptionKind::AllowAlways => {
+            "It won't ask again for this kind of action in this thread"
+        }
+        PermissionOptionKind::RejectOnce => "Not this: the agent is told no and goes on",
+        PermissionOptionKind::RejectAlways => "No, and don't ask again for this kind of action",
+        _ => "",
+    }
 }
 
 /// `just now`, `5 min ago`, `3 h ago`, `yesterday`, `4 days ago`.
@@ -6545,7 +6822,8 @@ mod tests {
         let ctx = Context::default();
         let mut out = Vec::new();
         p.apply(Click::Reject(i, 0), &ctx, &mut e, &mut out);
-        assert!(out.is_empty());
+        // Refused, saying why and what still works.
+        assert!(matches!(&out[..], [PanelEvent::Status(t, true)] if t.contains("Ctrl+Z")));
         assert!(p.view.stale.contains(&(i, 0)));
         let ev = p.reject(i, 0, &mut e);
         assert!(matches!(&ev[..], [PanelEvent::Status(_, true)]));

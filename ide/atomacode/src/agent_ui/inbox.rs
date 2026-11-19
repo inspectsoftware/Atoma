@@ -54,14 +54,20 @@ fn last_answer(items: &[Item]) -> String {
         .collect()
 }
 
+/// The one rule for "needs you": an open question, or an agent that stopped with an error.
+pub(super) fn needs(s: &Session) -> bool {
+    waiting(s) || matches!(s.state, State::Failed(_) | State::Exited(_))
+}
+
 impl AgentPanel {
-    /// How many live threads wait for an answer, for the Inbox pill.
+    /// How many threads need you: a question open, or the agent failed (ADR 0029). The
+    /// rail's dot and the Inbox count every thread; the Environment card the others.
     pub(super) fn needs_you(&self) -> usize {
-        self.session
-            .iter()
-            .chain(self.parked.iter().map(|p| &p.session))
-            .filter(|s| waiting(s))
-            .count()
+        self.session.iter().filter(|s| needs(s)).count() + self.others_need_you()
+    }
+
+    pub(super) fn others_need_you(&self) -> usize {
+        self.parked.iter().filter(|p| needs(&p.session)).count()
     }
 
     /// The Inbox (ADR 0026).

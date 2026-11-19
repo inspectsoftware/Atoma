@@ -294,14 +294,19 @@ impl AgentPanel {
             let text = self
                 .comments
                 .iter()
-                .map(|(p, line, c)| {
+                .map(|(p, line, c, code)| {
                     let rel = p.strip_prefix(&root).unwrap_or(p);
-                    format!("{}:{line}: {c}", rel.display())
+                    if code.is_empty() {
+                        format!("{}:{line}: {c}", rel.display())
+                    } else {
+                        format!("{}:{line} `{code}`: {c}", rel.display())
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
             out.push(acp::Attachment::Text {
-                label: "Review comments on your changes (file:line: comment)".into(),
+                label: "Review comments on your changes (file:line `the line as it was`: comment)"
+                    .into(),
                 text,
             });
         }

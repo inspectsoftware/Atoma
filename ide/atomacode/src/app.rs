@@ -269,6 +269,8 @@ pub struct App {
     show_agent: bool,
     /// When the agent window last asked for a git action, whose result it shows too.
     agent_git_at: Option<Instant>,
+    /// The git generation the agent window last heard about.
+    agent_git_gen: Option<u64>,
     agent_open: [f32; 2],
     agent_size: [f32; 2],
     /// Bring the agent window, or the main one, to the front on the next frame.
@@ -467,6 +469,7 @@ impl App {
             agent: AgentPanel::new(),
             show_agent: false,
             agent_git_at: None,
+            agent_git_gen: None,
             agent_open: AGENT_WINDOW,
             agent_size: AGENT_WINDOW,
             agent_front: false,
@@ -5230,6 +5233,24 @@ impl App {
                 self.agent_save = self.agent.pane_path().map(Path::to_path_buf);
             }
             let toggled = pressed(toggle);
+            // What git knows, for the window's git controls (ADR 0029), when it changed.
+            if let Some(f) = &self.folder
+                && self.agent_git_gen != Some(f.git.generation)
+            {
+                self.agent_git_gen = Some(f.git.generation);
+                self.agent.set_git(crate::agent_ui::GitView {
+                    root: f.git.root.clone(),
+                    branch: f.git.status.branch.clone(),
+                    upstream: f.git.status.upstream.clone(),
+                    changes: f
+                        .git
+                        .status
+                        .changes
+                        .iter()
+                        .map(|c| c.path.clone())
+                        .collect(),
+                });
+            }
             let events = self.agent.window(ui, &mut self.editors);
             self.panel_events(events);
             self.confirm_reject_ui(&ctx);
@@ -5535,14 +5556,11 @@ impl App {
             return;
         }
         match ask {
-            GitAsk::CommitAll(message) => {
-                let paths: Vec<String> = f
-                    .git
-                    .status
-                    .changes
-                    .iter()
-                    .map(|c| c.path.clone())
-                    .collect();
+            GitAsk::NewBranch(name) => {
+                f.git.switch(name.clone(), true);
+                self.agent_status(&format!("Creating {name}…"), false);
+            }
+            GitAsk::Commit(message, paths) => {
                 if paths.is_empty() {
                     self.agent_status("Nothing to commit", false);
                     return;

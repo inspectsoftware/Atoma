@@ -577,17 +577,77 @@ impl AgentPanel {
         });
     }
 
-    /// Git in this folder, as the Thread menu and the Environment card offer it.
-    pub(super) fn git_menu(ui: &mut Ui, clicks: &mut Vec<Click>) {
-        if ui.button("Commit all…").clicked() {
+    /// The branch for the git controls' words.
+    pub(super) fn git_branch(&self) -> String {
+        if self.git.branch.is_empty() {
+            "this branch".into()
+        } else {
+            self.git.branch.clone()
+        }
+    }
+
+    pub(super) fn git_upstream(&self) -> String {
+        self.git
+            .upstream
+            .clone()
+            .unwrap_or_else(|| "its remote".into())
+    }
+
+    /// The Commit strip's files: this thread's first, then the rest of what git lists.
+    pub(super) fn commit_files(&self) -> Vec<(String, bool)> {
+        let root = self.git.root.as_deref();
+        let mine = |rel: &str| {
+            root.is_some_and(|r| {
+                let abs = r.join(rel);
+                self.view.changed.1.iter().any(|(p, _, _)| *p == abs)
+            })
+        };
+        let mut out: Vec<(String, bool)> = self
+            .git
+            .changes
+            .iter()
+            .map(|p| (p.clone(), mine(p)))
+            .collect();
+        out.sort_by_key(|(_, m)| !m);
+        out
+    }
+
+    /// Git in this folder, as the Thread menu and the Environment card offer it (ADR 0029:
+    /// each item says what it does to which branch; Pull and Push ask first).
+    pub(super) fn git_menu(&self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        let (branch, upstream) = (self.git_branch(), self.git_upstream());
+        if ui
+            .button("Commit…")
+            .on_hover_text("Pick the files and write a message. Nothing is pushed.")
+            .clicked()
+        {
             clicks.push(Click::CommitBox);
         }
-        if ui.button("Pull").clicked() {
-            clicks.push(Click::Git(GitAsk::Pull));
+        if ui
+            .button("New branch…")
+            .on_hover_text("Make a branch here and switch to it. Your changes come with you.")
+            .clicked()
+        {
+            clicks.push(Click::BranchBox);
         }
-        if ui.button("Push").clicked() {
-            clicks.push(Click::Git(GitAsk::Push));
+        ui.separator();
+        if ui
+            .button(format!("Pull from {upstream}"))
+            .on_hover_text(format!(
+                "Bring {upstream}'s new commits into {branch}. Asks first."
+            ))
+            .clicked()
+        {
+            clicks.push(Click::AskGit(GitAsk::Pull));
         }
+        if ui
+            .button(format!("Push {branch} to {upstream}"))
+            .on_hover_text("Send your commits to the remote. Asks first.")
+            .clicked()
+        {
+            clicks.push(Click::AskGit(GitAsk::Push));
+        }
+        ui.separator();
         if ui
             .button("Create pull request")
             .on_hover_text("Runs gh pr create in a terminal: it needs the GitHub CLI")
@@ -704,7 +764,7 @@ impl AgentPanel {
                 if let Some(b) = &branch {
                     let row = soft::row(ui, Lead::Icon(Icon::Branch), b, "", false, 0.0)
                         .on_hover_text("The branch checked out here. Click for git.");
-                    egui::Popup::menu(&row).show(|ui| Self::git_menu(ui, clicks));
+                    egui::Popup::menu(&row).show(|ui| self.git_menu(ui, clicks));
                 }
                 let git = soft::row(
                     ui,
@@ -714,7 +774,7 @@ impl AgentPanel {
                     false,
                     0.0,
                 );
-                egui::Popup::menu(&git).show(|ui| Self::git_menu(ui, clicks));
+                egui::Popup::menu(&git).show(|ui| self.git_menu(ui, clicks));
 
                 group(ui, "Tools");
                 let on = if self.term_open { "Open" } else { "Ctrl+`" };
@@ -736,7 +796,7 @@ impl AgentPanel {
                     .iter()
                     .filter(|p| p.session.thread.is_turn_running())
                     .count();
-                let need = self.needs_you();
+                let need = self.others_need_you();
                 if working + need > 0 {
                     group(ui, "Other threads");
                     let label = match working {

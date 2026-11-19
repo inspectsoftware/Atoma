@@ -398,7 +398,7 @@ impl AgentPanel {
                     let commented = self
                         .comments
                         .iter()
-                        .any(|(p, l, _)| *p == path && l == line);
+                        .any(|(p, l, _, _)| *p == path && l == line);
                     if commented && *kind != '@' {
                         ui.painter().circle_filled(
                             pos2(r.right() - 8.0, r.center().y),
