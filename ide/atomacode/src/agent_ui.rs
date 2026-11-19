@@ -223,6 +223,8 @@ pub enum Page {
     Chat,
     Board,
     Automations,
+    Inbox,
+    Usage,
 }
 
 /// What the window's Git menu asks the main window's git to do (ADR 0025).
@@ -311,6 +313,8 @@ enum Click {
     Continue,
     /// Hand the thread to this agent.
     HandOff(String),
+    /// Answer thread `.0`'s question at item `.1` with option `.2`, from the Inbox.
+    AnswerIn(String, usize, String),
     Answer(usize, String),
     Toggle(usize),
     ShowAll(usize),
@@ -527,6 +531,7 @@ const GOAL_MET: &str = "GOAL MET";
 /// The biggest image a message takes.
 const IMAGE_MAX: usize = 8 * 1024 * 1024;
 
+mod inbox;
 mod more;
 mod pages;
 mod term;
@@ -1636,6 +1641,25 @@ fn poll_session(
             level,
             text,
         };
+        // What it costs, kept with the thread for the Usage page (ADR 0026).
+        if let Some(u) = &s.usage {
+            let cost = u
+                .cost
+                .as_ref()
+                .map(|c| ((c.amount.max(0.0) * 1e6) as u64, c.currency.clone()));
+            let context = Some((u.used, u.size));
+            let m = &s.thread.meta;
+            let changed = m.context != context || (cost.is_some() && m.cost != cost);
+            // Only on a change: `edit_meta` compares a whole copy of the fields.
+            changed.then(|| {
+                s.thread.edit_meta(|m| {
+                    if cost.is_some() {
+                        m.cost = cost;
+                    }
+                    m.context = context;
+                })
+            });
+        }
         for note in s.poll() {
             match note {
                 Note::Read(r) => match editors.text_of(&r.path) {
@@ -1723,20 +1747,55 @@ impl AgentPanel {
         ui.horizontal(|ui| {
             ui.add_space(12.0);
             ui.spacing_mut().item_spacing.x = 4.0;
+            let n = self.needs_you();
+            let inbox = if n > 0 {
+                format!("Inbox {n}")
+            } else {
+                "Inbox".to_owned()
+            };
             for (page, label) in [
-                (Page::Chat, "Threads"),
-                (Page::Board, "Board"),
-                (Page::Automations, "Automations"),
+                (Page::Chat, "Threads".to_owned()),
+                (Page::Inbox, inbox),
+                (Page::Board, "Board".to_owned()),
             ] {
                 let kind = if self.page == page {
                     PillKind::Outlined
                 } else {
                     PillKind::Ghost
                 };
-                if paint::pill(ui, label, kind, PillSize::Inline).clicked() {
+                if paint::pill(ui, &label, kind, PillSize::Inline).clicked() {
                     clicks.push(Click::Page(page));
                 }
             }
+            // The rest of the pages, in a menu (ADR 0026).
+            let more = [(Page::Automations, "Automations"), (Page::Usage, "Usage")];
+            let on = more.iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l);
+            let style = ChipStyle {
+                fill: Color32::TRANSPARENT,
+                border: if on.is_some() {
+                    theme::LINE_STRONG()
+                } else {
+                    Color32::TRANSPARENT
+                },
+                text: theme::TEXT_SECONDARY(),
+                hover_fill: Some(theme::BG_RAISED()),
+            };
+            let chip = paint::chip(
+                ui,
+                26.0,
+                style,
+                ChipGlyph::Chevron,
+                on.unwrap_or("More"),
+                Sense::click(),
+                None,
+            );
+            egui::Popup::menu(&chip).show(|ui| {
+                for (page, label) in more {
+                    if ui.selectable_label(self.page == page, label).clicked() {
+                        clicks.push(Click::Page(page));
+                    }
+                }
+            });
         });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -2280,10 +2339,13 @@ impl AgentPanel {
                 .show(ui, |ui| {
                     if self.folder.is_none() {
                         centered(ui, "Open a folder to plan work for agents.", None);
-                    } else if self.page == Page::Board {
-                        self.board_page(ui, &mut clicks);
                     } else {
-                        self.automations_page(ui, &mut clicks);
+                        match self.page {
+                            Page::Board => self.board_page(ui, &mut clicks),
+                            Page::Inbox => self.inbox_page(ui, &mut clicks),
+                            Page::Usage => self.usage_page(ui),
+                            _ => self.automations_page(ui, &mut clicks),
+                        }
                     }
                 });
             let ctx = ui.ctx().clone();
@@ -2769,6 +2831,17 @@ impl AgentPanel {
                 self.send(ctx, editors, out);
             }
             Click::HandOff(agent) => self.hand_off(&agent, out),
+            Click::AnswerIn(id, i, option) => {
+                let parked = self.parked.iter_mut().map(|p| &mut p.session);
+                if let Some(s) = self
+                    .session
+                    .iter_mut()
+                    .chain(parked)
+                    .find(|s| s.thread.meta.id == id)
+                {
+                    s.answer(i, &option);
+                }
+            }
             Click::Reject(i, ALL_FILES) => {
                 let (n, also) = self.files_left(i);
                 if n > 0 || !also.is_empty() {
@@ -7328,6 +7401,30 @@ mod tests {
         assert_eq!(p.agent_mention("@nobody hi"), None);
         p.apply(Click::HandOff("gemini".into()), &ctx, &mut e, &mut out);
         assert_eq!(p.session.as_ref().unwrap().thread.meta.agent, "gemini");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// ADR 0026: the Inbox answers a background thread's question, and Usage draws.
+    #[test]
+    fn the_inbox_answers_in_place() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("inbox");
+        let mut p = AgentPanel::new();
+        p.folder = Some(folder.clone());
+        let mut e = Editors::new();
+        let mut t = finished_turn(&folder, None);
+        t.edit_meta(|m| {
+            m.cost = Some((1_250_000, "USD".into()));
+            m.context = Some((50_000, 200_000));
+        });
+        p.session = Some(Session::new(t));
+        let mut out = Vec::new();
+        for page in [Page::Inbox, Page::Usage] {
+            p.apply(Click::Page(page), &ctx, &mut e, &mut out);
+            window(&ctx, &mut p, &mut e);
+        }
+        assert_eq!(p.needs_you(), 0);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

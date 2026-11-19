@@ -78,6 +78,12 @@ pub struct Meta {
     /// A turn was running when Atoma Code closed: offer to resume it (ADR 0026).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resume: bool,
+    /// The session's cost as its agent last reported it, in millionths, and the currency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<(u64, String)>,
+    /// The context in use and the window, as last reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<(u64, u64)>,
 }
 
 impl Meta {
@@ -413,6 +419,8 @@ impl Thread {
                 snooze_until: None,
                 pins: Vec::new(),
                 resume: false,
+                cost: None,
+                context: None,
             },
             items: Vec::new(),
             turn_start: None,
