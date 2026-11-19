@@ -172,18 +172,20 @@ pub fn asks(steps: &[Task]) -> (Vec<String>, bool) {
 /// is in no path and can't be typed as an answer.
 const MARK: char = '\0';
 
+/// `path` as a word of a `command` that [`spec`] quotes for the shell that runs the line.
+pub(crate) fn file_word(path: &str) -> String {
+    format!("{MARK}{path}{MARK}")
+}
+
 /// Puts the open file's path and the answers in place of the placeholders. A placeholder
 /// with no answer stays. An answer is put in as it is: text inside it is not replaced again.
-/// In a `command` the path is marked ([`MARK`]), with the quotes the user put around
-/// `${file}` dropped, and [`spec`] quotes it for the shell that runs the line.
+/// In a `command` the path is marked ([`file_word`]) and [`spec`] quotes it for the shell
+/// that runs the line.
 pub fn fill(steps: &mut [Task], answers: &[(String, String)], file: Option<&Path>) {
     let re = input();
     for t in steps {
         if let (Some(f), Some(c)) = (file, t.command.as_mut()) {
-            let marked = format!("{MARK}{}{MARK}", f.to_string_lossy());
-            for placeholder in ["'${file}'", "\"${file}\"", "${file}"] {
-                *c = c.replace(placeholder, &marked);
-            }
+            *c = c.replace("${file}", &file_word(&f.to_string_lossy()));
         }
         each_text(t, |s| {
             if let Some(f) = file {
@@ -961,12 +963,126 @@ fn sign_name(c: char) -> String {
     }
 }
 
-/// `path` as one word of a line for `shell` (its program's name, lower case, no extension).
-/// cmd can't keep `"`, `%` or `!` in a word, nor a line break: such a path is refused.
-fn quote_path(path: &str, shell: &str) -> Result<String, String> {
-    Ok(match shell {
-        "pwsh" | "powershell" => ps_quote(path),
-        "cmd" => {
+/// Where a shell line leaves its reader: outside quotes, or inside the user's own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Quoted {
+    No,
+    Single,
+    Double,
+}
+
+/// A single quote to PowerShell, which reads the typographic ones as `'` ([`ps_quote`]).
+fn ps_single(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}'..='\u{201B}')
+}
+
+/// A double quote to PowerShell, which reads the typographic ones as `"`.
+fn ps_double(c: char) -> bool {
+    matches!(c, '"' | '\u{201C}'..='\u{201E}')
+}
+
+/// Reads `text`, a part of a line for `shell` (as [`quote_path`] names it), from inside
+/// `stack`'s last frame: its quote and the count of `(` open in it. `$(` outside single
+/// quotes starts a frame read as outside quotes, which its `)` ends. Gives whether the last
+/// sign read opened a quote. Here-strings, comments and sh's backticks are not read.
+fn read_quotes(text: &str, shell: &str, stack: &mut Vec<(Quoted, u32)>) -> bool {
+    let ps = shell == "powershell";
+    let single = |c: char| if ps { ps_single(c) } else { c == '\'' };
+    let double = |c: char| if ps { ps_double(c) } else { c == '"' };
+    let mut opened = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        opened = false;
+        let last = stack.len() - 1;
+        let (quote, parens) = stack[last];
+        if shell == "cmd" {
+            // cmd has no single quotes, no `$(`, and `^` escapes only outside quotes.
+            match (quote, c) {
+                (Quoted::No, '^') => {
+                    chars.next();
+                }
+                (Quoted::No, '"') => (stack[last].0, opened) = (Quoted::Double, true),
+                (Quoted::Double, '"') => stack[last].0 = Quoted::No,
+                _ => {}
+            }
+            continue;
+        }
+        let escape = if ps { '`' } else { '\\' };
+        if c == escape && (quote != Quoted::Single || shell == "fish") {
+            chars.next();
+        } else if quote != Quoted::Single && c == '$' && chars.peek() == Some(&'(') {
+            chars.next();
+            stack.push((Quoted::No, 0));
+        } else if quote == Quoted::No {
+            if single(c) {
+                (stack[last].0, opened) = (Quoted::Single, true);
+            } else if double(c) {
+                (stack[last].0, opened) = (Quoted::Double, true);
+            } else if c == '(' {
+                stack[last].1 += 1;
+            } else if c == ')' && parens > 0 {
+                stack[last].1 -= 1;
+            } else if c == ')' && last > 0 {
+                stack.pop();
+            }
+        } else {
+            let closer = |c| match quote {
+                Quoted::Single => single(c),
+                _ => double(c),
+            };
+            if closer(c) {
+                // In PowerShell a doubled quote is one quote inside the string.
+                if ps && chars.peek().is_some_and(|&n| closer(n)) {
+                    chars.next();
+                } else {
+                    stack[last].0 = Quoted::No;
+                }
+            }
+        }
+    }
+    opened
+}
+
+/// Whether `text`, which follows a path inside a `quote` that was opened right before it,
+/// starts with the sign that closes that quote again.
+fn closes(text: &str, quote: Quoted, shell: &str) -> bool {
+    let mut chars = text.chars();
+    let (first, second) = (chars.next(), chars.next());
+    match (shell, quote) {
+        ("powershell", Quoted::Single) => {
+            first.is_some_and(ps_single) && !second.is_some_and(ps_single)
+        }
+        ("powershell", Quoted::Double) => {
+            first.is_some_and(ps_double) && !second.is_some_and(ps_double)
+        }
+        (_, Quoted::Single) => first == Some('\''),
+        (_, Quoted::Double) => first == Some('"'),
+        (_, Quoted::No) => false,
+    }
+}
+
+/// `path` as one word of a line for `shell` (its program's name, lower case, no extension;
+/// `powershell` for pwsh too), or, `inside` the user's own quotes, as text those quotes
+/// keep as it is. cmd can't keep `"`, `%` or `!` in a word, nor a line break: such a path is
+/// refused.
+fn quote_path(path: &str, shell: &str, inside: Quoted) -> Result<String, String> {
+    let escaped = |signs: &str, escape: char| {
+        path.chars().fold(String::new(), |mut out, c| {
+            if signs.contains(c) {
+                out.push(escape);
+            }
+            out.push(c);
+            out
+        })
+    };
+    Ok(match (shell, inside) {
+        ("powershell", Quoted::No) => ps_quote(path),
+        ("powershell", Quoted::Single) => {
+            let quoted = ps_quote(path);
+            quoted[1..quoted.len() - 1].to_owned()
+        }
+        ("powershell", Quoted::Double) => escaped("`$\"\u{201C}\u{201D}\u{201E}", '`'),
+        ("cmd", _) => {
             if let Some(sign) = path.chars().find(|c| "\"%!\r\n".contains(*c)) {
                 let name = Path::new(path).file_name().unwrap_or_default();
                 return Err(format!(
@@ -975,12 +1091,57 @@ fn quote_path(path: &str, shell: &str) -> Result<String, String> {
                     name.to_string_lossy()
                 ));
             }
-            format!("\"{path}\"")
+            match inside {
+                Quoted::No => format!("\"{path}\""),
+                _ => path.to_owned(),
+            }
         }
         // In fish's single quotes `\` escapes `'` and `\`.
-        "fish" => format!("'{}'", path.replace('\\', r"\\").replace('\'', r"\'")),
-        _ => format!("'{}'", path.replace('\'', r"'\''")),
+        ("fish", Quoted::No) => format!("'{}'", escaped("\\'", '\\')),
+        ("fish", Quoted::Single) => escaped("\\'", '\\'),
+        ("fish", Quoted::Double) => escaped("\\\"$", '\\'),
+        (_, Quoted::No) => format!("'{}'", path.replace('\'', r"'\''")),
+        (_, Quoted::Single) => path.replace('\'', r"'\''"),
+        (_, Quoted::Double) => escaped("\\\"$`", '\\'),
     })
+}
+
+/// `line` with each marked path ([`file_word`]) quoted for `shell` ([`quote_path`]): one word
+/// where it stands alone, text kept as it is inside the user's own quotes. Quotes the user put
+/// right around it (`'${file}'`, `"${file}"`) are dropped, so they don't double; cmd's are
+/// `"` only, but `'` right around it is dropped there too, as the same line may be written
+/// for sh. A PowerShell line that starts with the path gets `& ` in front: else the path is a
+/// string, which PowerShell prints.
+fn fill_line(line: &str, shell: &str) -> Result<String, String> {
+    let mut parts = line.split(MARK);
+    let mut text = parts.next().unwrap_or_default();
+    let mut stack = vec![(Quoted::No, 0)];
+    let mut out = String::new();
+    loop {
+        let opened = read_quotes(text, shell, &mut stack);
+        let Some(path) = parts.next() else {
+            out.push_str(text);
+            return Ok(out);
+        };
+        let mut next = parts.next().unwrap_or_default();
+        let last = stack.len() - 1;
+        let quote = stack[last].0;
+        let stray = shell == "cmd" && quote == Quoted::No && text.ends_with('\'');
+        if (opened && closes(next, quote, shell)) || (stray && next.starts_with('\'')) {
+            let open = text.chars().next_back().map_or(0, char::len_utf8);
+            text = &text[..text.len() - open];
+            let close = next.chars().next().map_or(0, char::len_utf8);
+            next = &next[close..];
+            stack[last].0 = Quoted::No;
+        }
+        out.push_str(text);
+        let inside = stack[last].0;
+        if shell == "powershell" && inside == Quoted::No && out.trim().is_empty() {
+            out = "& ".to_owned();
+        }
+        out.push_str(&quote_path(path, shell, inside)?);
+        text = next;
+    }
 }
 
 /// What the terminal runs for `task`: the program, or `shell` running the command line,
@@ -1005,8 +1166,9 @@ pub fn spec(task: &Task, shell: &ShellSpec) -> Result<ShellSpec, String> {
                 if let Some((arg, sign)) = bad {
                     let file = batch.file_name().unwrap_or_default().to_string_lossy();
                     return Err(format!(
-                        "{file} is a batch file, which can't take an argument with {} in it: {arg}",
-                        sign_name(sign)
+                        "{file} is a batch file, which can't take an argument with {} in it: {}",
+                        sign_name(sign),
+                        arg.replace("\r\n", "⏎").replace(['\r', '\n'], "⏎")
                     ));
                 }
                 if !powershell {
@@ -1024,19 +1186,7 @@ pub fn spec(task: &Task, shell: &ShellSpec) -> Result<ShellSpec, String> {
         },
         None => task.command.clone().unwrap_or_default(),
     };
-    // A line that starts with a quoted path is a string to PowerShell: `&` runs it.
-    let line = match line.trim_start() {
-        l if powershell && l.starts_with(MARK) => format!("& {l}"),
-        _ => line,
-    };
-    let kind = if powershell { "powershell" } else { &name };
-    let mut filled = String::new();
-    for (i, part) in line.split(MARK).enumerate() {
-        match i % 2 {
-            1 => filled.push_str(&quote_path(part, kind)?),
-            _ => filled.push_str(part),
-        }
-    }
+    let filled = fill_line(&line, if powershell { "powershell" } else { &name })?;
     let args = match name.as_str() {
         _ if powershell => vec![
             "-NoLogo".into(),
@@ -1663,6 +1813,78 @@ depends_on = ["build"]
             line("python3 ${file}", r"/p/it's a\b.py", "/usr/bin/fish").unwrap(),
             r"python3 '/p/it\'s a\\b.py'"
         );
+
+        // Inside a string the user quoted, the path is kept as text of that string.
+        let copy = "cp \"${file}\" \"${file}.bak\"";
+        let posix = r"cp 'C:/My Code/it'\''s $HOME; calc.py' ".to_owned()
+            + r#""C:/My Code/it's \$HOME; calc.py.bak""#;
+        assert_eq!(line(copy, odd, "bash").unwrap(), posix);
+        let tricky = "/p/a \"b\" $c \\d `e`";
+        for (command, want) in [
+            (
+                "echo \"Running ${file}\"",
+                r#"echo "Running /p/a \"b\" \$c \\d \`e\`""#,
+            ),
+            ("echo 'at ${file}'", r#"echo 'at /p/a "b" $c \d `e`'"#),
+            // `$(` inside quotes is outside them again.
+            (
+                "echo \"$(ls ${file})\"",
+                r#"echo "$(ls '/p/a "b" $c \d `e`')""#,
+            ),
+            // An escaped quote opens nothing.
+            (r"echo \'${file}\'", r#"echo \''/p/a "b" $c \d `e`'\'"#),
+            // A quote left open still holds the path.
+            ("echo \"${file}", r#"echo "/p/a \"b\" \$c \\d \`e\`"#),
+        ] {
+            assert_eq!(line(command, tricky, "sh").unwrap(), want, "{command}");
+        }
+        assert_eq!(
+            line("echo 'at ${file}'", "/p/it's", "sh").unwrap(),
+            r"echo 'at /p/it'\''s'"
+        );
+        assert_eq!(
+            line("echo \"at ${file}\"", r#"/p/a"b$c\d"#, "fish").unwrap(),
+            r#"echo "at /p/a\"b\$c\\d""#
+        );
+        assert_eq!(
+            line("echo 'at ${file}'", r"/p/it's\", "fish").unwrap(),
+            r"echo 'at /p/it\'s\\'"
+        );
+        for ps in ["pwsh", "powershell"] {
+            assert_eq!(
+                line("Copy-Item \"${file}\" \"${file}.bak\"", odd, ps).unwrap(),
+                "Copy-Item 'C:/My Code/it''s $HOME; calc.py' \"C:/My Code/it's `$HOME; calc.py.bak\""
+            );
+            assert_eq!(
+                line("echo \"at ${file}\"", "C:/a\u{201C}b`c\"d$e", ps).unwrap(),
+                "echo \"at C:/a`\u{201C}b``c`\"d`$e\""
+            );
+            assert_eq!(
+                line("echo 'at ${file}'", "C:/a\u{2019}b'c", ps).unwrap(),
+                "echo 'at C:/a\u{2019}\u{2019}b''c'"
+            );
+            // `''` inside PowerShell's quotes is a quote, not the string's end.
+            assert_eq!(
+                line("echo '${file}'' copy'", "C:/a'b", ps).unwrap(),
+                "echo 'C:/a''b'' copy'"
+            );
+            // A typographic quote opens a string too.
+            assert_eq!(
+                line("echo \u{201C}at ${file}\u{201D}", "C:/$x", ps).unwrap(),
+                "echo \u{201C}at C:/`$x\u{201D}"
+            );
+        }
+        assert_eq!(
+            line("copy \"${file}\" \"${file}.bak\"", "C:/a b/x&y.py", "cmd").unwrap(),
+            "\"copy \"C:/a b/x&y.py\" \"C:/a b/x&y.py.bak\"\""
+        );
+        // cmd has no single quotes; ones right around it are dropped, as for sh.
+        assert_eq!(
+            line("type '${file}'", "C:/a b.txt", "cmd"),
+            line("type ${file}", "C:/a b.txt", "cmd")
+        );
+        let e = line("echo \"at ${file}\"", "C:/a%b%.py", "cmd").unwrap_err();
+        assert!(e.starts_with("cmd can't take a path with %"), "{e}");
         // An answer that names `${file}` stays as typed.
         let mut steps = vec![made("t", "", &[], None)];
         (steps[0].program, steps[0].command) = (None, Some("echo ${input:X}".to_owned()));
@@ -1696,6 +1918,9 @@ depends_on = ["build"]
                 "{e}"
             );
         }
+        // The status bar is one line: the argument's line breaks are shown, not broken.
+        let e = spec(&made("show", &program, &["a\r\nb\nc"], None), &shell).unwrap_err();
+        assert!(e.ends_with("a line break in it: a⏎b⏎c"), "{e}");
         assert!(spec(&made("show", &program, &["it's a (b)"], None), &shell).is_ok());
     }
 
@@ -1775,14 +2000,32 @@ depends_on = ["build"]
         let dir = Temp::new("file quoting");
         let name = "it's a \u{2019}b $x; calc.txt";
         dir.write(name, "inside the file\n");
+        // Each copy goes to its own name, so one shell's can't stand in for another's.
         let shells: Vec<(&str, &str)> = if cfg!(windows) {
             vec![
                 ("pwsh", "Get-Content ${file}"),
                 ("powershell", "Get-Content '${file}'"),
                 ("cmd", "type \"${file}\""),
+                (
+                    "pwsh",
+                    "Copy-Item ${file} \"${file}.1\"; Get-Content '${file}.1'",
+                ),
+                (
+                    "powershell",
+                    "Copy-Item ${file} \"${file}.2\"; Get-Content '${file}.2'",
+                ),
+                (
+                    "cmd",
+                    "copy /y \"${file}\" \"${file}.3\" >nul & type \"${file}.3\"",
+                ),
             ]
         } else {
-            vec![("sh", "cat ${file}"), ("bash", "cat '${file}'")]
+            vec![
+                ("sh", "cat ${file}"),
+                ("bash", "cat '${file}'"),
+                ("sh", "cp \"${file}\" \"${file}.1\" && cat \"${file}.1\""),
+                ("bash", "cp ${file} '${file}.2' && cat \"${file}.2\""),
+            ]
         };
         let ctx = egui::Context::default();
         let mut terms = crate::terminal::Terminals::default();

@@ -295,6 +295,7 @@ fn node_task(root: &Path, name: &str, file: Option<&str>, one: Option<&str>) -> 
     let one = one.filter(|n| plain(n));
     let with = |runner: &str, flag: &str| {
         let pick = one.map_or_else(String::new, |n| format!(" {flag} \"{n}\""));
+        let file = crate::tasks::file_word(file);
         shell(format!("npx {runner} {file}{pick}"))
     };
     if package.contains("vitest") {
@@ -566,10 +567,14 @@ mod tests {
         assert!(find(Path::new("notes.md"), "#[test]\nfn x() {}").is_empty());
     }
 
-    /// What runs, as `program args` or `sh: line`.
+    /// What runs, as `program args` or `sh: line` (as `sh` is given it).
     fn runs(t: &Task) -> String {
+        let sh = crate::terminal::ShellSpec {
+            program: "sh".into(),
+            args: vec![],
+        };
         match (&t.command, &t.program) {
-            (Some(c), _) => format!("sh: {c}"),
+            (Some(_), _) => format!("sh: {}", crate::tasks::spec(t, &sh).unwrap().args[1]),
             (_, Some(p)) => format!("{p} {}", t.args.join(" ")),
             _ => String::new(),
         }
@@ -652,12 +657,18 @@ mod tests {
         );
         assert_eq!(
             of(Scope::One(&js, "adds numbers")),
-            "sh: npx vitest run src/math.test.js -t \"adds numbers\""
+            "sh: npx vitest run 'src/math.test.js' -t \"adds numbers\""
         );
         // A name a shell line can't hold as it is: the whole file runs.
         assert_eq!(
             of(Scope::One(&js, "costs $5 `now`")),
-            "sh: npx vitest run src/math.test.js"
+            "sh: npx vitest run 'src/math.test.js'"
+        );
+        // The file is one word for the shell, whatever its name.
+        let spaced = write("src/my tests/it's $x.test.js", "");
+        assert_eq!(
+            of(Scope::File(&spaced)),
+            r"sh: npx vitest run 'src/my tests/it'\''s $x.test.js'"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
