@@ -108,7 +108,7 @@ impl AgentPanel {
             ui.add_space(10.0);
             match &self.remote {
                 None => {
-                    if paint::pill(ui, "Turn on", PillKind::Primary, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Turn on", PillKind::Primary, PillSize::Inline).clicked() {
                         clicks.push(Click::RemoteToggle);
                     }
                     ui.add_space(8.0);
@@ -120,7 +120,7 @@ impl AgentPanel {
                 }
                 Some(server) => {
                     let url = server.url();
-                    paint::micro_label(ui, "Open this on the other device", theme::TEXT_MUTED());
+                    soft::micro_label(ui, "Open this on the other device", theme::TEXT_MUTED());
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(
@@ -128,7 +128,7 @@ impl AgentPanel {
                                 .font(theme::mono(12.0))
                                 .color(theme::TEXT_CODE()),
                         );
-                        if paint::pill(ui, "Copy", PillKind::Ghost, PillSize::Inline).clicked() {
+                        if soft::pill(ui, "Copy", PillKind::Ghost, PillSize::Inline).clicked() {
                             ui.ctx().copy_text(url.clone());
                         }
                     });
@@ -145,7 +145,7 @@ impl AgentPanel {
                         None,
                     );
                     ui.add_space(8.0);
-                    if paint::pill(ui, "Turn off", PillKind::Danger, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Turn off", PillKind::Danger, PillSize::Inline).clicked() {
                         clicks.push(Click::RemoteToggle);
                     }
                 }

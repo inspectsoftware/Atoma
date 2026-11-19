@@ -14,7 +14,7 @@ fn title(ui: &mut Ui, text: &str) {
 
 fn section(ui: &mut Ui, text: &str) {
     ui.add_space(12.0);
-    paint::micro_label(ui, text, theme::TEXT_MUTED());
+    soft::micro_label(ui, text, theme::TEXT_MUTED());
     ui.add_space(6.0);
 }
 
@@ -108,7 +108,7 @@ impl AgentPanel {
                                 );
                                 muted(ui, &self.name(&s.thread.meta.agent));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if paint::pill(ui, "Open", PillKind::Ghost, PillSize::Inline)
+                                    if soft::pill(ui, "Open", PillKind::Ghost, PillSize::Inline)
                                         .clicked()
                                     {
                                         clicks.push(Click::ShowThread(id.clone()));
@@ -127,7 +127,7 @@ impl AgentPanel {
                                                 }
                                                 _ => PillKind::Outlined,
                                             };
-                                            if paint::pill(ui, &o.name, kind, PillSize::Inline)
+                                            if soft::pill(ui, &o.name, kind, PillSize::Inline)
                                                 .clicked()
                                             {
                                                 clicks.push(Click::AnswerIn(
@@ -162,12 +162,12 @@ impl AgentPanel {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(text).font(theme::ui_font(theme::BODY)));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if paint::pill(ui, "Done", PillKind::Ghost, PillSize::Inline)
+                                    if soft::pill(ui, "Done", PillKind::Ghost, PillSize::Inline)
                                         .clicked()
                                     {
                                         clicks.push(Click::Board(BoardClick::TodoDone(id)));
                                     }
-                                    if paint::pill(ui, "Open", PillKind::Outlined, PillSize::Inline)
+                                    if soft::pill(ui, "Open", PillKind::Outlined, PillSize::Inline)
                                         .clicked()
                                     {
                                         clicks.push(Click::Board(BoardClick::OpenTodo(id)));
@@ -220,7 +220,7 @@ impl AgentPanel {
                                 ui.label(RichText::new(t).font(theme::ui_font(theme::BODY)));
                                 muted(ui, &agent);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if paint::pill(ui, "Open", PillKind::Ghost, PillSize::Inline)
+                                    if soft::pill(ui, "Open", PillKind::Ghost, PillSize::Inline)
                                         .clicked()
                                     {
                                         clicks.push(Click::ShowThread(id.clone()));
@@ -295,7 +295,7 @@ impl AgentPanel {
                             .collect::<Vec<_>>()
                             .join(" · ")
                     };
-                    paint::micro_label(
+                    soft::micro_label(
                         ui,
                         &format!("This folder · {total}"),
                         theme::TEXT_SECONDARY(),
@@ -307,7 +307,7 @@ impl AgentPanel {
                         .spacing(vec2(16.0, 6.0))
                         .show(ui, |ui| {
                             for h in ["Thread", "Agent", "Context", "Cost"] {
-                                paint::micro_label(ui, h, theme::TEXT_MUTED());
+                                soft::micro_label(ui, h, theme::TEXT_MUTED());
                             }
                             ui.end_row();
                             for (t, agent, cost, ctx) in rows {

@@ -221,13 +221,13 @@ impl AgentPanel {
                 let what = if n == 1 { "thread was" } else { "threads were" };
                 muted(ui, &format!("{n} {what} working when Atoma Code closed."));
                 ui.horizontal(|ui| {
-                    if paint::pill(ui, "Resume", PillKind::Primary, PillSize::Inline)
+                    if soft::pill(ui, "Resume", PillKind::Primary, PillSize::Inline)
                         .on_hover_text("Start their agents again and ask them to go on")
                         .clicked()
                     {
                         clicks.push(Click::Resume);
                     }
-                    if paint::pill(ui, "Dismiss", PillKind::Ghost, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Dismiss", PillKind::Ghost, PillSize::Inline).clicked() {
                         clicks.push(Click::DismissResume);
                     }
                 });
@@ -263,10 +263,10 @@ impl AgentPanel {
             .exact_size(30.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
+            .frame(shell::column_frame(ui.max_rect().width()))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    paint::micro_label(ui, "Pinned", theme::TEXT_MUTED());
+                    soft::micro_label(ui, "Pinned", theme::TEXT_MUTED());
                     let style = ChipStyle {
                         fill: theme::BG_RAISED(),
                         border: theme::LINE_STRONG(),
@@ -274,7 +274,7 @@ impl AgentPanel {
                         hover_fill: Some(theme::BG_PILL()),
                     };
                     for (i, label) in pins {
-                        if paint::chip(
+                        if soft::chip(
                             ui,
                             22.0,
                             style,

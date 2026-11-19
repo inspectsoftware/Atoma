@@ -1794,6 +1794,20 @@ The layout waits for the owner's review, as the rest of the window does.
 - **Board:** the page's title and a line, a field and `Add`, then five equal columns (`To do · n` …), each card a surface tile with the text and pills: Start, Done (To do); Open, Done (Running, Needs you, Review); Reopen (Done); Delete.
 - **Automations:** the title and a line saying they run while Atoma Code is open, a form tile (Name, Prompt, Every / Daily at, `Each run continues the same thread`, Add automation), then a tile per automation (dot, name, `agent · every 30 min · ran 5 min ago`, the prompt, Run now, Pause/Resume, Open last run, Delete).
 
+#### The new look (ADR 0027, 2026-11-19)
+
+This replaces the layout above where they differ; what each control does is unchanged. It waits for the owner's review.
+
+- **Controls:** radius 7 (cards 12, the composer 14), labels in sentence case in the UI face at 12px, 16px line icons at 1.3px. No uppercase micro labels in this window. Icon buttons are 28px with a tooltip; the active one has a raised fill.
+- **Surfaces:** the rail, the conversation and the pages on bg.code; the Threads column, the composer and the Environment card on bg.panel, the two cards with a hairline. No rule between columns.
+- **Rail,** 48px: the mark (20px), then Threads, Inbox, Board, Automations, a 10px gap, GitHub, Usage, All folders, Remote access. A warn dot on Inbox while a thread needs you.
+- **Threads column,** 264px (232 to 400): the folder's name (semibold 15) and a search button; a `New thread` row; 30px rows with a rounded fill inset 8px (raised when selected, track on hover), a 7px state dot or a ring, the title, and a muted word at the right (`Working`, `Needs you`, `Done`, or the age). Groups `Pinned`, `Threads`, `Earlier` (8, then `Show n more`). Side chats and workers are indented 14px.
+- **Bar,** 44px: the thread's name (semibold 13) at 18px; at the right find, terminal, side panel, `···` (the Thread menu).
+- **Column:** the transcript, the strips and the composer share a centred column, at most 760px, at least 16px from the pane's edges.
+- **Composer card:** chips for what goes with the next message; the field without a frame; then `+` (Attach files…, Snap a picture of, Follow), `Following` while on, and at the right the usage, `Working for …`, `n queued`, `Queue`, and the 28px round button: an up arrow to send, a square to stop (error fill on the second press). Under the card, without borders: the mode chip (warn when it isn't the agent's ask mode) at the left; the options and the agent chip at the right.
+- **Environment card,** 300px, 12px from the window's edge, as tall as its rows: `Environment` (Changes with the file count, Local or Worktree with the folder, the branch, Commit & push), `Tools` (Terminal, Browser), `Other threads`, `Subagents`, `Usage` when they apply, `Editor` (Editor view, Main window). Hidden while the Code column is open or the pane is under 780px.
+- **Notice:** a raised card at the top centre for 10 seconds, error text and line for an error.
+
 ### 4.36 The Settings window (ADR 0023, owner request, 2026-11-15)
 
 **Status:** built on 2026-11-15, from the owner's direction ("a window opens with every setting you'd need for customization or the IDE itself"). The pages and the layout are the builder's first cut and wait for the owner's review.

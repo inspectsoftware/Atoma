@@ -44,7 +44,7 @@ impl AgentPanel {
                                 .color(theme::TEXT_PRIMARY()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if paint::pill(ui, "Refresh", PillKind::Ghost, PillSize::Inline)
+                            if soft::pill(ui, "Refresh", PillKind::Ghost, PillSize::Inline)
                                 .clicked()
                             {
                                 clicks.push(Click::FoldersRefresh);
@@ -69,7 +69,7 @@ impl AgentPanel {
                             |n| n.to_string_lossy().into_owned(),
                         );
                         ui.horizontal(|ui| {
-                            paint::micro_label(
+                            soft::micro_label(
                                 ui,
                                 &format!(
                                     "{name} · {}{}",
@@ -87,7 +87,14 @@ impl AgentPanel {
                         ui.add_space(4.0);
                         for (path, meta) in threads.iter().take(12) {
                             let sub = format!("{} · {}", self.name(&meta.agent), ago(meta.created));
-                            let resp = task_row(ui, &thread_title(meta), &sub, None, false);
+                            let resp = soft::row(
+                                ui,
+                                soft::Lead::Ring,
+                                &thread_title(meta),
+                                &sub,
+                                false,
+                                0.0,
+                            );
                             if resp.clicked() {
                                 clicks.push(if this {
                                     Click::Open(path.clone())

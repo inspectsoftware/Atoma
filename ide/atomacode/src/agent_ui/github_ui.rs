@@ -115,7 +115,7 @@ impl AgentPanel {
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let label = if self.gh_rx.is_some() { "Reading…" } else { "Refresh" };
-                            if paint::pill(ui, label, PillKind::Outlined, PillSize::Inline).clicked() {
+                            if soft::pill(ui, label, PillKind::Outlined, PillSize::Inline).clicked() {
                                 clicks.push(Click::GhRefresh);
                             }
                         });
@@ -136,7 +136,7 @@ impl AgentPanel {
                         return;
                     };
                     ui.add_space(12.0);
-                    paint::micro_label(ui, &format!("Pull requests · {}", inbox.pulls.len()), theme::TEXT_MUTED());
+                    soft::micro_label(ui, &format!("Pull requests · {}", inbox.pulls.len()), theme::TEXT_MUTED());
                     ui.add_space(6.0);
                     for p in &inbox.pulls {
                         let auto = self.board.autofix.iter().any(|a| a.number == p.number);
@@ -168,13 +168,13 @@ impl AgentPanel {
                                 muted(ui, &format!("Failing: {}", failing.join(", ")));
                             }
                             ui.horizontal(|ui| {
-                                if paint::pill(ui, "Send to agent", PillKind::Outlined, PillSize::Inline)
+                                if soft::pill(ui, "Send to agent", PillKind::Outlined, PillSize::Inline)
                                     .on_hover_text("A new thread that reviews it")
                                     .clicked()
                                 {
                                     clicks.push(Click::GhSend(review_prompt(p), true));
                                 }
-                                if paint::pill(ui, "Ask", PillKind::Ghost, PillSize::Inline)
+                                if soft::pill(ui, "Ask", PillKind::Ghost, PillSize::Inline)
                                     .on_hover_text("A new thread with it in the composer, to ask your own question")
                                     .clicked()
                                 {
@@ -185,20 +185,20 @@ impl AgentPanel {
                                 } else {
                                     ("Auto-fix CI: off", PillKind::Ghost)
                                 };
-                                if paint::pill(ui, label, kind, PillSize::Inline)
+                                if soft::pill(ui, label, kind, PillSize::Inline)
                                     .on_hover_text("When its checks fail on a new commit, an agent gets the failure to fix and push")
                                     .clicked()
                                 {
                                     clicks.push(Click::GhAutofix(p.number));
                                 }
-                                if paint::pill(ui, "Open on GitHub", PillKind::Ghost, PillSize::Inline).clicked() {
+                                if soft::pill(ui, "Open on GitHub", PillKind::Ghost, PillSize::Inline).clicked() {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab(&p.url));
                                 }
                             });
                         });
                     }
                     ui.add_space(12.0);
-                    paint::micro_label(ui, &format!("Issues · {}", inbox.issues.len()), theme::TEXT_MUTED());
+                    soft::micro_label(ui, &format!("Issues · {}", inbox.issues.len()), theme::TEXT_MUTED());
                     ui.add_space(6.0);
                     for i in &inbox.issues {
                         gh_tile(ui, |ui| {
@@ -211,7 +211,7 @@ impl AgentPanel {
                                 muted(ui, &i.author.login);
                             });
                             ui.horizontal(|ui| {
-                                if paint::pill(ui, "Send to agent", PillKind::Outlined, PillSize::Inline)
+                                if soft::pill(ui, "Send to agent", PillKind::Outlined, PillSize::Inline)
                                     .on_hover_text("A new thread that works on it")
                                     .clicked()
                                 {
@@ -223,10 +223,10 @@ impl AgentPanel {
                                         true,
                                     ));
                                 }
-                                if paint::pill(ui, "Ask", PillKind::Ghost, PillSize::Inline).clicked() {
+                                if soft::pill(ui, "Ask", PillKind::Ghost, PillSize::Inline).clicked() {
                                     clicks.push(Click::GhSend(format!("About issue #{} “{}” ({}): ", i.number, i.title, i.url), false));
                                 }
-                                if paint::pill(ui, "Open on GitHub", PillKind::Ghost, PillSize::Inline).clicked() {
+                                if soft::pill(ui, "Open on GitHub", PillKind::Ghost, PillSize::Inline).clicked() {
                                     ui.ctx().open_url(egui::OpenUrl::new_tab(&i.url));
                                 }
                             });

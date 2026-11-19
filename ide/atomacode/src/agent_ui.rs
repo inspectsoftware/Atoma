@@ -333,6 +333,10 @@ enum Click {
     GhAutofix(u64),
     FoldersRefresh,
     RemoteToggle,
+    /// Open the Code column.
+    CodeOpen,
+    /// The bar's side panel button: close the Code column, else show or hide the card.
+    SideToggle,
     BrowserMode,
     BrowserGo,
     SendPage,
@@ -557,6 +561,14 @@ pub struct AgentPanel {
     browser_drawn: bool,
     page_text: Option<String>,
     page_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// The window's frame (ADR 0027): the Threads column's search field shown, every
+    /// earlier thread listed, the Code column open, the Environment card shown when it
+    /// isn't, and the branch the card last read (when, where, its name).
+    search_open: bool,
+    more_threads: bool,
+    code_open: bool,
+    env_open: bool,
+    branch: Option<(Instant, Option<PathBuf>, Option<String>)>,
     /// Remote access's server while it is on (ADR 0026).
     remote: Option<crate::remote::Server>,
     /// Computer use: each thread's last screenshot scale (ADR 0026).
@@ -592,6 +604,8 @@ mod inbox;
 mod more;
 mod pages;
 mod remote_ui;
+mod shell;
+mod soft;
 mod term;
 mod tools;
 mod work;
@@ -810,6 +824,11 @@ impl AgentPanel {
             folders: None,
             shot_scale: HashMap::new(),
             remote: None,
+            search_open: false,
+            more_threads: false,
+            code_open: false,
+            env_open: true,
+            branch: None,
             browser: None,
             browser_mode: false,
             browser_url: String::new(),
@@ -862,6 +881,7 @@ impl AgentPanel {
         line: usize,
         out: &mut Vec<PanelEvent>,
     ) {
+        self.code_open = true;
         match editors.jump_to(path, line, 1) {
             Ok(status) => {
                 if let Some(s) = status {
@@ -1654,60 +1674,6 @@ fn task_state(s: &Session, attention: Option<Attention>) -> (Color32, &'static s
     }
 }
 
-/// One row of the Tasks column (§4.35), 44px: a state dot, the title, and a muted line.
-/// `dot` is `None` for an earlier thread, which gets a ring.
-fn task_row(
-    ui: &mut Ui,
-    title: &str,
-    sub: &str,
-    dot: Option<Color32>,
-    selected: bool,
-) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-    paint::named(
-        &resp,
-        egui::Role::ListItem,
-        &format!("{title}, {sub}"),
-        true,
-    );
-    let p = ui.painter();
-    if selected {
-        p.rect_filled(rect, 0.0, theme::BG_PILL());
-    } else if resp.hovered() {
-        p.rect_filled(rect, 0.0, theme::BG_RAISED());
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if resp.has_focus() {
-        paint::focus_ring(p, rect.shrink(2.0), 0.0);
-    }
-    let c = pos2(rect.left() + 16.0, rect.top() + 15.0);
-    match dot {
-        Some(colour) => p.circle_filled(c, 3.0, colour),
-        None => p.circle_stroke(c, 3.0, Stroke::new(1.0, theme::TEXT_GUTTER())),
-    };
-    let width = rect.width() - 40.0;
-    let colour = if selected {
-        theme::TEXT_PRIMARY()
-    } else {
-        theme::TEXT_SECONDARY()
-    };
-    let title = one_line(ui, title, theme::ui_font(theme::BODY), colour, width);
-    p.galley(pos2(rect.left() + 28.0, rect.top() + 6.0), title, colour);
-    let sub = one_line(
-        ui,
-        sub,
-        theme::ui_font(theme::CAPTION),
-        theme::TEXT_MUTED(),
-        width,
-    );
-    p.galley(
-        pos2(rect.left() + 28.0, rect.top() + 24.0),
-        sub,
-        theme::TEXT_MUTED(),
-    );
-    resp
-}
-
 /// An agent's display name from its id.
 fn agent_name(agents: &Agents, id: &str) -> String {
     agents
@@ -1815,293 +1781,6 @@ struct TaskRow {
 }
 
 impl AgentPanel {
-    /// The Tasks column (§4.35, ADR 0022 decision 3, ADR 0025): `New task`, the pages, a
-    /// search field, then the folder's threads: pinned first, then the live ones by how much
-    /// they need you, then the earlier ones. Side chats list under their thread. A row's menu
-    /// renames, pins, archives, shows it side by side and deletes it.
-    fn tasks(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
-        let has_folder = self.folder.is_some();
-        ui.add_space(5.0);
-        let row = Layout::left_to_right(Align::Center);
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), row, |ui| {
-            ui.add_space(12.0);
-            paint::micro_label(ui, "Tasks", theme::TEXT_MUTED());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(12.0);
-                let kind = if has_folder {
-                    PillKind::Primary
-                } else {
-                    PillKind::Disabled
-                };
-                if paint::pill(ui, "New task", kind, PillSize::Inline)
-                    .on_hover_text("A new thread: pick an agent, then say what it should do")
-                    .clicked()
-                    && has_folder
-                {
-                    clicks.push(Click::NewThread(self.current.clone()));
-                }
-            });
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let n = self.needs_you();
-            let inbox = if n > 0 {
-                format!("Inbox {n}")
-            } else {
-                "Inbox".to_owned()
-            };
-            for (page, label) in [
-                (Page::Chat, "Threads".to_owned()),
-                (Page::Inbox, inbox),
-                (Page::Board, "Board".to_owned()),
-            ] {
-                let kind = if self.page == page {
-                    PillKind::Outlined
-                } else {
-                    PillKind::Ghost
-                };
-                if paint::pill(ui, &label, kind, PillSize::Inline).clicked() {
-                    clicks.push(Click::Page(page));
-                }
-            }
-            // The rest of the pages, in a menu (ADR 0026).
-            let more = [
-                (Page::Automations, "Automations"),
-                (Page::GitHub, "GitHub"),
-                (Page::Usage, "Usage"),
-                (Page::Folders, "All folders"),
-                (Page::Remote, "Remote access"),
-            ];
-            let on = more.iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l);
-            let style = ChipStyle {
-                fill: Color32::TRANSPARENT,
-                border: if on.is_some() {
-                    theme::LINE_STRONG()
-                } else {
-                    Color32::TRANSPARENT
-                },
-                text: theme::TEXT_SECONDARY(),
-                hover_fill: Some(theme::BG_RAISED()),
-            };
-            let chip = paint::chip(
-                ui,
-                26.0,
-                style,
-                ChipGlyph::Chevron,
-                on.unwrap_or("More"),
-                Sense::click(),
-                None,
-            );
-            egui::Popup::menu(&chip).show(|ui| {
-                for (page, label) in more {
-                    if ui.selectable_label(self.page == page, label).clicked() {
-                        clicks.push(Click::Page(page));
-                    }
-                }
-            });
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            let edit = ui.add(
-                TextEdit::singleline(&mut self.search)
-                    .hint_text("Search threads")
-                    .font(theme::ui_font(theme::SMALL))
-                    .desired_width(ui.available_width() - 12.0),
-            );
-            paint::name_input(&edit, "Search threads");
-        });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width() - 12.0);
-                self.resume_strip(ui, clicks);
-            });
-        });
-        let rows = self.task_rows();
-        let archived = rows.iter().filter(|r| r.meta.archived).count();
-        let query = self.search.trim().to_lowercase();
-        // Two letters or more also look inside the threads (ADR 0026).
-        let inside = if query.chars().count() >= 2 {
-            self.text_matches(&query)
-        } else {
-            HashSet::new()
-        };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let snoozed = rows
-            .iter()
-            .filter(|r| r.meta.snooze_until.is_some_and(|t| t > now))
-            .count();
-        let shown: Vec<&TaskRow> = rows
-            .iter()
-            .filter(|r| self.show_archived || !r.meta.archived || r.selected)
-            .filter(|r| {
-                r.selected || !query.is_empty() || r.meta.snooze_until.is_none_or(|t| t <= now)
-            })
-            .filter(|r| {
-                query.is_empty()
-                    || r.title.to_lowercase().contains(&query)
-                    || r.sub.to_lowercase().contains(&query)
-                    || inside.contains(&r.id)
-            })
-            .collect();
-        ScrollArea::vertical()
-            .id_salt("agent-tasks")
-            .auto_shrink([false; 2])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let mut earlier = false;
-                for r in &shown {
-                    if r.rank == 5 && !earlier && !r.meta.pinned {
-                        earlier = true;
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(12.0);
-                            paint::micro_label(ui, "Earlier", theme::TEXT_MUTED());
-                        });
-                        ui.add_space(6.0);
-                    }
-                    if let Some((at, text)) = &mut self.renaming
-                        && r.path.as_ref() == Some(at)
-                    {
-                        let id = Id::unique(("rename-thread", &r.id));
-                        ui.horizontal(|ui| {
-                            ui.add_space(12.0);
-                            let edit = ui.add(
-                                TextEdit::singleline(text)
-                                    .id(id)
-                                    .font(theme::ui_font(theme::BODY))
-                                    .desired_width(ui.available_width() - 12.0),
-                            );
-                            paint::name_input(&edit, "The thread's name");
-                            let (enter, esc) = ui
-                                .input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
-                            if esc {
-                                clicks.push(Click::CancelRename);
-                            } else if enter || edit.lost_focus() {
-                                clicks.push(Click::CommitRename);
-                            } else if !edit.has_focus() {
-                                edit.request_focus();
-                            }
-                        });
-                        ui.add_space(8.0);
-                        continue;
-                    }
-                    let title = if r.meta.side || r.meta.worker {
-                        format!("↳ {}", r.title)
-                    } else {
-                        r.title.clone()
-                    };
-                    let sub = if r.meta.pinned {
-                        format!("Pinned · {}", r.sub)
-                    } else {
-                        r.sub.clone()
-                    };
-                    let resp = task_row(ui, &title, &sub, r.dot, r.selected);
-                    if resp.clicked()
-                        && let Some(c) = &r.click
-                    {
-                        clicks.push(c.clone());
-                    }
-                    let Some(path) = r.path.clone() else { continue };
-                    resp.context_menu(|ui| {
-                        if ui.button("Rename…").clicked() {
-                            clicks.push(Click::Rename(path.clone(), r.title.clone()));
-                        }
-                        let pin = if r.meta.pinned { "Unpin" } else { "Pin" };
-                        if ui.button(pin).clicked() {
-                            clicks.push(Click::Pin(path.clone()));
-                        }
-                        let archive = if r.meta.archived {
-                            "Unarchive"
-                        } else {
-                            "Archive"
-                        };
-                        if ui.button(archive).clicked() {
-                            clicks.push(Click::Archive(path.clone()));
-                        }
-                        ui.menu_button("Snooze", |ui| {
-                            for (label, minutes) in [
-                                ("30 minutes", Some(30)),
-                                ("1 hour", Some(60)),
-                                ("2 hours", Some(120)),
-                                ("Tomorrow at 09:00", None),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    clicks.push(Click::Snooze(path.clone(), minutes));
-                                }
-                            }
-                        });
-                        if let Some(i) = r.parked {
-                            let split = self.split.as_deref() == Some(r.id.as_str());
-                            let label = if split {
-                                "Close side by side"
-                            } else {
-                                "Show side by side"
-                            };
-                            if ui.button(label).clicked() {
-                                clicks.push(if split {
-                                    Click::Unsplit
-                                } else {
-                                    Click::Split(i)
-                                });
-                            }
-                        }
-                        ui.separator();
-                        let delete = ui
-                            .add_enabled(!r.running, egui::Button::new("Delete thread…"))
-                            .on_disabled_hover_text("Stop the turn first");
-                        if delete.clicked() {
-                            clicks.push(Click::DeleteThread(path.clone(), r.title.clone()));
-                        }
-                    });
-                }
-                if shown.is_empty() {
-                    ui.add_space(24.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        muted(
-                            ui,
-                            if !has_folder {
-                                "Open a folder to give an agent a task."
-                            } else if !query.is_empty() {
-                                "No thread matches."
-                            } else {
-                                "No threads in this folder yet."
-                            },
-                        );
-                    });
-                }
-                if snoozed > 0 {
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let what = if snoozed == 1 { "thread" } else { "threads" };
-                        muted(ui, &format!("{snoozed} snoozed {what}: search shows them."));
-                    });
-                }
-                if archived > 0 {
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        let label = if self.show_archived {
-                            format!("Hide archived ({archived})")
-                        } else {
-                            format!("Show archived ({archived})")
-                        };
-                        if paint::pill(ui, &label, PillKind::Ghost, PillSize::Inline).clicked() {
-                            clicks.push(Click::ShowArchived);
-                        }
-                    });
-                }
-            });
-    }
-
     /// Every thread of the folder as a Tasks row, in list order.
     fn task_rows(&self) -> Vec<TaskRow> {
         let mut rows: Vec<TaskRow> = Vec::new();
@@ -2190,10 +1869,8 @@ impl AgentPanel {
             self.browser_pane(ui, clicks, out);
             return;
         }
+        self.refresh_changed();
         let items: &[Item] = self.session.as_ref().map_or(&[], |s| &s.thread.items);
-        if self.view.changed.0 != items.len() || items.is_empty() {
-            self.view.changed = (items.len(), changed_files(items));
-        }
         // The file left the editor's tabs: nothing to show.
         if let Some((path, _)) = &self.pane
             && editors.text_of(path).is_none()
@@ -2211,10 +1888,10 @@ impl AgentPanel {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.add_space(12.0);
                     let Some(path) = &shown else {
-                        paint::micro_label(ui, "Code", theme::TEXT_MUTED());
+                        soft::micro_label(ui, "Code", theme::TEXT_MUTED());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(12.0);
-                            if paint::pill(ui, "Browser", PillKind::Ghost, PillSize::Inline)
+                            if soft::pill(ui, "Browser", PillKind::Ghost, PillSize::Inline)
                                 .on_hover_text("A browser for previews, which agents can use too")
                                 .clicked()
                             {
@@ -2231,10 +1908,10 @@ impl AgentPanel {
                         } else {
                             PillKind::Disabled
                         };
-                        if paint::pill(ui, "Save", kind, PillSize::Inline).clicked() && dirty {
+                        if soft::pill(ui, "Save", kind, PillSize::Inline).clicked() && dirty {
                             clicks.push(Click::SavePane);
                         }
-                        if paint::pill(ui, "Open in editor", PillKind::Ghost, PillSize::Inline)
+                        if soft::pill(ui, "Open in editor", PillKind::Ghost, PillSize::Inline)
                             .on_hover_text("Show this file in the main window")
                             .clicked()
                         {
@@ -2245,19 +1922,19 @@ impl AgentPanel {
                         } else {
                             (PillKind::Outlined, PillKind::Ghost)
                         };
-                        if paint::pill(ui, "Browser", PillKind::Ghost, PillSize::Inline)
+                        if soft::pill(ui, "Browser", PillKind::Ghost, PillSize::Inline)
                             .on_hover_text("A browser for previews, which agents can use too")
                             .clicked()
                         {
                             clicks.push(Click::BrowserMode);
                         }
-                        if paint::pill(ui, "Diff", diff, PillSize::Inline)
+                        if soft::pill(ui, "Diff", diff, PillSize::Inline)
                             .on_hover_text("What the thread changed in this file; click a line to comment on it")
                             .clicked()
                         {
                             clicks.push(Click::DiffMode(true));
                         }
-                        if paint::pill(ui, "Code", code, PillSize::Inline).clicked() {
+                        if soft::pill(ui, "Code", code, PillSize::Inline).clicked() {
                             clicks.push(Click::DiffMode(false));
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -2297,7 +1974,7 @@ impl AgentPanel {
                             "Changed in this thread · {n} {}",
                             if n == 1 { "file" } else { "files" }
                         );
-                        paint::micro_label(ui, &label, theme::TEXT_MUTED());
+                        soft::micro_label(ui, &label, theme::TEXT_MUTED());
                     });
                     ui.add_space(4.0);
                     ScrollArea::vertical()
@@ -2334,10 +2011,10 @@ impl AgentPanel {
                         } else {
                             (PillKind::Outlined, PillKind::Ghost)
                         };
-                        if paint::pill(ui, "Last turn", last, PillSize::Inline).clicked() {
+                        if soft::pill(ui, "Last turn", last, PillSize::Inline).clicked() {
                             clicks.push(Click::DiffAll(false));
                         }
-                        if paint::pill(ui, "All turns", all, PillSize::Inline)
+                        if soft::pill(ui, "All turns", all, PillSize::Inline)
                             .on_hover_text(
                                 "From before the thread's first change to the file as it is now",
                             )
@@ -2409,44 +2086,20 @@ impl AgentPanel {
         self.browser_drawn = false;
         self.poll_page(&mut out);
         let mut clicks = Vec::new();
-        let hairline = Stroke::new(1.0, theme::LINE_HAIRLINE());
-        egui::Panel::bottom("agent-notice")
-            .exact_size(24.0)
+        self.notice_toast(ui.ctx());
+        egui::Panel::left("agent-rail")
+            .exact_size(48.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(
-                Frame::NONE
-                    .fill(theme::BG_PANEL())
-                    .inner_margin(Margin::symmetric(12, 0)),
-            )
-            .show(ui, |ui| {
-                ui.painter()
-                    .hline(ui.max_rect().x_range(), ui.max_rect().top() + 0.5, hairline);
-                let Some((text, error, at)) = &self.notice else {
-                    return;
-                };
-                let left = NOTICE_FOR.saturating_sub(at.elapsed());
-                if left.is_zero() {
-                    self.notice = None;
-                    return;
-                }
-                ui.ctx().request_repaint_after(left);
-                let colour = if *error {
-                    theme::ERROR()
-                } else {
-                    theme::TEXT_SECONDARY()
-                };
-                ui.horizontal_centered(|ui| {
-                    ui.add(
-                        Label::new(
-                            RichText::new(text)
-                                .font(theme::ui_font(theme::SMALL))
-                                .color(colour),
-                        )
-                        .truncate(),
-                    );
-                });
-            });
+            .frame(Frame::NONE.fill(theme::BG_CODE()))
+            .show(ui, |ui| self.rail(ui, &mut clicks));
+        egui::Panel::left("agent-tasks")
+            .resizable(true)
+            .default_size(264.0)
+            .size_range(232.0..=400.0)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(theme::BG_PANEL()))
+            .show(ui, |ui| self.tasks(ui, &mut clicks));
         if self.page == Page::Chat {
             self.terminal_panel(ui, &mut clicks, &mut out);
         }
@@ -2454,20 +2107,9 @@ impl AgentPanel {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Backtick)) {
             clicks.push(Click::ToggleTerminal);
         }
-        egui::Panel::left("agent-tasks")
-            .resizable(true)
-            .default_size(310.0)
-            .size_range(300.0..=420.0)
-            .show_separator_line(false)
-            .frame(Frame::NONE.fill(theme::BG_PANEL()))
-            .show(ui, |ui| {
-                self.tasks(ui, &mut clicks);
-                let r = ui.max_rect();
-                ui.painter().vline(r.right() - 0.5, r.y_range(), hairline);
-            });
         if self.page != Page::Chat {
             egui::CentralPanel::default()
-                .frame(Frame::NONE.fill(theme::BG_PANEL()))
+                .frame(Frame::NONE.fill(theme::BG_CODE()))
                 .show(ui, |ui| {
                     if self.folder.is_none() {
                         centered(ui, "Open a folder to plan work for agents.", None);
@@ -2496,25 +2138,49 @@ impl AgentPanel {
             self.find = Some((q, 0));
             ui.memory_mut(|m| m.request_focus(find_id()));
         }
-        let wide = (ui.max_rect().width() * 0.44).max(300.0);
+        let width = ui.max_rect().width();
         let split = self.split.is_some();
-        egui::Panel::right("agent-code")
-            .resizable(true)
-            .default_size(wide)
-            .size_range(280.0..=(ui.max_rect().width() - 320.0).max(280.0))
-            .show_separator_line(false)
-            .frame(Frame::NONE.fill(theme::BG_CODE()))
-            .show(ui, |ui| {
-                if split {
-                    self.split_pane(ui, &mut clicks);
-                } else {
-                    self.code(ui, editors, &mut clicks, &mut out);
-                }
-                let r = ui.max_rect();
-                ui.painter().vline(r.left() + 0.5, r.y_range(), hairline);
-            });
+        // The browser and a thread side by side live in the Code column.
+        if self.browser_mode || split {
+            self.code_open = true;
+        }
+        if self.code_open {
+            let hairline = Stroke::new(1.0, theme::LINE_HAIRLINE());
+            egui::Panel::right("agent-code")
+                .resizable(true)
+                .default_size((width * 0.44).max(300.0))
+                .size_range(280.0..=(width - 320.0).max(280.0))
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(theme::BG_CODE()))
+                .show(ui, |ui| {
+                    if split {
+                        self.split_pane(ui, &mut clicks);
+                    } else {
+                        self.code(ui, editors, &mut clicks, &mut out);
+                    }
+                    let r = ui.max_rect();
+                    ui.painter().vline(r.left() + 0.5, r.y_range(), hairline);
+                });
+        } else if self.env_open && width >= 780.0 {
+            let margin = Margin {
+                left: 0,
+                right: 12,
+                top: 12,
+                bottom: 12,
+            };
+            egui::Panel::right("agent-env")
+                .exact_size(300.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(theme::BG_CODE()).inner_margin(margin))
+                .show(ui, |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("agent-env")
+                        .show(ui, |ui| self.env_card(ui, &mut clicks, &mut out));
+                });
+        }
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(theme::BG_PANEL()))
+            .frame(Frame::NONE.fill(theme::BG_CODE()))
             .show(ui, |ui| {
                 self.conversation(ui, editors, &mut clicks, &mut out)
             });
@@ -2557,11 +2223,11 @@ impl AgentPanel {
         self.take_drops(ui, rect, out);
         self.tab_strip(ui, clicks);
         egui::Panel::top("agent-header")
-            .exact_size(36.0)
+            .exact_size(44.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::NONE)
-            .show(ui, |ui| self.header(ui, clicks));
+            .show(ui, |ui| self.top_bar(ui, clicks));
         self.strips(ui, clicks);
         self.pins_strip(ui, clicks);
         if let Some(work) = self
@@ -2574,10 +2240,10 @@ impl AgentPanel {
                 .exact_size(30.0)
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
+                .frame(shell::column_frame(rect.width()))
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        paint::micro_label(ui, "Worktree", theme::TEXT_MUTED())
+                        soft::micro_label(ui, "Worktree", theme::TEXT_MUTED())
                             .on_hover_text(work.display().to_string());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let kind = if running {
@@ -2585,7 +2251,7 @@ impl AgentPanel {
                             } else {
                                 PillKind::Ghost
                             };
-                            if paint::pill(ui, "Remove", kind, PillSize::Inline)
+                            if soft::pill(ui, "Remove", kind, PillSize::Inline)
                                 .on_hover_text(
                                     "Delete the worktree and its files; asks first, saying \
                                      what isn't applied yet",
@@ -2595,7 +2261,7 @@ impl AgentPanel {
                             {
                                 clicks.push(Click::RemoveWorktree);
                             }
-                            if paint::pill(ui, "Apply to folder", kind, PillSize::Inline)
+                            if soft::pill(ui, "Apply to folder", kind, PillSize::Inline)
                                 .on_hover_text(
                                     "Bring the worktree's changes since the last Apply into this \
                                      folder, all or nothing",
@@ -2615,10 +2281,10 @@ impl AgentPanel {
                 .exact_size(30.0)
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
+                .frame(shell::column_frame(rect.width()))
                 .show(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        paint::micro_label(ui, "Restricted", theme::WARN());
+                        soft::micro_label(ui, "Restricted", theme::WARN());
                         ui.add(
                             Label::new(
                                 RichText::new(
@@ -2638,11 +2304,28 @@ impl AgentPanel {
                     });
                 });
         }
+        let margin = Margin {
+            left: 0,
+            right: 0,
+            top: 4,
+            bottom: 10,
+        };
         egui::Panel::bottom("agent-composer")
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::NONE.inner_margin(Margin::same(12)))
-            .show(ui, |ui| self.composer(ui, editors, clicks, out));
+            .frame(Frame::NONE.inner_margin(margin))
+            .show(ui, |ui| {
+                // The same column as the transcript's.
+                let r = ui.max_rect();
+                let side = shell::column_side(r.width());
+                let column = Rect::from_min_max(
+                    pos2(r.left() + side, r.top()),
+                    pos2(r.right() - side, r.bottom()),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(column), |ui| {
+                    self.composer(ui, editors, clicks, out)
+                });
+            });
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ui, |ui| self.transcript(ui, clicks));
@@ -2829,6 +2512,7 @@ impl AgentPanel {
             Click::DiffMode(on) => {
                 self.diff_mode = on;
                 self.browser_mode = false;
+                self.code_open = true;
             }
             Click::DiffAll(on) => self.diff_all = on,
             Click::Comment(path, line) => self.commenting = Some((path, line, String::new())),
@@ -2991,6 +2675,16 @@ impl AgentPanel {
             Click::GhRefresh => self.gh_refresh(ctx, out),
             Click::FoldersRefresh => self.folders = None,
             Click::RemoteToggle => self.remote_toggle(ctx, out),
+            Click::CodeOpen => self.code_open = true,
+            Click::SideToggle => {
+                if self.code_open {
+                    self.code_open = false;
+                    self.browser_mode = false;
+                    self.split = None;
+                } else {
+                    self.env_open = !self.env_open;
+                }
+            }
             c @ (Click::BrowserMode | Click::BrowserGo | Click::SendPage) => {
                 self.browser_click(c, out)
             }
@@ -3291,183 +2985,8 @@ impl AgentPanel {
         }
     }
 
-    fn header(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
-        let running = self.running();
-        let has_folder = self.folder.is_some();
-        let id = self.agent_id().to_owned();
-        let name = self.name(&id);
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.add_space(12.0);
-            let style = ChipStyle {
-                fill: theme::BG_RAISED(),
-                border: theme::LINE_STRONG(),
-                text: theme::TEXT_PRIMARY(),
-                hover_fill: Some(theme::BG_PILL()),
-            };
-            // Spaces leave room for the chevron after the name.
-            let chip = paint::chip(
-                ui,
-                24.0,
-                style,
-                ChipGlyph::Dot(self.dot(&id)),
-                &format!("{name}    "),
-                Sense::click(),
-                None,
-            );
-            paint::down_chevron(
-                ui.painter(),
-                pos2(chip.rect.right() - 14.0, chip.rect.center().y),
-                theme::TEXT_GUTTER(),
-            );
-            if chip.clicked() {
-                self.check();
-            }
-            let info = self.session.as_ref().map(|s| s.info.clone());
-            let program = self.spec(&id).map(|s| s.program.clone());
-            let chip = chip.on_hover_ui(|ui| {
-                if let Some(p) = &program {
-                    let shown =
-                        crate::proc::find(p).map_or_else(|| p.clone(), |f| f.display().to_string());
-                    ui.label(shown);
-                }
-                if let Some(i) = info.as_ref().filter(|i| i.name.is_some()) {
-                    ui.label(format!(
-                        "{} {}",
-                        i.name.as_deref().unwrap_or_default(),
-                        i.version.as_deref().unwrap_or_default()
-                    ));
-                }
-            });
-            egui::Popup::menu(&chip).show(|ui| {
-                for (a, ready) in self.agents.list.iter().zip(&self.ready) {
-                    let state = match ready {
-                        Ok(()) => "Ready",
-                        Err(NotReady::NotInstalled | NotReady::NoClaudeCli) => "Not installed",
-                        Err(NotReady::NoNode) => "Needs Node.js",
-                        Err(NotReady::Other(_)) => "Can't start",
-                    };
-                    let label = format!("{}  ·  {state}", a.name);
-                    let r = ui.add_enabled_ui(!running && has_folder, |ui| {
-                        ui.selectable_label(a.id == id, label)
-                    });
-                    if r.inner.clicked() {
-                        clicks.push(Click::NewThread(a.id.clone()));
-                    }
-                }
-                let has = self
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| !s.thread.items.is_empty());
-                if has && !running {
-                    ui.separator();
-                    for a in self.agents.list.iter().filter(|a| a.id != id) {
-                        if ui
-                            .button(format!("Continue this thread with {}", a.name))
-                            .on_hover_text(
-                                "A copy of the thread for that agent, with this conversation",
-                            )
-                            .clicked()
-                        {
-                            clicks.push(Click::HandOff(a.id.clone()));
-                        }
-                    }
-                }
-                ui.separator();
-                let r = ui
-                    .add_enabled(
-                        !running && has_folder && self.trusted,
-                        egui::Button::new("New thread in a worktree"),
-                    )
-                    .on_hover_text(
-                        "The agent works in its own git worktree, a copy of this folder. \
-                         Apply its work here when you're ready.",
-                    )
-                    .on_disabled_hover_text(if has_folder && !self.trusted {
-                        "Off until you trust this folder: worktrees run git, and git runs \
-                         programs the repository names."
-                    } else {
-                        "Open a folder, and wait for the turn to end."
-                    });
-                if r.clicked() {
-                    clicks.push(Click::NewWorktreeThread(id.clone()));
-                }
-                if ui
-                    .add_enabled(!running && has_folder, egui::Button::new("New hub…"))
-                    .on_hover_text(
-                        "A coordinator that splits a goal among up to 8 worker threads and                          combines their work",
-                    )
-                    .clicked()
-                {
-                    clicks.push(Click::HubBox);
-                }
-            });
-            let title = self
-                .session
-                .as_ref()
-                .map(|s| s.thread.meta.title.clone())
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "New thread".into());
-            let w = (ui.available_width() - 210.0).max(20.0);
-            ui.allocate_ui(vec2(w, 24.0), |ui| {
-                ui.add(
-                    Label::new(
-                        RichText::new(title)
-                            .font(theme::ui_font(theme::BODY))
-                            .color(theme::TEXT_SECONDARY()),
-                    )
-                    .truncate(),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(12.0);
-                self.thread_menu(ui, clicks);
-                let style = ChipStyle {
-                    fill: Color32::TRANSPARENT,
-                    border: theme::LINE_STRONG(),
-                    text: theme::TEXT_SECONDARY(),
-                    hover_fill: Some(theme::BG_RAISED()),
-                };
-                let dot = if self.term_open {
-                    theme::ACCENT()
-                } else {
-                    theme::TEXT_MUTED()
-                };
-                if paint::chip(
-                    ui,
-                    24.0,
-                    style,
-                    ChipGlyph::Dot(dot),
-                    "Terminal",
-                    Sense::click(),
-                    None,
-                )
-                .on_hover_text("A shell where this thread's agent works (Ctrl+`)")
-                .clicked()
-                {
-                    clicks.push(Click::ToggleTerminal);
-                }
-            });
-        });
-    }
-
     /// The header's `Thread` menu (ADR 0025): side chat, goal, export, and git.
-    fn thread_menu(&self, ui: &mut Ui, clicks: &mut Vec<Click>) {
-        let style = ChipStyle {
-            fill: Color32::TRANSPARENT,
-            border: theme::LINE_STRONG(),
-            text: theme::TEXT_SECONDARY(),
-            hover_fill: Some(theme::BG_RAISED()),
-        };
-        let chip = paint::chip(
-            ui,
-            24.0,
-            style,
-            ChipGlyph::Chevron,
-            "Thread",
-            Sense::click(),
-            None,
-        );
+    fn thread_menu(&self, anchor: &egui::Response, clicks: &mut Vec<Click>) {
         let has = self
             .session
             .as_ref()
@@ -3476,7 +2995,7 @@ impl AgentPanel {
             .session
             .as_ref()
             .and_then(|s| s.thread.meta.goal.clone());
-        egui::Popup::menu(&chip).show(|ui| {
+        egui::Popup::menu(anchor).show(|ui| {
             if ui
                 .add_enabled(has, egui::Button::new("Side chat"))
                 .on_hover_text(
@@ -3531,33 +3050,19 @@ impl AgentPanel {
                     .font(theme::ui_font(theme::CAPTION))
                     .color(theme::TEXT_MUTED()),
             );
-            if ui.button("Commit all…").clicked() {
-                clicks.push(Click::CommitBox);
-            }
-            if ui.button("Pull").clicked() {
-                clicks.push(Click::Git(GitAsk::Pull));
-            }
-            if ui.button("Push").clicked() {
-                clicks.push(Click::Git(GitAsk::Push));
-            }
-            if ui
-                .button("Create pull request")
-                .on_hover_text("Runs gh pr create in a terminal: it needs the GitHub CLI")
-                .clicked()
-            {
-                clicks.push(Click::Git(GitAsk::PullRequest));
-            }
+            Self::git_menu(ui, clicks);
         });
     }
 
     /// The strips under the header (ADR 0025): the find bar, the goal, the commit box.
     fn strips(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        let width = ui.max_rect().width();
         let strip = |id: &'static str| {
             egui::Panel::top(id)
                 .exact_size(32.0)
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
+                .frame(shell::column_frame(width))
         };
         if self.find.is_some() {
             let items: &[Item] = self.session.as_ref().map_or(&[], |s| &s.thread.items);
@@ -3565,7 +3070,7 @@ impl AgentPanel {
             let n = find_matches(items, &q.to_lowercase()).len();
             strip("agent-find").show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    paint::micro_label(ui, "Find", theme::TEXT_MUTED());
+                    soft::micro_label(ui, "Find", theme::TEXT_MUTED());
                     let Some((query, _)) = &mut self.find else {
                         return;
                     };
@@ -3596,10 +3101,10 @@ impl AgentPanel {
                         )
                     });
                     let focused = edit.has_focus() || edit.lost_focus();
-                    if paint::pill(ui, "Previous", PillKind::Ghost, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Previous", PillKind::Ghost, PillSize::Inline).clicked() {
                         clicks.push(Click::FindStep(true));
                     }
-                    if paint::pill(ui, "Next", PillKind::Ghost, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Next", PillKind::Ghost, PillSize::Inline).clicked() {
                         clicks.push(Click::FindStep(false));
                     }
                     if focused && enter {
@@ -3609,7 +3114,7 @@ impl AgentPanel {
                     if edit.changed() {
                         clicks.push(Click::FindFirst);
                     }
-                    if paint::pill(ui, "Close", PillKind::Ghost, PillSize::Inline).clicked()
+                    if soft::pill(ui, "Close", PillKind::Ghost, PillSize::Inline).clicked()
                         || (focused && esc)
                     {
                         clicks.push(Click::CloseFind);
@@ -3620,7 +3125,7 @@ impl AgentPanel {
         if let Some(goal) = &mut self.goal_edit {
             strip("agent-goal-edit").show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    paint::micro_label(ui, "Goal", theme::TEXT_MUTED());
+                    soft::micro_label(ui, "Goal", theme::TEXT_MUTED());
                     let edit = ui.add(
                         TextEdit::singleline(goal)
                             .hint_text("What the thread works toward")
@@ -3628,12 +3133,11 @@ impl AgentPanel {
                     );
                     paint::name_input(&edit, "The thread's goal");
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if paint::pill(ui, "Set", PillKind::Primary, PillSize::Inline).clicked()
-                        || enter
+                    if soft::pill(ui, "Set", PillKind::Primary, PillSize::Inline).clicked() || enter
                     {
                         clicks.push(Click::SetGoal(Some(goal.clone())));
                     }
-                    if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
                         clicks.push(Click::CancelGoal);
                     }
                 });
@@ -3644,9 +3148,9 @@ impl AgentPanel {
             let keep = m.keep_going;
             strip("agent-goal").show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    paint::micro_label(ui, "Goal", theme::ACCENT());
+                    soft::micro_label(ui, "Goal", theme::ACCENT());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if paint::pill(ui, "Clear", PillKind::Ghost, PillSize::Inline).clicked() {
+                        if soft::pill(ui, "Clear", PillKind::Ghost, PillSize::Inline).clicked() {
                             clicks.push(Click::SetGoal(None));
                         }
                         let (label, kind) = if keep {
@@ -3654,7 +3158,7 @@ impl AgentPanel {
                         } else {
                             ("Keep going: off", PillKind::Ghost)
                         };
-                        if paint::pill(ui, label, kind, PillSize::Inline)
+                        if soft::pill(ui, label, kind, PillSize::Inline)
                             .on_hover_text(format!(
                                 "On: when a turn ends well, the next starts by itself, until \
                                  the agent says {GOAL_MET} or {MAX_CONTINUES} turns ran. Stop \
@@ -3681,7 +3185,7 @@ impl AgentPanel {
         if let Some((goal, n)) = &mut self.hub_box {
             strip("agent-hub").show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    paint::micro_label(ui, "Hub", theme::TEXT_MUTED());
+                    soft::micro_label(ui, "Hub", theme::TEXT_MUTED());
                     let edit = ui.add(
                         TextEdit::singleline(goal)
                             .hint_text("The goal the workers share")
@@ -3689,10 +3193,10 @@ impl AgentPanel {
                     );
                     paint::name_input(&edit, "The hub's goal");
                     ui.add(egui::Slider::new(n, 1..=8).text("workers"));
-                    if paint::pill(ui, "Start", PillKind::Primary, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Start", PillKind::Primary, PillSize::Inline).clicked() {
                         clicks.push(Click::StartHub);
                     }
-                    if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
                         clicks.push(Click::CancelHub);
                     }
                 });
@@ -3701,7 +3205,7 @@ impl AgentPanel {
         if let Some(msg) = &mut self.commit_msg {
             strip("agent-commit").show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    paint::micro_label(ui, "Commit", theme::TEXT_MUTED());
+                    soft::micro_label(ui, "Commit", theme::TEXT_MUTED());
                     let edit = ui.add(
                         TextEdit::singleline(msg)
                             .hint_text("The commit message")
@@ -3709,14 +3213,14 @@ impl AgentPanel {
                     );
                     paint::name_input(&edit, "The commit message");
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if paint::pill(ui, "Commit all", PillKind::Primary, PillSize::Inline)
+                    if soft::pill(ui, "Commit all", PillKind::Primary, PillSize::Inline)
                         .on_hover_text("Stage every change in the folder, then commit")
                         .clicked()
                         || enter
                     {
                         clicks.push(Click::Git(GitAsk::CommitAll(msg.clone())));
                     }
-                    if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
                         clicks.push(Click::CancelCommit);
                     }
                 });
@@ -3844,10 +3348,10 @@ impl AgentPanel {
                     ui.painter().circle_filled(r.center(), 3.0, dot);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(12.0);
-                        if paint::pill(ui, "Close", PillKind::Ghost, PillSize::Inline).clicked() {
+                        if soft::pill(ui, "Close", PillKind::Ghost, PillSize::Inline).clicked() {
                             clicks.push(Click::Unsplit);
                         }
-                        if paint::pill(ui, "Show", PillKind::Outlined, PillSize::Inline)
+                        if soft::pill(ui, "Show", PillKind::Outlined, PillSize::Inline)
                             .on_hover_text("Make this the thread you write to")
                             .clicked()
                         {
@@ -4000,7 +3504,7 @@ impl AgentPanel {
                     login.as_deref(),
                 );
                 if let Some(l) = login
-                    && paint::pill(ui, "Log in", PillKind::Outlined, PillSize::Inline).clicked()
+                    && soft::pill(ui, "Log in", PillKind::Outlined, PillSize::Inline).clicked()
                 {
                     clicks.push(Click::Login(l));
                 }
@@ -4011,14 +3515,14 @@ impl AgentPanel {
                     ui,
                     &format!("{name} stopped unexpectedly ({status}). See Output › {name}."),
                 );
-                if paint::pill(ui, "Restart", PillKind::Outlined, PillSize::Inline).clicked() {
+                if soft::pill(ui, "Restart", PillKind::Outlined, PillSize::Inline).clicked() {
                     clicks.push(Click::Restart);
                 }
             }
             State::Stopped => {
                 ui.horizontal(|ui| {
                     muted(ui, &format!("{name} was stopped."));
-                    if paint::pill(ui, "Restart", PillKind::Outlined, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Restart", PillKind::Outlined, PillSize::Inline).clicked() {
                         clicks.push(Click::Restart);
                     }
                 });
@@ -4042,7 +3546,7 @@ impl AgentPanel {
         if stopped {
             ui.horizontal(|ui| {
                 muted(ui, "The turn stopped.");
-                if paint::pill(ui, "Continue", PillKind::Outlined, PillSize::Inline)
+                if soft::pill(ui, "Continue", PillKind::Outlined, PillSize::Inline)
                     .on_hover_text("Ask the agent to go on where it stopped")
                     .clicked()
                 {
@@ -4075,12 +3579,6 @@ impl AgentPanel {
         clicks: &mut Vec<Click>,
         out: &mut Vec<PanelEvent>,
     ) {
-        let r = ui.max_rect();
-        ui.painter().hline(
-            r.left() - 12.0..=r.right() + 12.0,
-            r.top() - 11.5,
-            Stroke::new(1.0, theme::LINE_HAIRLINE()),
-        );
         let agent_id = self.agent_id().to_owned();
         let name = self.name(&agent_id);
         let running = self.running();
@@ -4142,239 +3640,459 @@ impl AgentPanel {
         } else {
             format!("Ask {name}…  / for its commands")
         };
-        // The running turn's latest plan, pinned (M11): it scrolls away in the transcript.
-        if running
-            && let Some(plan) = self.session.as_ref().and_then(|s| {
-                s.thread.items.iter().rev().find_map(|i| match i {
-                    Item::Plan { plan } => Some(plan.clone()),
-                    Item::User { .. } => Some(agent_client_protocol::v1::schema::Plan::new(vec![])),
-                    _ => None,
+        let any = editors.selection_lines().is_some()
+            || !self.images.is_empty()
+            || !self.files.is_empty()
+            || !self.comments.is_empty()
+            || self.page_text.is_some()
+            || self.term_text.is_some();
+        let card = Frame::NONE
+            .fill(theme::BG_PANEL())
+            .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE()))
+            .corner_radius(14)
+            .inner_margin(Margin::symmetric(12, 10));
+        card.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // The running turn's latest plan, pinned (M11): it scrolls away in the transcript.
+            if running
+                && let Some(plan) = self.session.as_ref().and_then(|s| {
+                    s.thread.items.iter().rev().find_map(|i| match i {
+                        Item::Plan { plan } => Some(plan.clone()),
+                        Item::User { .. } => {
+                            Some(agent_client_protocol::v1::schema::Plan::new(vec![]))
+                        }
+                        _ => None,
+                    })
                 })
-            })
-            && !plan.entries.is_empty()
-        {
-            let done = plan
-                .entries
-                .iter()
-                .filter(|e| e.status == PlanEntryStatus::Completed)
-                .count();
-            let now = plan
-                .entries
-                .iter()
-                .find(|e| e.status == PlanEntryStatus::InProgress)
-                .map(|e| e.content.clone());
-            let list: Vec<String> = plan
-                .entries
-                .iter()
-                .map(|e| {
-                    let mark = match e.status {
-                        PlanEntryStatus::Completed => "■",
-                        PlanEntryStatus::InProgress => "▶",
-                        _ => "□",
-                    };
-                    format!("{mark} {}", e.content)
-                })
-                .collect();
-            ui.horizontal(|ui| {
-                paint::micro_label(
-                    ui,
-                    &format!("Plan · {done} of {}", plan.entries.len()),
-                    theme::TEXT_MUTED(),
-                )
-                .on_hover_text(list.join("\n"));
-                if let Some(now) = now {
-                    ui.add(
-                        Label::new(
-                            RichText::new(now)
-                                .font(theme::ui_font(theme::SMALL))
-                                .color(theme::TEXT_SECONDARY()),
-                        )
-                        .truncate(),
-                    );
-                }
-            });
-            ui.add_space(4.0);
-        }
-        // Subagents the running turn started (ADR 0025): Claude's Task and Agent tools.
-        if running && let Some(s) = &self.session {
-            let subs: Vec<String> = s
-                .thread
-                .items
-                .iter()
-                .rev()
-                .take_while(|i| !matches!(i, Item::User { .. }))
-                .filter_map(|i| match i {
-                    Item::Tool { call }
-                        if is_subagent(call)
-                            && matches!(
-                                call.status,
-                                ToolCallStatus::Pending | ToolCallStatus::InProgress
-                            ) =>
-                    {
-                        Some(call.title.clone())
-                    }
-                    _ => None,
-                })
-                .collect();
-            if !subs.is_empty() {
+                && !plan.entries.is_empty()
+            {
+                let done = plan
+                    .entries
+                    .iter()
+                    .filter(|e| e.status == PlanEntryStatus::Completed)
+                    .count();
+                let now = plan
+                    .entries
+                    .iter()
+                    .find(|e| e.status == PlanEntryStatus::InProgress)
+                    .map(|e| e.content.clone());
+                let list: Vec<String> = plan
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        let mark = match e.status {
+                            PlanEntryStatus::Completed => "■",
+                            PlanEntryStatus::InProgress => "▶",
+                            _ => "□",
+                        };
+                        format!("{mark} {}", e.content)
+                    })
+                    .collect();
                 ui.horizontal(|ui| {
-                    let what = if subs.len() == 1 {
-                        "subagent"
-                    } else {
-                        "subagents"
-                    };
-                    paint::micro_label(
+                    soft::micro_label(
                         ui,
-                        &format!("{} {what} running", subs.len()),
+                        &format!("Plan · {done} of {}", plan.entries.len()),
                         theme::TEXT_MUTED(),
                     )
-                    .on_hover_text(subs.join("\n"));
-                    ui.add(
-                        Label::new(
-                            RichText::new(&subs[0])
-                                .font(theme::ui_font(theme::SMALL))
-                                .color(theme::TEXT_SECONDARY()),
-                        )
-                        .truncate(),
-                    );
+                    .on_hover_text(list.join("\n"));
+                    if let Some(now) = now {
+                        ui.add(
+                            Label::new(
+                                RichText::new(now)
+                                    .font(theme::ui_font(theme::SMALL))
+                                    .color(theme::TEXT_SECONDARY()),
+                            )
+                            .truncate(),
+                        );
+                    }
                 });
                 ui.add_space(4.0);
             }
-        }
-        // Messages queued behind the turn (ADR 0025): each can be taken back to edit.
-        let queued = self
-            .session
-            .as_ref()
-            .map(Session::queued_texts)
-            .unwrap_or_default();
-        for (i, text) in queued.iter().enumerate() {
-            ui.horizontal(|ui| {
-                paint::micro_label(ui, &format!("Queued {}", i + 1), theme::TEXT_MUTED());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if paint::pill(ui, "Remove", PillKind::Ghost, PillSize::Inline).clicked() {
-                        clicks.push(Click::Unqueue(i, false));
-                    }
-                    if paint::pill(ui, "Edit", PillKind::Ghost, PillSize::Inline)
-                        .on_hover_text("Take it off the queue and into the field")
-                        .clicked()
-                    {
-                        clicks.push(Click::Unqueue(i, true));
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let first = text.lines().next().unwrap_or_default();
+            // Subagents the running turn started (ADR 0025): Claude's Task and Agent tools.
+            if running && let Some(s) = &self.session {
+                let subs = Self::subagents(s);
+                if !subs.is_empty() {
+                    ui.horizontal(|ui| {
+                        let what = if subs.len() == 1 {
+                            "subagent"
+                        } else {
+                            "subagents"
+                        };
+                        soft::micro_label(
+                            ui,
+                            &format!("{} {what} running", subs.len()),
+                            theme::TEXT_MUTED(),
+                        )
+                        .on_hover_text(subs.join("\n"));
                         ui.add(
                             Label::new(
-                                RichText::new(first)
+                                RichText::new(&subs[0])
                                     .font(theme::ui_font(theme::SMALL))
                                     .color(theme::TEXT_SECONDARY()),
                             )
                             .truncate(),
                         );
                     });
+                    ui.add_space(4.0);
+                }
+            }
+            // Messages queued behind the turn (ADR 0025): each can be taken back to edit.
+            let queued = self
+                .session
+                .as_ref()
+                .map(Session::queued_texts)
+                .unwrap_or_default();
+            for (i, text) in queued.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    soft::micro_label(ui, &format!("Queued {}", i + 1), theme::TEXT_MUTED());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if soft::pill(ui, "Remove", PillKind::Ghost, PillSize::Inline).clicked() {
+                            clicks.push(Click::Unqueue(i, false));
+                        }
+                        if soft::pill(ui, "Edit", PillKind::Ghost, PillSize::Inline)
+                            .on_hover_text("Take it off the queue and into the field")
+                            .clicked()
+                        {
+                            clicks.push(Click::Unqueue(i, true));
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            let first = text.lines().next().unwrap_or_default();
+                            ui.add(
+                                Label::new(
+                                    RichText::new(first)
+                                        .font(theme::ui_font(theme::SMALL))
+                                        .color(theme::TEXT_SECONDARY()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
                 });
-            });
-        }
-        if !queued.is_empty() {
-            ui.add_space(4.0);
-        }
-        // The agent's slash commands for what is typed (M11).
-        let matches: Vec<(String, String)> = self
-            .session
-            .as_ref()
-            .map(|s| {
-                command_matches(&s.commands, &self.composer)
-                    .into_iter()
-                    .map(|c| (c.name.clone(), c.description.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (cmd, desc) in &matches {
-            let row = ui
-                .horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("/{cmd}"))
+            }
+            if !queued.is_empty() {
+                ui.add_space(4.0);
+            }
+            // The agent's slash commands for what is typed (M11).
+            let matches: Vec<(String, String)> = self
+                .session
+                .as_ref()
+                .map(|s| {
+                    command_matches(&s.commands, &self.composer)
+                        .into_iter()
+                        .map(|c| (c.name.clone(), c.description.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (cmd, desc) in &matches {
+                let row = ui
+                    .horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("/{cmd}"))
+                                .font(theme::mono(theme::SMALL))
+                                .color(theme::TEXT_PRIMARY()),
+                        );
+                        ui.add(
+                            Label::new(
+                                RichText::new(desc)
+                                    .font(theme::ui_font(theme::SMALL))
+                                    .color(theme::TEXT_MUTED()),
+                            )
+                            .truncate(),
+                        );
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if row.clicked() {
+                    self.composer = format!("/{cmd} ");
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+            }
+            if !matches.is_empty() {
+                ui.add_space(4.0);
+            }
+            // `@` mentions (M11): problems, the selection, and the folder's files.
+            let options = self.mention_options();
+            for o in &options {
+                let row = ui
+                    .label(
+                        RichText::new(format!("@{o}"))
                             .font(theme::mono(theme::SMALL))
                             .color(theme::TEXT_PRIMARY()),
-                    );
-                    ui.add(
-                        Label::new(
-                            RichText::new(desc)
-                                .font(theme::ui_font(theme::SMALL))
-                                .color(theme::TEXT_MUTED()),
+                    )
+                    .interact(Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if row.clicked() {
+                    complete_mention(&mut self.composer, o);
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+            }
+            if !options.is_empty() {
+                ui.add_space(4.0);
+            }
+            // What goes with the next message, over the field.
+            if any {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                    match editors.selection_lines() {
+                        Some((path, a, b)) => {
+                            let file = path.file_name().unwrap_or_default().to_string_lossy();
+                            let (label, kind) = if self.attach {
+                                (format!("{file} {a}–{b}  ×"), PillKind::Outlined)
+                            } else {
+                                (format!("+ Selection · {file} {a}–{b}"), PillKind::Ghost)
+                            };
+                            let tip = if self.attach {
+                                "Attached to the next message. Click to remove it."
+                            } else {
+                                "Attach the selection to the next message"
+                            };
+                            if soft::pill(ui, &label, kind, PillSize::Inline)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                self.attach = !self.attach;
+                            }
+                        }
+                        None => self.attach = false,
+                    }
+                    // Dropped images for the next message; a click takes one off.
+                    let mut drop_image = None;
+                    for (i, (name, _, _)) in self.images.iter().enumerate() {
+                        let style = ChipStyle {
+                            fill: theme::BG_RAISED(),
+                            border: Color32::TRANSPARENT,
+                            text: theme::TEXT_SECONDARY(),
+                            hover_fill: Some(theme::BG_PILL()),
+                        };
+                        if soft::chip(
+                            ui,
+                            22.0,
+                            style,
+                            ChipGlyph::Dot(theme::GLYPH_MODULE()),
+                            &format!("{name}  ×"),
+                            Sense::click(),
+                            None,
                         )
-                        .truncate(),
-                    );
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            if row.clicked() {
-                self.composer = format!("/{cmd} ");
-                ui.memory_mut(|m| m.request_focus(id));
-            }
-        }
-        if !matches.is_empty() {
-            ui.add_space(4.0);
-        }
-        // `@` mentions (M11): problems, the selection, and the folder's files.
-        let options = self.mention_options();
-        for o in &options {
-            let row = ui
-                .label(
-                    RichText::new(format!("@{o}"))
-                        .font(theme::mono(theme::SMALL))
-                        .color(theme::TEXT_PRIMARY()),
-                )
-                .interact(Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            if row.clicked() {
-                complete_mention(&mut self.composer, o);
-                ui.memory_mut(|m| m.request_focus(id));
-            }
-        }
-        if !options.is_empty() {
-            ui.add_space(4.0);
-        }
-        ScrollArea::vertical()
-            .id_salt("agent-composer-scroll")
-            .max_height(10.0 * 18.0 + 12.0)
-            .show(ui, |ui| {
-                let edit = ui.add_enabled(
-                    !blocked,
-                    TextEdit::multiline(&mut self.composer)
-                        .id(id)
-                        .hint_text(hint)
-                        .font(theme::ui_font(theme::BODY))
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
-                paint::name_input(&edit, "Message to the agent");
-            });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            match editors.selection_lines() {
-                Some((path, a, b)) => {
-                    let file = path.file_name().unwrap_or_default().to_string_lossy();
-                    let (label, kind) = if self.attach {
-                        (format!("{file} {a}–{b}  ×"), PillKind::Outlined)
-                    } else {
-                        (format!("+ Selection · {file} {a}–{b}"), PillKind::Ghost)
+                        .on_hover_text("Goes with the next message. Click to remove it.")
+                        .clicked()
+                        {
+                            drop_image = Some(i);
+                        }
+                    }
+                    if let Some(i) = drop_image {
+                        self.images.remove(i);
+                    }
+                    let chip_style = ChipStyle {
+                        fill: theme::BG_RAISED(),
+                        border: Color32::TRANSPARENT,
+                        text: theme::TEXT_SECONDARY(),
+                        hover_fill: Some(theme::BG_PILL()),
                     };
-                    let tip = if self.attach {
-                        "Attached to the next message. Click to remove it."
-                    } else {
-                        "Attach the selection to the next message"
-                    };
-                    if paint::pill(ui, &label, kind, PillSize::Inline)
-                        .on_hover_text(tip)
+                    for (i, f) in self.files.iter().enumerate() {
+                        if soft::chip(
+                            ui,
+                            22.0,
+                            chip_style,
+                            ChipGlyph::Dot(theme::TEXT_MUTED()),
+                            &format!("{}  ×", file_name(f)),
+                            Sense::click(),
+                            None,
+                        )
+                        .on_hover_text(format!(
+                            "{}\nGoes with the next message. Click to remove it.",
+                            f.display()
+                        ))
+                        .clicked()
+                        {
+                            clicks.push(Click::RemoveFile(i));
+                        }
+                    }
+                    if !self.comments.is_empty() {
+                        let n = self.comments.len();
+                        let list: Vec<String> = self
+                            .comments
+                            .iter()
+                            .map(|(p, l, c)| format!("{}:{l}: {c}", file_name(p)))
+                            .collect();
+                        if soft::chip(
+                            ui,
+                            22.0,
+                            chip_style,
+                            ChipGlyph::Dot(theme::WARN()),
+                            &format!("{n} {}  ×", if n == 1 { "comment" } else { "comments" }),
+                            Sense::click(),
+                            None,
+                        )
+                        .on_hover_text(
+                            list.join("\n") + "\n\nGo with the next message. Click to drop them.",
+                        )
+                        .clicked()
+                        {
+                            clicks.push(Click::ClearComments);
+                        }
+                    }
+                    if self.page_text.is_some()
+                        && soft::chip(
+                            ui,
+                            22.0,
+                            chip_style,
+                            ChipGlyph::Dot(theme::ACCENT()),
+                            "Page  ×",
+                            Sense::click(),
+                            None,
+                        )
+                        .on_hover_text(
+                            "The browser's page goes with the next message. Click to drop it.",
+                        )
                         .clicked()
                     {
-                        self.attach = !self.attach;
+                        clicks.push(Click::DropPage);
                     }
-                }
-                None => self.attach = false,
+                    if self.term_text.is_some()
+                        && soft::chip(
+                            ui,
+                            22.0,
+                            chip_style,
+                            ChipGlyph::Dot(theme::ACCENT()),
+                            "Terminal output  ×",
+                            Sense::click(),
+                            None,
+                        )
+                        .on_hover_text(
+                            "The terminal's screen goes with the next message. Click to drop it.",
+                        )
+                        .clicked()
+                    {
+                        clicks.push(Click::DropTermOutput);
+                    }
+                });
+                ui.add_space(4.0);
+            } else {
+                self.attach = false;
             }
+            ScrollArea::vertical()
+                .id_salt("agent-composer-scroll")
+                .max_height(10.0 * 18.0 + 12.0)
+                .show(ui, |ui| {
+                    let edit = ui.add_enabled(
+                        !blocked,
+                        TextEdit::multiline(&mut self.composer)
+                            .id(id)
+                            .hint_text(hint)
+                            .font(theme::ui_font(theme::BODY))
+                            .frame(Frame::NONE)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY),
+                    );
+                    paint::name_input(&edit, "Message to the agent");
+                });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let plus = soft::icon_button(ui, soft::Icon::Plus, "Attach, snap or follow", false);
+                egui::Popup::menu(&plus).show(|ui| {
+                    if ui
+                        .button("Attach files…")
+                        .on_hover_text(
+                            "You can also paste an image, or drop files on the conversation",
+                        )
+                        .clicked()
+                    {
+                        clicks.push(Click::AttachFiles);
+                    }
+                    ui.menu_button("Snap a picture of", |ui| {
+                        if ui.button("The whole screen").clicked() {
+                            clicks.push(Click::Snap(None));
+                        }
+                        ui.separator();
+                        for w in crate::screen::windows().into_iter().take(24) {
+                            let title: String = w.title.chars().take(50).collect();
+                            if ui.button(title).clicked() {
+                                clicks.push(Click::Snap(Some(w)));
+                            }
+                        }
+                    });
+                    let follow = if self.follow {
+                        "Stop following the agent"
+                    } else {
+                        "Follow the agent in the editor"
+                    };
+                    if ui
+                        .button(follow)
+                        .on_hover_text("The editor goes where the agent's tools point")
+                        .clicked()
+                    {
+                        self.follow = !self.follow;
+                        self.followed = None;
+                    }
+                });
+                if self.follow {
+                    soft::micro_label(ui, "Following", theme::ACCENT())
+                        .on_hover_text("The editor follows the agent. Turn it off under +.");
+                }
+                let (queued, usage) = self.session.as_ref().map_or((0, None), |s| {
+                    (s.queued(), s.usage.as_ref().map(usage_text))
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if running {
+                        let name = if self.stopping {
+                            "Stop the agent"
+                        } else {
+                            "Stop"
+                        };
+                        if soft::round_button(ui, soft::Icon::Stop, name, true, self.stopping)
+                            .clicked()
+                        {
+                            clicks.push(Click::Stop);
+                        }
+                        if !self.composer.trim().is_empty()
+                            && soft::pill(ui, "Queue", PillKind::Outlined, PillSize::Inline)
+                                .on_hover_text("Send it when this turn ends (Enter)")
+                                .clicked()
+                        {
+                            clicks.push(Click::Send);
+                        }
+                        if queued > 0 {
+                            soft::micro_label(ui, &format!("{queued} queued"), theme::TEXT_MUTED())
+                                .on_hover_text("Sent in order as each turn ends. Stop drops them.");
+                        }
+                        if let Some(t) = self.session.as_ref().and_then(|s| s.thread.turn_began()) {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Working for {}",
+                                    took(t.elapsed().as_secs())
+                                ))
+                                .font(theme::ui_font(theme::CAPTION))
+                                .color(theme::TEXT_MUTED()),
+                            );
+                            ui.ctx().request_repaint_after(Duration::from_secs(1));
+                        }
+                    } else {
+                        let ready = !blocked && !self.composer.trim().is_empty();
+                        if soft::round_button(ui, soft::Icon::ArrowUp, "Send", ready, false)
+                            .clicked()
+                            && ready
+                        {
+                            clicks.push(Click::Send);
+                        }
+                    }
+                    if let Some(u) = usage {
+                        ui.label(
+                            RichText::new(u)
+                                .font(theme::ui_font(theme::CAPTION))
+                                .color(theme::TEXT_MUTED()),
+                        )
+                        .on_hover_text("Context in use / context window, and the session's cost");
+                    }
+                });
+            });
+        });
+        // Under the card: the agent's mode at the left, its options and the agent at the right.
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_space(4.0);
             if let Some(m) = self.session.as_ref().and_then(|s| s.modes.as_ref())
                 && !m.available_modes.is_empty()
             {
@@ -4387,20 +4105,20 @@ impl AgentPanel {
                 let ask = self.spec(&agent_id).and_then(|s| s.ask_mode.as_deref());
                 let warn = ask.is_some_and(|a| a != &**current);
                 let style = ChipStyle {
-                    fill: theme::BG_RAISED(),
+                    fill: Color32::TRANSPARENT,
                     border: if warn {
                         theme::WARN_LINE()
                     } else {
-                        theme::LINE_STRONG()
+                        Color32::TRANSPARENT
                     },
                     text: if warn {
                         theme::WARN()
                     } else {
                         theme::TEXT_SECONDARY()
                     },
-                    hover_fill: Some(theme::BG_PILL()),
+                    hover_fill: Some(theme::BG_RAISED()),
                 };
-                let chip = paint::chip(
+                let chip = soft::chip(
                     ui,
                     22.0,
                     style,
@@ -4421,305 +4139,93 @@ impl AgentPanel {
                     }
                 });
             }
-            // The agent's own options, such as the model (ACP session config, M11).
-            let config = self
-                .session
-                .as_ref()
-                .map(|s| s.config.clone())
-                .unwrap_or_default();
-            for opt in &config {
-                let style = ChipStyle {
-                    fill: theme::BG_RAISED(),
-                    border: theme::LINE_STRONG(),
-                    text: theme::TEXT_SECONDARY(),
-                    hover_fill: Some(theme::BG_PILL()),
-                };
-                match &opt.kind {
-                    acp_schema::SessionConfigKind::Select(sel) => {
-                        let options: Vec<acp_schema::SessionConfigSelectOption> = match &sel.options
-                        {
-                            acp_schema::SessionConfigSelectOptions::Ungrouped(v) => v.clone(),
-                            acp_schema::SessionConfigSelectOptions::Grouped(g) => {
-                                g.iter().flat_map(|g| g.options.clone()).collect()
-                            }
-                            _ => Vec::new(),
-                        };
-                        let shown = options
-                            .iter()
-                            .find(|o| o.value == sel.current_value)
-                            .map_or_else(|| sel.current_value.0.to_string(), |o| o.name.clone());
-                        let chip = paint::chip(
-                            ui,
-                            22.0,
-                            style,
-                            ChipGlyph::Chevron,
-                            &shown,
-                            Sense::click(),
-                            None,
-                        )
-                        .on_hover_text(&opt.name);
-                        egui::Popup::menu(&chip).show(|ui| {
-                            for o in &options {
-                                if ui
-                                    .selectable_label(o.value == sel.current_value, &o.name)
-                                    .clicked()
-                                {
-                                    clicks.push(Click::SetConfig(
-                                        opt.id.0.to_string(),
-                                        o.value.clone().into(),
-                                    ));
-                                }
-                            }
-                        });
-                    }
-                    acp_schema::SessionConfigKind::Boolean(b) => {
-                        let label = format!(
-                            "{}: {}",
-                            opt.name,
-                            if b.current_value { "on" } else { "off" }
-                        );
-                        if paint::chip(
-                            ui,
-                            22.0,
-                            style,
-                            ChipGlyph::Dot(if b.current_value {
-                                theme::ACCENT()
-                            } else {
-                                theme::TEXT_MUTED()
-                            }),
-                            &label,
-                            Sense::click(),
-                            None,
-                        )
-                        .clicked()
-                        {
-                            clicks.push(Click::SetConfig(
-                                opt.id.0.to_string(),
-                                (!b.current_value).into(),
-                            ));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            // Dropped images for the next message; a click takes one off.
-            let mut drop_image = None;
-            for (i, (name, _, _)) in self.images.iter().enumerate() {
-                let style = ChipStyle {
-                    fill: theme::BG_RAISED(),
-                    border: theme::LINE_STRONG(),
-                    text: theme::TEXT_SECONDARY(),
-                    hover_fill: Some(theme::BG_PILL()),
-                };
-                if paint::chip(
-                    ui,
-                    22.0,
-                    style,
-                    ChipGlyph::Dot(theme::GLYPH_MODULE()),
-                    &format!("{name}  ×"),
-                    Sense::click(),
-                    None,
-                )
-                .on_hover_text("Goes with the next message. Click to remove it.")
-                .clicked()
-                {
-                    drop_image = Some(i);
-                }
-            }
-            if let Some(i) = drop_image {
-                self.images.remove(i);
-            }
-            let chip_style = ChipStyle {
-                fill: theme::BG_RAISED(),
-                border: theme::LINE_STRONG(),
-                text: theme::TEXT_SECONDARY(),
-                hover_fill: Some(theme::BG_PILL()),
-            };
-            for (i, f) in self.files.iter().enumerate() {
-                if paint::chip(
-                    ui,
-                    22.0,
-                    chip_style,
-                    ChipGlyph::Dot(theme::TEXT_MUTED()),
-                    &format!("{}  ×", file_name(f)),
-                    Sense::click(),
-                    None,
-                )
-                .on_hover_text(format!("{}\nGoes with the next message. Click to remove it.", f.display()))
-                .clicked()
-                {
-                    clicks.push(Click::RemoveFile(i));
-                }
-            }
-            if !self.comments.is_empty() {
-                let n = self.comments.len();
-                let list: Vec<String> = self
-                    .comments
-                    .iter()
-                    .map(|(p, l, c)| format!("{}:{l}: {c}", file_name(p)))
-                    .collect();
-                if paint::chip(
-                    ui,
-                    22.0,
-                    chip_style,
-                    ChipGlyph::Dot(theme::WARN()),
-                    &format!("{n} {}  ×", if n == 1 { "comment" } else { "comments" }),
-                    Sense::click(),
-                    None,
-                )
-                .on_hover_text(list.join("\n") + "\n\nGo with the next message. Click to drop them.")
-                .clicked()
-                {
-                    clicks.push(Click::ClearComments);
-                }
-            }
-            if self.page_text.is_some()
-                && paint::chip(
-                    ui,
-                    22.0,
-                    chip_style,
-                    ChipGlyph::Dot(theme::ACCENT()),
-                    "Page  ×",
-                    Sense::click(),
-                    None,
-                )
-                .on_hover_text("The browser's page goes with the next message. Click to drop it.")
-                .clicked()
-            {
-                clicks.push(Click::DropPage);
-            }
-            if self.term_text.is_some()
-                && paint::chip(
-                    ui,
-                    22.0,
-                    chip_style,
-                    ChipGlyph::Dot(theme::ACCENT()),
-                    "Terminal output  ×",
-                    Sense::click(),
-                    None,
-                )
-                .on_hover_text("The terminal's screen goes with the next message. Click to drop it.")
-                .clicked()
-            {
-                clicks.push(Click::DropTermOutput);
-            }
-            let snap = paint::chip(
-                ui,
-                22.0,
-                chip_style,
-                ChipGlyph::Chevron,
-                "Snap",
-                Sense::click(),
-                None,
-            )
-            .on_hover_text("A picture of a window or the screen for the next message");
-            egui::Popup::menu(&snap).show(|ui| {
-                if ui.button("The whole screen").clicked() {
-                    clicks.push(Click::Snap(None));
-                }
-                ui.separator();
-                for w in crate::screen::windows().into_iter().take(24) {
-                    let title: String = w.title.chars().take(50).collect();
-                    if ui.button(title).clicked() {
-                        clicks.push(Click::Snap(Some(w)));
-                    }
-                }
-            });
-            if paint::chip(
-                ui,
-                22.0,
-                chip_style,
-                ChipGlyph::Chevron,
-                "Attach",
-                Sense::click(),
-                None,
-            )
-            .on_hover_text("Attach files or images to the next message. You can also paste an image, or drop files here.")
-            .clicked()
-            {
-                clicks.push(Click::AttachFiles);
-            }
-            // Follow (M11): the editor goes where the agent's tools point.
-            let style = ChipStyle {
-                fill: Color32::TRANSPARENT,
-                border: theme::LINE_STRONG(),
-                text: theme::TEXT_SECONDARY(),
-                hover_fill: Some(theme::BG_RAISED()),
-            };
-            let dot = if self.follow {
-                theme::ACCENT()
-            } else {
-                theme::TEXT_MUTED()
-            };
-            if paint::chip(
-                ui,
-                22.0,
-                style,
-                ChipGlyph::Dot(dot),
-                "Follow",
-                Sense::click(),
-                None,
-            )
-            .on_hover_text(if self.follow {
-                "The editor follows the agent. Click to stop."
-            } else {
-                "Make the editor follow the agent's tools"
-            })
-            .clicked()
-            {
-                self.follow = !self.follow;
-                self.followed = None;
-            }
-            let (queued, usage) = self.session.as_ref().map_or((0, None), |s| {
-                (s.queued(), s.usage.as_ref().map(usage_text))
-            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if running {
-                    let (label, kind) = if self.stopping {
-                        ("Stop agent", PillKind::Danger)
-                    } else {
-                        ("Stop", PillKind::Outlined)
+                ui.add_space(4.0);
+                self.agent_chip(ui, clicks);
+                // The agent's own options, such as the model (ACP session config, M11).
+                let config = self
+                    .session
+                    .as_ref()
+                    .map(|s| s.config.clone())
+                    .unwrap_or_default();
+                for opt in &config {
+                    let style = ChipStyle {
+                        fill: Color32::TRANSPARENT,
+                        border: Color32::TRANSPARENT,
+                        text: theme::TEXT_SECONDARY(),
+                        hover_fill: Some(theme::BG_RAISED()),
                     };
-                    if paint::pill(ui, label, kind, PillSize::Inline).clicked() {
-                        clicks.push(Click::Stop);
-                    }
-                    if !self.composer.trim().is_empty()
-                        && paint::pill(ui, "Queue", PillKind::Primary, PillSize::Inline)
-                            .on_hover_text("Send it when this turn ends (Enter)")
+                    match &opt.kind {
+                        acp_schema::SessionConfigKind::Select(sel) => {
+                            let options: Vec<acp_schema::SessionConfigSelectOption> = match &sel
+                                .options
+                            {
+                                acp_schema::SessionConfigSelectOptions::Ungrouped(v) => v.clone(),
+                                acp_schema::SessionConfigSelectOptions::Grouped(g) => {
+                                    g.iter().flat_map(|g| g.options.clone()).collect()
+                                }
+                                _ => Vec::new(),
+                            };
+                            let shown = options
+                                .iter()
+                                .find(|o| o.value == sel.current_value)
+                                .map_or_else(
+                                    || sel.current_value.0.to_string(),
+                                    |o| o.name.clone(),
+                                );
+                            let chip = soft::chip(
+                                ui,
+                                22.0,
+                                style,
+                                ChipGlyph::Chevron,
+                                &shown,
+                                Sense::click(),
+                                None,
+                            )
+                            .on_hover_text(&opt.name);
+                            egui::Popup::menu(&chip).show(|ui| {
+                                for o in &options {
+                                    if ui
+                                        .selectable_label(o.value == sel.current_value, &o.name)
+                                        .clicked()
+                                    {
+                                        clicks.push(Click::SetConfig(
+                                            opt.id.0.to_string(),
+                                            o.value.clone().into(),
+                                        ));
+                                    }
+                                }
+                            });
+                        }
+                        acp_schema::SessionConfigKind::Boolean(b) => {
+                            let label = format!(
+                                "{}: {}",
+                                opt.name,
+                                if b.current_value { "on" } else { "off" }
+                            );
+                            if soft::chip(
+                                ui,
+                                22.0,
+                                style,
+                                ChipGlyph::Dot(if b.current_value {
+                                    theme::ACCENT()
+                                } else {
+                                    theme::TEXT_MUTED()
+                                }),
+                                &label,
+                                Sense::click(),
+                                None,
+                            )
                             .clicked()
-                    {
-                        clicks.push(Click::Send);
+                            {
+                                clicks.push(Click::SetConfig(
+                                    opt.id.0.to_string(),
+                                    (!b.current_value).into(),
+                                ));
+                            }
+                        }
+                        _ => {}
                     }
-                    if queued > 0 {
-                        paint::micro_label(ui, &format!("{queued} queued"), theme::TEXT_MUTED())
-                            .on_hover_text("Sent in order as each turn ends. Stop drops them.");
-                    }
-                    if let Some(t) = self.session.as_ref().and_then(|s| s.thread.turn_began()) {
-                        ui.label(
-                            RichText::new(format!("Working for {}", took(t.elapsed().as_secs())))
-                                .font(theme::ui_font(theme::CAPTION))
-                                .color(theme::TEXT_MUTED()),
-                        );
-                        ui.ctx().request_repaint_after(Duration::from_secs(1));
-                    }
-                } else {
-                    let ready = !blocked && !self.composer.trim().is_empty();
-                    let kind = if ready {
-                        PillKind::Primary
-                    } else {
-                        PillKind::Disabled
-                    };
-                    if paint::pill(ui, "Send", kind, PillSize::Inline).clicked() {
-                        clicks.push(Click::Send);
-                    }
-                }
-                if let Some(u) = usage {
-                    ui.label(
-                        RichText::new(u)
-                            .font(theme::ui_font(theme::CAPTION))
-                            .color(theme::TEXT_MUTED()),
-                    )
-                    .on_hover_text("Context in use / context window, and the session's cost");
                 }
             });
         });
@@ -4890,10 +4396,11 @@ fn changed_row(
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), sense);
     paint::named(&resp, egui::Role::ListItem, &file_name(path), !deleted);
     let p = ui.painter();
+    let fill = rect.shrink2(vec2(6.0, 1.0));
     if picked {
-        p.rect_filled(rect, 0.0, theme::BG_PILL());
+        p.rect_filled(fill, soft::R, theme::BG_RAISED());
     } else if resp.hovered() && !deleted {
-        p.rect_filled(rect, 0.0, theme::BG_RAISED());
+        p.rect_filled(fill, soft::R, theme::BG_TRACK());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let mid = rect.center().y;
@@ -4994,7 +4501,7 @@ fn centered(ui: &mut Ui, title: &str, body: Option<&str>) {
 fn error_row(ui: &mut Ui, text: &str) {
     Frame::NONE
         .fill(theme::ERROR_WASH())
-        .corner_radius(0)
+        .corner_radius(10)
         .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -5023,7 +4530,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(0)
+        .corner_radius(10)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -5056,7 +4563,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
                     let w = (ui.available_width() - 64.0).max(40.0);
                     Frame::NONE
                         .fill(theme::BG_CODE())
-                        .corner_radius(0)
+                        .corner_radius(10)
                         .inner_margin(Margin::symmetric(8, 4))
                         .show(ui, |ui| {
                             ui.set_max_width(w);
@@ -5069,7 +4576,7 @@ fn card(ui: &mut Ui, warn: bool, title: &str, body: Option<&str>, code: Option<&
                                 .wrap(),
                             );
                         });
-                    if paint::pill(ui, "Copy", PillKind::Ghost, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Copy", PillKind::Ghost, PillSize::Inline).clicked() {
                         ui.ctx().copy_text(c.to_owned());
                     }
                 });
@@ -5092,7 +4599,7 @@ fn item_ui(
         Item::User { text, selection } => {
             Frame::NONE
                 .fill(theme::BG_RAISED())
-                .corner_radius(0)
+                .corner_radius(10)
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -5166,7 +4673,7 @@ fn item_ui(
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     if let Some(t) = title {
-                        paint::micro_label(ui, t, theme::TEXT_MUTED());
+                        soft::micro_label(ui, t, theme::TEXT_MUTED());
                         ui.add_space(4.0);
                     }
                     let md = view.md.entry(i).or_default();
@@ -5183,7 +4690,7 @@ fn item_ui(
                                     Some(_) => PillKind::Disabled,
                                     None => PillKind::Outlined,
                                 };
-                                if paint::pill(ui, c, kind, PillSize::Inline).clicked()
+                                if soft::pill(ui, c, kind, PillSize::Inline).clicked()
                                     && picked.is_none()
                                     && live
                                 {
@@ -5385,7 +4892,7 @@ fn item_menu(
     if !ui.rect_contains_pointer(rect) && !open {
         return;
     }
-    ui.painter().rect_filled(b, 0.0, theme::BG_PILL());
+    ui.painter().rect_filled(b, soft::R, theme::BG_PILL());
     ui.painter().text(
         b.center(),
         egui::Align2::CENTER_CENTER,
@@ -5468,7 +4975,8 @@ fn items_ui(
     }
     area.show_viewport(ui, |ui, viewport| {
         let width = ui.available_width();
-        let inner = (width - 2.0 * PAD).max(40.0);
+        let side = shell::column_side(width);
+        let inner = (width - 2.0 * side).max(40.0);
         let total =
             PAD + view.heights.iter().map(|h| h + gap(*h)).sum::<f32>() + view.cards_h + PAD;
         let (_, rect) = ui.allocate_space(vec2(width, total.max(viewport.height())));
@@ -5484,7 +4992,7 @@ fn items_ui(
             }
             let h = view.heights[i];
             if y + h >= viewport.min.y && y <= viewport.max.y {
-                let min = rect.min + vec2(PAD, y);
+                let min = rect.min + vec2(side, y);
                 let mut child = ui.new_child(
                     UiBuilder::new()
                         .max_rect(Rect::from_min_size(min, vec2(inner, f32::INFINITY)))
@@ -5533,7 +5041,7 @@ fn items_ui(
         let mut child = ui.new_child(
             UiBuilder::new()
                 .max_rect(Rect::from_min_size(
-                    rect.min + vec2(PAD, y),
+                    rect.min + vec2(side, y),
                     vec2(inner, f32::INFINITY),
                 ))
                 .layout(Layout::top_down(Align::Min)),
@@ -5568,14 +5076,14 @@ fn changes_card(
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE()))
-        .corner_radius(0)
+        .corner_radius(10)
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let n = files.len();
             let label = format!("Changes · {n} {}", if n == 1 { "file" } else { "files" });
             ui.horizontal(|ui| {
-                paint::micro_label(ui, &label, theme::TEXT_MUTED());
+                soft::micro_label(ui, &label, theme::TEXT_MUTED());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // ADR 0016: files only; ACP can't rewind the conversation. Only this
                     // thread's own changes, and unclaimed ones the user names on its sheet
@@ -5583,7 +5091,7 @@ fn changes_card(
                     if files
                         .iter()
                         .any(|f| !f.rejected && (f.is_own() || f.unclaimed()))
-                        && paint::pill(ui, "Restore all", PillKind::Ghost, PillSize::Inline)
+                        && soft::pill(ui, "Restore all", PillKind::Ghost, PillSize::Inline)
                             .on_hover_text(
                                 "Put this thread's files back as they were before this turn. \
                                  Files not attributed to it are left unless you choose them \
@@ -5604,7 +5112,7 @@ fn changes_card(
                 if !f.is_own() && !heading {
                     heading = true;
                     ui.add_space(6.0);
-                    paint::micro_label(
+                    soft::micro_label(
                         ui,
                         "Changed during this turn, not attributed",
                         theme::TEXT_MUTED(),
@@ -5682,14 +5190,14 @@ fn change_row(
                 muted(ui, "Rejected");
             } else {
                 if stale {
-                    paint::pill(ui, "Reject file", PillKind::Disabled, PillSize::Inline)
+                    soft::pill(ui, "Reject file", PillKind::Disabled, PillSize::Inline)
                         .on_hover_text("Changed since the agent wrote it");
-                } else if paint::pill(ui, "Reject file", PillKind::Danger, PillSize::Inline)
+                } else if soft::pill(ui, "Reject file", PillKind::Danger, PillSize::Inline)
                     .clicked()
                 {
                     clicks.push(Click::Reject(i, fi));
                 }
-                if paint::pill(ui, "Open", PillKind::Ghost, PillSize::Inline).clicked() {
+                if soft::pill(ui, "Open", PillKind::Ghost, PillSize::Inline).clicked() {
                     let line = crate::diff::hunks(f.before.as_deref().unwrap_or(""), &f.after)
                         .first()
                         .map_or(1, |h| h.after.start + 1);
@@ -5758,13 +5266,7 @@ fn thought(
     clicks: &mut Vec<Click>,
 ) {
     let open = view.open.contains(&i);
-    let label = ui.fonts_mut(|f| {
-        f.layout_job(paint::micro_job(
-            "Thought",
-            theme::TEXT_MUTED(),
-            theme::MICRO_TRACKING,
-        ))
-    });
+    let label = ui.fonts_mut(|f| f.layout_job(soft::job("Thought", theme::TEXT_MUTED())));
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
     let p = ui.painter().clone();
     paint::chevron(
@@ -5862,7 +5364,7 @@ fn diff_rows(
             if *kind == '@'
                 && let Some((item, file, clicks)) = reject.as_mut()
             {
-                let job = paint::micro_job("Reject hunk", theme::ERROR(), theme::MICRO_TRACKING);
+                let job = soft::job("Reject hunk", theme::ERROR());
                 let label = ui.fonts_mut(|f| f.layout_job(job));
                 let b = egui::Rect::from_min_size(
                     pos2(r.right() - label.size().x - 12.0, r.top() + 1.0),
@@ -5897,7 +5399,7 @@ fn tool_card(ui: &mut Ui, view: &mut View, i: usize, call: &ToolCall, clicks: &m
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE()))
-        .corner_radius(0)
+        .corner_radius(10)
         .inner_margin(Margin::symmetric(8, 0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -6061,7 +5563,7 @@ fn tool_content(
             _ => {}
         }
     }
-    if cut && paint::pill(ui, "Show all", PillKind::Ghost, PillSize::Inline).clicked() {
+    if cut && soft::pill(ui, "Show all", PillKind::Ghost, PillSize::Inline).clicked() {
         clicks.push(Click::ShowAll(i));
     }
 }
@@ -6160,11 +5662,11 @@ fn permission(
     Frame::NONE
         .fill(theme::BG_SURFACE())
         .stroke(Stroke::new(1.0, theme::WARN_LINE()))
-        .corner_radius(0)
+        .corner_radius(10)
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            paint::micro_label(ui, "Permission", theme::WARN());
+            soft::micro_label(ui, "Permission", theme::WARN());
             ui.add_space(4.0);
             ui.add(
                 Label::new(
@@ -6206,7 +5708,7 @@ fn permission(
                         }
                         _ => PillKind::Outlined,
                     };
-                    if paint::pill(ui, &o.name, kind, PillSize::Inline).clicked() {
+                    if soft::pill(ui, &o.name, kind, PillSize::Inline).clicked() {
                         clicks.push(Click::Answer(i, o.option_id.0.to_string()));
                     }
                 }

@@ -61,7 +61,7 @@ impl AgentPanel {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.add_space(12.0);
-                        paint::micro_label(ui, "Terminal", theme::TEXT_MUTED());
+                        soft::micro_label(ui, "Terminal", theme::TEXT_MUTED());
                         ui.add(
                             Label::new(
                                 RichText::new(cwd.display().to_string())
@@ -72,18 +72,18 @@ impl AgentPanel {
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(12.0);
-                            if paint::pill(ui, "Close", PillKind::Ghost, PillSize::Inline)
+                            if soft::pill(ui, "Close", PillKind::Ghost, PillSize::Inline)
                                 .on_hover_text("Hide the terminal; its shell keeps running")
                                 .clicked()
                             {
                                 clicks.push(Click::ToggleTerminal);
                             }
-                            if paint::pill(ui, "Restart", PillKind::Ghost, PillSize::Inline)
+                            if soft::pill(ui, "Restart", PillKind::Ghost, PillSize::Inline)
                                 .clicked()
                             {
                                 clicks.push(Click::RestartTerminal);
                             }
-                            if paint::pill(ui, "Send output", PillKind::Outlined, PillSize::Inline)
+                            if soft::pill(ui, "Send output", PillKind::Outlined, PillSize::Inline)
                                 .on_hover_text(
                                     "The terminal's last 200 lines go with the next message",
                                 )

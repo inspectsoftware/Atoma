@@ -112,15 +112,15 @@ impl AgentPanel {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if paint::pill(ui, "Code", PillKind::Ghost, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Code", PillKind::Ghost, PillSize::Inline).clicked() {
                         clicks.push(Click::DiffMode(false));
                     }
-                    if paint::pill(ui, "Back", PillKind::Ghost, PillSize::Inline).clicked()
+                    if soft::pill(ui, "Back", PillKind::Ghost, PillSize::Inline).clicked()
                         && let Some(b) = &self.browser
                     {
                         b.back();
                     }
-                    if paint::pill(ui, "Reload", PillKind::Ghost, PillSize::Inline).clicked()
+                    if soft::pill(ui, "Reload", PillKind::Ghost, PillSize::Inline).clicked()
                         && let Some(b) = &self.browser
                     {
                         b.reload();
@@ -136,7 +136,7 @@ impl AgentPanel {
                     if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         clicks.push(Click::BrowserGo);
                     }
-                    if paint::pill(ui, "Send page", PillKind::Outlined, PillSize::Inline)
+                    if soft::pill(ui, "Send page", PillKind::Outlined, PillSize::Inline)
                         .on_hover_text("The page's address and text go with the next message")
                         .clicked()
                     {

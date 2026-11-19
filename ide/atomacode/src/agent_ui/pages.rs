@@ -57,7 +57,7 @@ impl AgentPanel {
                 );
                 paint::name_input(&edit, "A new to-do");
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                if paint::pill(ui, "Add", PillKind::Primary, PillSize::Inline).clicked() || enter {
+                if soft::pill(ui, "Add", PillKind::Primary, PillSize::Inline).clicked() || enter {
                     clicks.push(Click::Board(BoardClick::AddTodo));
                 }
             });
@@ -82,7 +82,7 @@ impl AgentPanel {
                     ui.columns(columns.len(), |cols| {
                         for (ui, (col, label)) in cols.iter_mut().zip(columns) {
                             let mine: Vec<_> = todos.iter().filter(|(c, _)| *c == col).collect();
-                            paint::micro_label(
+                            soft::micro_label(
                                 ui,
                                 &format!("{label} · {}", mine.len()),
                                 theme::TEXT_MUTED(),
@@ -102,7 +102,7 @@ impl AgentPanel {
                                     ui.horizontal_wrapped(|ui| {
                                         let b = |c| Click::Board(c);
                                         let mut pill = |ui: &mut Ui, label, kind, c| {
-                                            if paint::pill(ui, label, kind, PillSize::Inline)
+                                            if soft::pill(ui, label, kind, PillSize::Inline)
                                                 .clicked()
                                             {
                                                 clicks.push(b(c));
@@ -214,13 +214,8 @@ impl AgentPanel {
                         });
                         ui.checkbox(&mut f.same_thread, "Each run continues the same thread");
                         ui.horizontal(|ui| {
-                            if paint::pill(
-                                ui,
-                                "Add automation",
-                                PillKind::Primary,
-                                PillSize::Inline,
-                            )
-                            .clicked()
+                            if soft::pill(ui, "Add automation", PillKind::Primary, PillSize::Inline)
+                                .clicked()
                             {
                                 clicks.push(Click::Board(BoardClick::AddAutomation));
                             }
@@ -258,7 +253,7 @@ impl AgentPanel {
                             small(ui, &a.prompt);
                             ui.horizontal(|ui| {
                                 let mut pill = |ui: &mut Ui, label: &str, kind, c| {
-                                    if paint::pill(ui, label, kind, PillSize::Inline).clicked() {
+                                    if soft::pill(ui, label, kind, PillSize::Inline).clicked() {
                                         clicks.push(Click::Board(c));
                                     }
                                 };
@@ -439,13 +434,12 @@ impl AgentPanel {
                             }
                             let enter =
                                 edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                            if paint::pill(ui, "Add", PillKind::Primary, PillSize::Inline).clicked()
+                            if soft::pill(ui, "Add", PillKind::Primary, PillSize::Inline).clicked()
                                 || enter
                             {
                                 clicks.push(Click::AddComment);
                             }
-                            if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline)
-                                .clicked()
+                            if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked()
                             {
                                 clicks.push(Click::CancelComment);
                             }
