@@ -865,6 +865,11 @@ impl AgentPanel {
         self.pane.as_ref().map(|(p, _)| p.as_path())
     }
 
+    /// Shows `text` in this window's notice, for what the app did for it (a reject, git).
+    pub fn notify(&mut self, text: &str, error: bool) {
+        self.notice = Some((text.to_owned(), error, Instant::now()));
+    }
+
     /// Keeps the last status message of `events` for the window's footer.
     fn note(&mut self, events: &[PanelEvent]) {
         let last = events.iter().rev().find_map(|e| match e {
@@ -1755,6 +1760,9 @@ fn thread_title(meta: &Meta) -> String {
     }
 }
 
+/// The narrowest the conversation gets beside the Code column or the Environment card.
+const CONVERSATION_MIN: f32 = 420.0;
+
 /// How long the editor tints the lines an agent changed (ADR 0028).
 const LIVE_FOR: Duration = Duration::from_secs(4);
 
@@ -2237,7 +2245,9 @@ impl AgentPanel {
             self.find = Some((q, 0));
             ui.memory_mut(|m| m.request_focus(find_id()));
         }
-        let width = ui.max_rect().width();
+        // What the rail and the Threads column leave: the Code column never takes the
+        // conversation under CONVERSATION_MIN.
+        let width = ui.available_rect_before_wrap().width();
         let split = self.split.is_some();
         // The browser and a thread side by side live in the Code column.
         if self.browser_mode || split {
@@ -2247,8 +2257,8 @@ impl AgentPanel {
             let hairline = Stroke::new(1.0, theme::LINE_HAIRLINE());
             egui::Panel::right("agent-code")
                 .resizable(true)
-                .default_size((width * 0.44).max(300.0))
-                .size_range(280.0..=(width - 320.0).max(280.0))
+                .default_size((width * 0.5).clamp(280.0, (width - CONVERSATION_MIN).max(280.0)))
+                .size_range(280.0..=(width - CONVERSATION_MIN).max(280.0))
                 .show_separator_line(false)
                 .frame(Frame::NONE.fill(theme::BG_CODE()))
                 .show(ui, |ui| {
@@ -2260,7 +2270,7 @@ impl AgentPanel {
                     let r = ui.max_rect();
                     ui.painter().vline(r.left() + 0.5, r.y_range(), hairline);
                 });
-        } else if self.env_open && width >= 780.0 {
+        } else if self.env_open && width >= 300.0 + CONVERSATION_MIN {
             let margin = Margin {
                 left: 0,
                 right: 12,
@@ -3395,6 +3405,13 @@ impl AgentPanel {
             None => (empty, false, false),
         };
         let find = self.find.as_ref().map(|(q, at)| (q.to_lowercase(), *at));
+        // Alt+P pins Find's current match (ADR 0029).
+        if let Some((q, at)) = &find
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, Key::P))
+            && let Some(&m) = find_matches(items, q).get(*at)
+        {
+            clicks.push(Click::PinMessage(m));
+        }
         let pins = self
             .session
             .as_ref()
@@ -3608,7 +3625,29 @@ impl AgentPanel {
                     clicks.push(Click::Login(l));
                 }
             }
-            State::Failed(m) => error_row(ui, &format!("Couldn't start {name}: {m}")),
+            State::Failed(m) => {
+                // The turn's own error line may say it already.
+                let said = matches!(s.thread.items.last(), Some(Item::Error { text }) if text == m);
+                if !said {
+                    error_row(ui, &format!("Couldn't start {name}: {m}"));
+                }
+                card(
+                    ui,
+                    false,
+                    &format!("{name} didn't start"),
+                    Some(&format!(
+                        "Check that {name} is installed and logged in, then Restart. Its own \
+                         messages are in the main window, Output › {name}."
+                    )),
+                    None,
+                );
+                if soft::pill(ui, "Restart", PillKind::Outlined, PillSize::Inline)
+                    .on_hover_text("Start the agent again for this thread")
+                    .clicked()
+                {
+                    clicks.push(Click::Restart);
+                }
+            }
             State::Exited(status) => {
                 error_row(
                     ui,
@@ -4824,12 +4863,16 @@ fn worked_row(
         } else {
             "Show the steps"
         });
+    if r.has_focus() {
+        paint::focus_ring(ui.painter(), r.rect.expand(2.0), soft::R);
+    }
     if r.clicked() {
         clicks.push(Click::ToggleTurn(user));
     }
 }
 
 /// A message's `···` menu (ADR 0025): copy, edit and resend, fork, revert to here.
+#[expect(clippy::too_many_arguments, reason = "one message's menu inputs")]
 fn item_menu(
     ui: &mut Ui,
     rect: Rect,
@@ -4837,6 +4880,7 @@ fn item_menu(
     item: &Item,
     running: bool,
     pinned: bool,
+    current: bool,
     clicks: &mut Vec<Click>,
 ) {
     let user = matches!(item, Item::User { .. });
@@ -4847,12 +4891,16 @@ fn item_menu(
     let id = Id::unique(("agent-item-menu", i));
     let resp = ui
         .interact(b, id, Sense::click())
-        .on_hover_text("Copy, fork, edit and resend…");
+        .on_hover_text("Copy, quote, pin, fork, edit and resend, revert…");
+    paint::named(&resp, egui::Role::Button, "Message menu", true);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    if !ui.rect_contains_pointer(rect) && !open {
+    if !ui.rect_contains_pointer(rect) && !open && !resp.has_focus() && !current {
         return;
     }
     ui.painter().rect_filled(b, soft::R, theme::BG_PILL());
+    if resp.has_focus() {
+        paint::focus_ring(ui.painter(), b, soft::R);
+    }
     ui.painter().text(
         b.center(),
         egui::Align2::CENTER_CENTER,
@@ -4988,7 +5036,17 @@ fn items_ui(
                     ui.painter().rect_filled(bar, 0.0, colour);
                 }
                 if opts.menu && !matches!(fold[i], Fold::Head { open: false, .. }) {
-                    item_menu(ui, drawn, i, item, running, opts.pins.contains(&i), clicks);
+                    let pinned = opts.pins.contains(&i);
+                    item_menu(
+                        ui,
+                        drawn,
+                        i,
+                        item,
+                        running,
+                        pinned,
+                        current == Some(i),
+                        clicks,
+                    );
                 }
                 let measured = drawn.height();
                 if (measured - h).abs() > 0.5 {
@@ -5135,7 +5193,20 @@ fn change_row(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (r, resp) = ui.allocate_exact_size(vec2(12.0, 24.0), Sense::click());
+        paint::named(
+            &resp,
+            egui::Role::Button,
+            if open {
+                "Hide the diff"
+            } else {
+                "Show the diff"
+            },
+            true,
+        );
         paint::chevron(ui.painter(), r.center(), open, theme::TEXT_GUTTER());
+        if resp.has_focus() {
+            paint::focus_ring(ui.painter(), r.expand(2.0), soft::R);
+        }
         if resp.clicked() {
             clicks.push(Click::ToggleFile(i, fi));
         }
@@ -5228,7 +5299,20 @@ fn thought(
     let open = view.open.contains(&i);
     let label = ui.fonts_mut(|f| f.layout_job(soft::job("Thought", theme::TEXT_MUTED())));
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+    paint::named(
+        &resp,
+        egui::Role::Button,
+        if open {
+            "Hide the thought"
+        } else {
+            "Show the thought"
+        },
+        true,
+    );
     let p = ui.painter().clone();
+    if resp.has_focus() {
+        paint::focus_ring(&p, rect, soft::R);
+    }
     paint::chevron(
         &p,
         pos2(rect.left() + 4.0, rect.center().y),

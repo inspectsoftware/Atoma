@@ -85,7 +85,8 @@ impl AgentPanel {
                             }
                             if soft::pill(ui, "Send output", PillKind::Outlined, PillSize::Inline)
                                 .on_hover_text(
-                                    "The terminal's last 200 lines go with the next message",
+                                    "The terminal's last 200 lines go with the next message \
+                                     (Ctrl+Shift+Enter, also from the shell)",
                                 )
                                 .clicked()
                             {
@@ -122,6 +123,12 @@ impl AgentPanel {
                         }
                     }
                 }
+                // Taken before the shell sees it, which keeps Tab and the arrows.
+                if ui.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, Key::Enter)
+                }) {
+                    clicks.push(Click::SendTermOutput);
+                }
                 let rect = ui.available_rect_before_wrap();
                 // The terminal paints into the rect without taking it: taken here, or the
                 // panel is only as tall as its header and a drag of its edge snaps back.
@@ -143,7 +150,14 @@ impl AgentPanel {
     pub(super) fn term_click(&mut self, c: &Click, out: &mut Vec<PanelEvent>) {
         let key = self.term_key().map(|(k, _)| k).unwrap_or_default();
         match c {
-            Click::ToggleTerminal => self.term_open = !self.term_open,
+            Click::ToggleTerminal => {
+                self.term_open = !self.term_open;
+                if self.term_open
+                    && let Some(t) = self.terms.get_mut(&key)
+                {
+                    t.request_focus();
+                }
+            }
             Click::RestartTerminal => {
                 self.terms.remove(&key);
             }

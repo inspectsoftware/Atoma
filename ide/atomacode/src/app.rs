@@ -267,6 +267,8 @@ pub struct App {
     /// it opens with, and its size now, for the session.
     agent: AgentPanel,
     show_agent: bool,
+    /// When the agent window last asked for a git action, whose result it shows too.
+    agent_git_at: Option<Instant>,
     agent_open: [f32; 2],
     agent_size: [f32; 2],
     /// Bring the agent window, or the main one, to the front on the next frame.
@@ -464,6 +466,7 @@ impl App {
             channel: 0,
             agent: AgentPanel::new(),
             show_agent: false,
+            agent_git_at: None,
             agent_open: AGENT_WINDOW,
             agent_size: AGENT_WINDOW,
             agent_front: false,
@@ -1198,6 +1201,12 @@ impl App {
                     {
                         f.scm.committed();
                     }
+                    let asked = self
+                        .agent_git_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+                    if asked && self.show_agent {
+                        self.agent.notify(&text, error);
+                    }
                     self.set_status(text, error);
                 }
                 crate::git::GitEvent::Log(text) => {
@@ -1768,7 +1777,12 @@ impl App {
                     let ev = self.agent.reject_hunk(item, file, hunk, &mut self.editors);
                     self.panel_events(ev);
                 }
-                PanelEvent::Status(text, error) => self.set_status(text, error),
+                PanelEvent::Status(text, error) => {
+                    if self.show_agent {
+                        self.agent.notify(&text, error);
+                    }
+                    self.set_status(text, error);
+                }
                 PanelEvent::AskTrust => {
                     self.ask_trust = true;
                     self.main_front = true;
@@ -5494,7 +5508,17 @@ impl App {
     }
 
     /// The agent window's Git menu (ADR 0025), on the folder's git.
+    /// A status for something the agent window asked for: there and in the status bar.
+    fn agent_status(&mut self, text: &str, error: bool) {
+        if self.show_agent {
+            self.agent.notify(text, error);
+        }
+        self.set_status(text.to_owned(), error);
+    }
+
     fn agent_git(&mut self, ask: crate::agent_ui::GitAsk) {
+        // Git answers later: its result goes to the agent window too, for a while.
+        self.agent_git_at = Some(Instant::now());
         use crate::agent_ui::GitAsk;
         use crate::git::Remote;
         if ask == GitAsk::PullRequest {
@@ -5507,7 +5531,7 @@ impl App {
             return;
         };
         if f.git.root.is_none() {
-            self.set_status("This folder isn't in a git repository", true);
+            self.agent_status("This folder isn't in a git repository", true);
             return;
         }
         match ask {
@@ -5520,20 +5544,20 @@ impl App {
                     .map(|c| c.path.clone())
                     .collect();
                 if paths.is_empty() {
-                    self.set_status("Nothing to commit", false);
+                    self.agent_status("Nothing to commit", false);
                     return;
                 }
                 f.git.stage(paths);
                 f.git.commit(message, false);
-                self.set_status("Committing…", false);
+                self.agent_status("Committing…", false);
             }
             GitAsk::Push => {
                 f.git.remote(Remote::Push);
-                self.set_status("Talking to the remote…", false);
+                self.agent_status("Pushing…", false);
             }
             GitAsk::Pull => {
                 f.git.remote(Remote::Pull);
-                self.set_status("Talking to the remote…", false);
+                self.agent_status("Pulling…", false);
             }
             GitAsk::PullRequest => {}
         }
