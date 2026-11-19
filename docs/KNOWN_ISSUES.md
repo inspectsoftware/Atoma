@@ -463,3 +463,14 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Search in the Tasks column looks at titles, agents and states,** not inside threads that aren't open.
 - **Commit all stages every change in the folder,** not only the thread's. A worktree thread's changes reach the folder's git after Apply to folder.
 - **No OS notification:** a thread that needs you flashes the taskbar button only.
+
+## AtomaCode agent window, the rest of Claude Code+ (ADR 0026)
+
+- **Remote access is plain HTTP.** Anyone who can watch the network can read the address's token. No HTTPS, no QR code.
+- **Computer use sees the primary monitor only,** and App Snap pictures a window as it shows on the screen: whatever covers it shows too.
+- **The browser is a native view over the agent window,** found by the window's title. egui menus and sheets can't draw over it, and it hides on the other pages. It needs WebView2, which Windows 10 and 11 have through Edge.
+- **Toasts need the installed shortcut** (its AppUserModelID). A build run from `target` flashes the taskbar only.
+- **Auto-fix CI reads GitHub every 2 minutes** while one is on, and only while Atoma Code is open on the folder.
+- **Usage shows what each agent reported** for its session; an agent that reports no cost shows a dash, and a reloaded session may start its count again.
+- **Today's recap shows the last answer only for live threads;** earlier ones show their title.
+

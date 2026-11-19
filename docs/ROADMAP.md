@@ -355,6 +355,7 @@ efs/atomacode/...), with a one-time warning; restore is files only.
 - **Before code:** a design-spec section and an ADR (it changes ADR 0008's right dock and ADR 0010's panel), for the owner's review.
 - **It also takes the agent panel's open gaps:** deleting threads, removing old worktrees, pasting an image, `@symbol`.
 - **Claude Code+'s features,** added by the owner on 2026-11-19 (ADR 0025): search, pin, archive, rename; folded turns, find, fork, edit and resend, side chats, revert to a message; drafts, attachments, a pasted image, the queue; the Diff with review comments and git from the window; side by side; goals; the Board; automations. **Status:** built on 2026-11-19 (STATUS); the layout waits for the owner's review.
+- **The rest of Claude Code+,** added by the owner on 2026-11-19 (ADR 0026): the terminal, snooze, tabs, search inside threads, pins, handoff, resume; Inbox, Usage, GitHub with CI auto-fix, All folders; agent tools and hubs; keep-awake and notifications; computer use and App Snap; the browser; remote access. **Status:** built on 2026-11-19 (STATUS).
 - **Then** the run with real agents (`docs/RELEASE_CHECKLIST.md` §3).
 
 ### M18: the Extensions page, the Settings window and Run for more languages (added by the owner on 2026-11-15)
