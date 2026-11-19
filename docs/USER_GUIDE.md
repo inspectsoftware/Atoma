@@ -321,7 +321,7 @@ The agents have a window of their own. **AGENT** in the header, or Ctrl+Alt+B, o
 - **The conversation** (middle) is the thread you picked.
 - **Code** (right) lists the files the thread changed. Pick one to read it and edit it there: it is the same file as in the main window, so an edit in one is in the other. The bars in its gutter mark the lines the thread changed. **Save**, or Ctrl+S, saves it. **Open in editor** shows it in the main window, where completion and the other language help are.
 - **Mentions:** in a message, `@path/to/file.luau` (or `@file.luau:12`) sends a file, `@problems` sends the diagnostics, and `@selection` the editor's selection. Drop or paste an image to send it to agents that take images.
-- **Commands and options:** `/` lists the agent's own commands. The chips next to the mode chip are its options, such as the model.
+- **Commands and options:** `/` lists the agent's own commands. Under the message box, the mode chip is at the left and the agent's options, such as the model, are at the right beside the agent's name. They show once the agent has started: at once for a new thread in a folder you trust, and with your first message otherwise.
 - **Queue:** a message sent while the agent works waits for the turn to end.
 - **Live edits:** when an agent writes to a file, the lines it changed light up in the editor for a few seconds, in the main window and in the agent window. Turn **Follow** on to have the editor open each file as the agent writes to it.
 - **Follow** (under **+** in the message box) shows what the agent's tools point at in the Code column.

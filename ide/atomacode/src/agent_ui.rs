@@ -1067,7 +1067,9 @@ impl AgentPanel {
         let draft = std::mem::take(&mut self.composer);
         s.thread.edit_meta(|m| m.draft = draft);
         self.find = None;
-        if s.is_live() {
+        // A thread nothing was said in isn't kept running: its agent started with it only
+        // to offer its mode and options.
+        if s.is_live() && !s.thread.items.is_empty() {
             let view = std::mem::take(&mut self.view);
             self.parked.push(Parked {
                 session: s,
@@ -1561,6 +1563,36 @@ impl AgentPanel {
             self.images.clear();
             self.stopping = false;
             self.sent_extras();
+        }
+    }
+
+    /// Starts a new thread's agent as the thread is shown, so its mode and its options (the
+    /// model) can be picked before the first message. Only in a trusted folder: an agent
+    /// reads the folder's own configuration as it starts. Only an agent found ready, and
+    /// once: a start that fails is left to `Send`.
+    fn start_early(&mut self, ctx: &egui::Context, out: &mut Vec<PanelEvent>) {
+        if !self.trusted || self.folder.is_none() || self.not_ready.is_some() {
+            return;
+        }
+        let i = self
+            .agents
+            .list
+            .iter()
+            .position(|a| a.id == self.agent_id());
+        if !matches!(i.and_then(|i| self.ready.get(i)), Some(Ok(()))) {
+            return;
+        }
+        if self.session.is_none() {
+            let (id, focus) = (self.current.clone(), self.focus);
+            self.new_thread(&id, out);
+            self.focus = focus;
+        }
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.is_live() && s.thread.items.is_empty() && s.state == State::Idle)
+        {
+            self.start(ctx);
         }
     }
 
@@ -2197,6 +2229,7 @@ impl AgentPanel {
             self.note(&out);
             return out;
         }
+        self.start_early(ui.ctx(), &mut out);
         // Ctrl+F looks through the shown thread (ADR 0025).
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
             let q = self.find.take().map(|(q, _)| q).unwrap_or_default();
@@ -6371,6 +6404,28 @@ mod tests {
         assert_eq!(usage_text(&UsageUpdate::new(900, 8_000)), "900 / 8k");
     }
 
+    /// A live thread nothing was said in isn't kept in the background; one with a message is.
+    #[test]
+    fn park_keeps_only_threads_that_were_used() {
+        let folder = temp_folder("panel-park");
+        let mut e = Editors::new();
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        let mut p = panel_with(&folder, s);
+        let mut out = Vec::new();
+        p.park(&mut out);
+        assert!(p.parked.is_empty() && p.session.is_none());
+        let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
+        p.session = Some(s);
+        p.session.as_mut().unwrap().prompt("stream a shown", None);
+        pump(&mut p, &mut e, turn_done);
+        p.park(&mut out);
+        assert_eq!(p.parked.len(), 1);
+        // An untrusted folder, or an agent not found ready, starts nothing early.
+        let ctx = Context::default();
+        p.start_early(&ctx, &mut out);
+        assert!(p.session.is_none());
+    }
+
     /// Roadmap M11: four live threads at once, each with its own agent and transcript; the
     /// background ones get a badge when they finish; one agent killed leaves the others
     /// running.
@@ -6382,9 +6437,13 @@ mod tests {
         let mut p = panel_with(&folder, s);
         for _ in 0..3 {
             let (s, _) = connect(Fake::default(), &folder, start_at(&folder), false);
-            let mut out = Vec::new();
-            p.park(&mut out);
-            p.session = Some(s);
+            // Put there by hand: `park` doesn't keep a thread nothing was said in.
+            let session = p.session.replace(s).unwrap();
+            p.parked.push(Parked {
+                session,
+                view: View::default(),
+                attention: None,
+            });
         }
         assert_eq!(p.parked.len(), 3);
         let all_done = |p: &AgentPanel| {
