@@ -280,6 +280,8 @@ pub struct App {
     confirm_revert: Option<(usize, usize, usize)>,
     /// A background thread wants the user: flash the taskbar if no window has the focus.
     want_attention: bool,
+    /// All folders' click: the folder to open next frame, and the thread to show in it.
+    open_thread_in: Option<(PathBuf, PathBuf)>,
     /// The worktree strip's Remove confirmation while open: the thread it asks about, the
     /// files not applied yet, and whether Apply to folder ran before.
     confirm_worktree: Option<(String, usize, bool)>,
@@ -467,6 +469,7 @@ impl App {
             confirm_thread: None,
             confirm_revert: None,
             want_attention: false,
+            open_thread_in: None,
             confirm_worktree: None,
             icon: std::sync::Arc::new(
                 eframe::icon_data::from_png_bytes(crate::ICON).unwrap_or_default(),
@@ -1747,6 +1750,9 @@ impl App {
                     self.confirm_revert = Some((item, turns, files));
                 }
                 PanelEvent::Attention => self.want_attention = true,
+                PanelEvent::OpenFolder { folder, thread } => {
+                    self.open_thread_in = Some((folder, thread));
+                }
                 PanelEvent::Git(ask) => self.agent_git(ask),
                 PanelEvent::ConfirmRemoveWorktree {
                     thread,
@@ -6044,6 +6050,16 @@ impl eframe::App for App {
         self.panel_events(ev);
         let ev = self.agent.tick(&ctx);
         self.panel_events(ev);
+        if let Some((folder, thread)) = self.open_thread_in.take() {
+            let want = clean_canonical(&folder);
+            self.open_folder(folder, &ctx);
+            // Only once that folder is open: open_folder refuses with unsaved files.
+            if want.is_some() && self.folder.as_ref().map(|f| f.root.clone()) == want {
+                self.agent.refresh_threads();
+                let ev = self.agent.resume(&thread);
+                self.panel_events(ev);
+            }
+        }
         if std::mem::take(&mut self.want_attention) {
             let agents = egui::ViewportId::from_hash_of("agents");
             let focused = ctx.input(|i| i.viewport().focused == Some(true))

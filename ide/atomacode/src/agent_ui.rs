@@ -119,6 +119,8 @@ pub enum PanelEvent {
     /// A background thread wants the user while neither window has the focus: flash the
     /// taskbar.
     Attention,
+    /// Open `folder` in Atoma Code, then show the thread kept in `thread` (ADR 0026).
+    OpenFolder { folder: PathBuf, thread: PathBuf },
 }
 
 /// Per-thread drawing state, dropped when another thread is shown.
@@ -227,6 +229,7 @@ pub enum Page {
     Inbox,
     Usage,
     GitHub,
+    Folders,
 }
 
 /// What the window's Git menu asks the main window's git to do (ADR 0025).
@@ -327,6 +330,9 @@ enum Click {
     GhSend(String, bool),
     /// Auto-fix CI on pull request `.0`, on or off.
     GhAutofix(u64),
+    FoldersRefresh,
+    /// Open folder `.0`, then the thread kept in `.1`.
+    OtherFolder(PathBuf, PathBuf),
     Answer(usize, String),
     Toggle(usize),
     ShowAll(usize),
@@ -531,6 +537,9 @@ pub struct AgentPanel {
     gh_rx: Option<std::sync::mpsc::Receiver<Result<crate::github::Inbox, String>>>,
     gh_error: Option<String>,
     gh_at: Option<Instant>,
+    /// The All folders page's list, read when it opens.
+    #[expect(clippy::type_complexity, reason = "folders and their threads")]
+    folders: Option<Vec<(PathBuf, Vec<(PathBuf, Meta)>)>>,
 }
 
 /// The Automations page's form.
@@ -552,6 +561,7 @@ const GOAL_MET: &str = "GOAL MET";
 /// The biggest image a message takes.
 const IMAGE_MAX: usize = 8 * 1024 * 1024;
 
+mod folders;
 mod github_ui;
 mod inbox;
 mod more;
@@ -770,6 +780,7 @@ impl AgentPanel {
             gh_rx: None,
             gh_error: None,
             gh_at: None,
+            folders: None,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
@@ -1807,6 +1818,7 @@ impl AgentPanel {
                 (Page::Automations, "Automations"),
                 (Page::GitHub, "GitHub"),
                 (Page::Usage, "Usage"),
+                (Page::Folders, "All folders"),
             ];
             let on = more.iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l);
             let style = ChipStyle {
@@ -2384,6 +2396,7 @@ impl AgentPanel {
                             Page::Inbox => self.inbox_page(ui, &mut clicks),
                             Page::Usage => self.usage_page(ui),
                             Page::GitHub => self.github_page(ui, &mut clicks),
+                            Page::Folders => self.folders_page(ui, &mut clicks),
                             _ => self.automations_page(ui, &mut clicks),
                         }
                     }
@@ -2626,6 +2639,9 @@ impl AgentPanel {
             }
             Click::Page(page) => {
                 self.page = page;
+                if page == Page::Folders {
+                    self.folders = None;
+                }
                 if page == Page::GitHub && self.gh.is_none() {
                     self.gh_refresh(ctx, out);
                 }
@@ -2882,6 +2898,10 @@ impl AgentPanel {
                 self.send(ctx, editors, out);
             }
             Click::GhRefresh => self.gh_refresh(ctx, out),
+            Click::FoldersRefresh => self.folders = None,
+            Click::OtherFolder(folder, thread) => {
+                out.push(PanelEvent::OpenFolder { folder, thread });
+            }
             Click::GhSend(text, send) => {
                 let agent = self.current.clone();
                 self.page = Page::Chat;
@@ -7661,5 +7681,37 @@ mod tests {
             .is_err()
         );
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// ADR 0026: All folders lists every folder's threads; one of another folder asks the
+    /// app to open that folder.
+    #[test]
+    fn all_folders_lists_each_folders_threads() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let (a, b) = (temp_folder("fold-a"), temp_folder("fold-b"));
+        let state = a.join("state");
+        for f in [&a, &b] {
+            let mut t = finished_turn(f, Some(&threads_dir(&state, f)));
+            t.flush().unwrap();
+        }
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(a.clone()), Some(state));
+        let all = p.all_folders();
+        assert_eq!(all.len(), 2);
+        let (other, threads) = all.iter().find(|(f, _)| *f == b).unwrap();
+        let mut e = Editors::new();
+        let mut out = Vec::new();
+        p.apply(Click::Page(Page::Folders), &ctx, &mut e, &mut out);
+        window(&ctx, &mut p, &mut e);
+        p.apply(
+            Click::OtherFolder(other.clone(), threads[0].0.clone()),
+            &ctx,
+            &mut e,
+            &mut out,
+        );
+        assert!(matches!(out.last(), Some(PanelEvent::OpenFolder { folder, .. }) if *folder == b));
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&b);
     }
 }
