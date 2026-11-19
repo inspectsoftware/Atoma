@@ -5231,6 +5231,21 @@ impl App {
         if close {
             self.close_agent_window();
         }
+        // eframe runs this frame, and so the agent window, only while the main window or a
+        // window drawn from it counts as shown, and it reads whether a drawn window is
+        // minimized only when it draws it. So with both minimized (Win+D) and only the
+        // agent window brought back, nothing ran again: the window stayed as it was and
+        // couldn't be closed. A window that is never shown or minimized keeps the frame
+        // running; it is 1 by 1, not in the taskbar, and there only with the agent window.
+        let keep = egui::ViewportId::from_hash_of("agents-keep-running");
+        let hidden = egui::ViewportBuilder::default()
+            .with_title("Atoma Code")
+            .with_visible(false)
+            .with_taskbar(false)
+            .with_decorations(false)
+            .with_active(false)
+            .with_inner_size([1.0, 1.0]);
+        ctx.show_viewport_immediate(keep, hidden, |_, _| {});
     }
 
     /// The Settings panel (§4.36, ADR 0023, amended 2026-11-15): over the main window, the

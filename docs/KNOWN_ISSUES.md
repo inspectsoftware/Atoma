@@ -474,3 +474,6 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **Usage shows what each agent reported** for its session; an agent that reports no cost shows a dash, and a reloaded session may start its count again.
 - **Today's recap shows the last answer only for live threads;** earlier ones show their title.
 
+## The agent window needs a hidden helper window (eframe 0.37)
+
+eframe draws an immediate viewport only from its parent's frame, and skips that frame when the parent and every viewport drawn from it count as hidden. It learns that a drawn viewport is no longer minimized only by drawing it, so two minimized windows never start again when only the child is restored. `App::agent_window` keeps a 1 by 1 window that is never shown to hold the frame open. Take it out when eframe refreshes its viewports' state before that check; not reported upstream yet.
