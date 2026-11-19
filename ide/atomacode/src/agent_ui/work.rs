@@ -305,6 +305,12 @@ impl AgentPanel {
                 text,
             });
         }
+        if let Some(text) = &self.page_text {
+            out.push(acp::Attachment::Text {
+                label: "The page open in my browser (its address, title and text, as JSON)".into(),
+                text: text.clone(),
+            });
+        }
         if let Some(text) = &self.term_text {
             out.push(acp::Attachment::Text {
                 label: "My terminal's screen".into(),
@@ -329,6 +335,7 @@ impl AgentPanel {
         self.files.clear();
         self.comments.clear();
         self.term_text = None;
+        self.page_text = None;
         if let Some(s) = &mut self.session {
             s.thread.edit_meta(|m| m.seed = None);
         }

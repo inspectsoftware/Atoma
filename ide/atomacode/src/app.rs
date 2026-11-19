@@ -2921,6 +2921,14 @@ impl App {
         let Some(server) = &self.mcp else { return };
         let queries: Vec<crate::mcp::Query> = server.queries().collect();
         for q in queries {
+            // The browser's tools answer once the page has (ADR 0026).
+            if crate::agent_ui::BROWSER_TOOLS.contains(&q.tool.as_str()) {
+                if !self.show_agent {
+                    self.open_agent_window();
+                }
+                self.agent.browser_tool(&q.tool, &q.args, q.reply);
+                continue;
+            }
             // The agent window's tools (ADR 0026) know which thread asks.
             let answer = if crate::agent_ui::AGENT_TOOLS.contains(&q.tool.as_str()) {
                 self.agent.mcp_tool(&q.tool, &q.args, &q.caller, ctx)
@@ -5175,6 +5183,8 @@ impl App {
     /// Closes the agent window. Its agents keep running; a question it was asking goes.
     fn close_agent_window(&mut self) {
         self.show_agent = false;
+        // The browser's view lives in that window.
+        self.agent.drop_browser();
         self.confirm_reject = None;
         self.confirm_thread = None;
         self.confirm_revert = None;
@@ -5186,7 +5196,7 @@ impl App {
     fn agent_window(&mut self, ctx: &egui::Context) {
         let id = egui::ViewportId::from_hash_of("agents");
         let builder = egui::ViewportBuilder::default()
-            .with_title("Atoma Code Agents")
+            .with_title(crate::agent_ui::AGENT_WINDOW_TITLE)
             .with_inner_size(self.agent_open)
             .with_min_inner_size(AGENT_WINDOW_MIN)
             .with_icon(self.icon.clone());

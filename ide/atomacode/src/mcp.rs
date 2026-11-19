@@ -110,6 +110,35 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "browser_open",
+            "description": "Open an address in Atoma Code's browser, in the agent window (its own profile: none of the user's logins). For previews: localhost:3000 and the like.",
+            "inputSchema": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}
+        },
+        {
+            "name": "browser_read",
+            "description": "The browser's page: address, title and text (up to 40,000 characters), as JSON.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "browser_click",
+            "description": "Click the first element of the browser's page a CSS selector matches.",
+            "inputSchema": {"type": "object", "properties": {"selector": {"type": "string"}}, "required": ["selector"]}
+        },
+        {
+            "name": "browser_type",
+            "description": "Type text into the first field of the browser's page a CSS selector matches.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"selector": {"type": "string"}, "text": {"type": "string"}},
+                "required": ["selector", "text"]
+            }
+        },
+        {
+            "name": "browser_run",
+            "description": "Run JavaScript in the browser's page and get its value back as text.",
+            "inputSchema": {"type": "object", "properties": {"script": {"type": "string"}}, "required": ["script"]}
+        },
+        {
             "name": "computer_screenshot",
             "description": "A picture of the user's screen (computer use; only when the user turned it on for this thread in Atoma Code). Coordinates for the other computer_ tools are in this picture's pixels.",
             "inputSchema": {"type": "object", "properties": {}}
@@ -445,6 +474,11 @@ mod tests {
                 "thread_send",
                 "todo_add",
                 "show_visual",
+                "browser_open",
+                "browser_read",
+                "browser_click",
+                "browser_type",
+                "browser_run",
                 "computer_screenshot",
                 "computer_click",
                 "computer_type",

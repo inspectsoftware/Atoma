@@ -333,6 +333,10 @@ enum Click {
     GhAutofix(u64),
     FoldersRefresh,
     RemoteToggle,
+    BrowserMode,
+    BrowserGo,
+    SendPage,
+    DropPage,
     /// Computer use for the shown thread, on or off.
     ToggleComputer,
     /// App Snap: a picture of this window (`None`: the whole screen) for the next message.
@@ -543,6 +547,16 @@ pub struct AgentPanel {
     gh_rx: Option<std::sync::mpsc::Receiver<Result<crate::github::Inbox, String>>>,
     gh_error: Option<String>,
     gh_at: Option<Instant>,
+    /// The Code column's browser (ADR 0026): the view, shown instead of the code, the
+    /// address being typed, one to open once the view exists, whether it was laid out this
+    /// frame, and `Send page`'s text and its answer under way.
+    browser: Option<crate::browser::Browser>,
+    browser_mode: bool,
+    browser_url: String,
+    browser_pending: Option<String>,
+    browser_drawn: bool,
+    page_text: Option<String>,
+    page_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Remote access's server while it is on (ADR 0026).
     remote: Option<crate::remote::Server>,
     /// Computer use: each thread's last screenshot scale (ADR 0026).
@@ -571,6 +585,7 @@ const GOAL_MET: &str = "GOAL MET";
 /// The biggest image a message takes.
 const IMAGE_MAX: usize = 8 * 1024 * 1024;
 
+mod browser_ui;
 mod folders;
 mod github_ui;
 mod inbox;
@@ -581,6 +596,7 @@ mod term;
 mod tools;
 mod work;
 
+pub use browser_ui::{AGENT_WINDOW_TITLE, BROWSER_TOOLS};
 pub use tools::AGENT_TOOLS;
 
 /// The pane's gutter marks follow the text once it has rested this long.
@@ -794,6 +810,13 @@ impl AgentPanel {
             folders: None,
             shot_scale: HashMap::new(),
             remote: None,
+            browser: None,
+            browser_mode: false,
+            browser_url: String::new(),
+            browser_pending: None,
+            browser_drawn: false,
+            page_text: None,
+            page_rx: None,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
@@ -980,6 +1003,7 @@ impl AgentPanel {
         self.gh_at = None;
         self.terms.clear();
         self.term_text = None;
+        self.page_text = None;
         self.files.clear();
         self.comments.clear();
         self.board = crate::board::Board::default();
@@ -2155,7 +2179,17 @@ impl AgentPanel {
 
     /// The Code column (§4.35, ADR 0022 decision 4): the files the thread changed, and the
     /// picked one in a second view of the editor's own buffer.
-    fn code(&mut self, ui: &mut Ui, editors: &mut Editors, clicks: &mut Vec<Click>) {
+    fn code(
+        &mut self,
+        ui: &mut Ui,
+        editors: &mut Editors,
+        clicks: &mut Vec<Click>,
+        out: &mut Vec<PanelEvent>,
+    ) {
+        if self.browser_mode {
+            self.browser_pane(ui, clicks, out);
+            return;
+        }
         let items: &[Item] = self.session.as_ref().map_or(&[], |s| &s.thread.items);
         if self.view.changed.0 != items.len() || items.is_empty() {
             self.view.changed = (items.len(), changed_files(items));
@@ -2178,6 +2212,15 @@ impl AgentPanel {
                     ui.add_space(12.0);
                     let Some(path) = &shown else {
                         paint::micro_label(ui, "Code", theme::TEXT_MUTED());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(12.0);
+                            if paint::pill(ui, "Browser", PillKind::Ghost, PillSize::Inline)
+                                .on_hover_text("A browser for previews, which agents can use too")
+                                .clicked()
+                            {
+                                clicks.push(Click::BrowserMode);
+                            }
+                        });
                         return;
                     };
                     let dirty = editors.bufs.iter().any(|b| &b.path == path && b.dirty);
@@ -2202,6 +2245,12 @@ impl AgentPanel {
                         } else {
                             (PillKind::Outlined, PillKind::Ghost)
                         };
+                        if paint::pill(ui, "Browser", PillKind::Ghost, PillSize::Inline)
+                            .on_hover_text("A browser for previews, which agents can use too")
+                            .clicked()
+                        {
+                            clicks.push(Click::BrowserMode);
+                        }
                         if paint::pill(ui, "Diff", diff, PillSize::Inline)
                             .on_hover_text("What the thread changed in this file; click a line to comment on it")
                             .clicked()
@@ -2357,6 +2406,8 @@ impl AgentPanel {
     /// the last status message.
     pub fn window(&mut self, ui: &mut Ui, editors: &mut Editors) -> Vec<PanelEvent> {
         let mut out = Vec::new();
+        self.browser_drawn = false;
+        self.poll_page(&mut out);
         let mut clicks = Vec::new();
         let hairline = Stroke::new(1.0, theme::LINE_HAIRLINE());
         egui::Panel::bottom("agent-notice")
@@ -2457,7 +2508,7 @@ impl AgentPanel {
                 if split {
                     self.split_pane(ui, &mut clicks);
                 } else {
-                    self.code(ui, editors, &mut clicks);
+                    self.code(ui, editors, &mut clicks, &mut out);
                 }
                 let r = ui.max_rect();
                 ui.painter().vline(r.left() + 0.5, r.y_range(), hairline);
@@ -2470,6 +2521,12 @@ impl AgentPanel {
         let ctx = ui.ctx().clone();
         for click in clicks {
             self.apply(click, &ctx, editors, &mut out);
+        }
+        // Not laid out this frame (another page, side by side): the view hides.
+        if !self.browser_drawn
+            && let Some(b) = &mut self.browser
+        {
+            b.hide();
         }
         self.note(&out);
         out
@@ -2769,7 +2826,10 @@ impl AgentPanel {
                 }
             }
             Click::ClearComments => self.comments.clear(),
-            Click::DiffMode(on) => self.diff_mode = on,
+            Click::DiffMode(on) => {
+                self.diff_mode = on;
+                self.browser_mode = false;
+            }
             Click::DiffAll(on) => self.diff_all = on,
             Click::Comment(path, line) => self.commenting = Some((path, line, String::new())),
             Click::CancelComment => self.commenting = None,
@@ -2931,6 +2991,10 @@ impl AgentPanel {
             Click::GhRefresh => self.gh_refresh(ctx, out),
             Click::FoldersRefresh => self.folders = None,
             Click::RemoteToggle => self.remote_toggle(ctx, out),
+            c @ (Click::BrowserMode | Click::BrowserGo | Click::SendPage) => {
+                self.browser_click(c, out)
+            }
+            Click::DropPage => self.page_text = None,
             Click::ToggleComputer => {
                 if let Some(s) = &mut self.session {
                     s.thread.edit_meta(|m| m.computer = !m.computer);
@@ -4508,6 +4572,21 @@ impl AgentPanel {
                 {
                     clicks.push(Click::ClearComments);
                 }
+            }
+            if self.page_text.is_some()
+                && paint::chip(
+                    ui,
+                    22.0,
+                    chip_style,
+                    ChipGlyph::Dot(theme::ACCENT()),
+                    "Page  ×",
+                    Sense::click(),
+                    None,
+                )
+                .on_hover_text("The browser's page goes with the next message. Click to drop it.")
+                .clicked()
+            {
+                clicks.push(Click::DropPage);
             }
             if self.term_text.is_some()
                 && paint::chip(

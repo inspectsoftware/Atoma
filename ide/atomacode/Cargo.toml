@@ -70,5 +70,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 # eframe's dependencies; these features add only the bindings.
 windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Win32_UI_Shell"] }
 
+# ADR 0026 (owner, 2026-11-19): the agent window's browser, on Microsoft's WebView2 (part
+# of Windows 10 and 11 through Edge). No default features: no devtools or protocol extras.
+wry = { version = "0.57", default-features = false, features = ["os-webview"] }
+
 [target."cfg(unix)".dependencies]
 libc = "0.2"

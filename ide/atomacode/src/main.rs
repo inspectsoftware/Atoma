@@ -14,6 +14,7 @@ mod awake;
 #[cfg(test)]
 mod bench;
 mod board;
+mod browser;
 mod buffer;
 mod checkpoint;
 mod code_view;
