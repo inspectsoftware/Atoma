@@ -1143,6 +1143,16 @@ impl Session {
         self.later.len()
     }
 
+    /// The texts of the messages waiting, in the order they go.
+    pub fn queued_texts(&self) -> Vec<String> {
+        self.later.iter().map(|(t, _, _)| t.clone()).collect()
+    }
+
+    /// Takes waiting message `i` off the queue and gives back its text (ADR 0025).
+    pub fn unqueue(&mut self, i: usize) -> Option<String> {
+        self.later.remove(i).map(|(t, _, _)| t)
+    }
+
     /// Sets one of the agent's session options (`session/set_config_option`).
     pub fn set_config(&mut self, id: &str, value: acp::v1::schema::SessionConfigOptionValue) {
         if let Some(c) = &self.conn {
@@ -1953,12 +1963,13 @@ pub(crate) mod tests {
         assert!(
             matches!(&items[3], Item::Tool { call } if call.status == ToolCallStatus::Completed)
         );
-        assert_eq!(
+        assert!(matches!(
             items[4],
             Item::TurnEnd {
-                stop: Some(StopReason::EndTurn)
+                stop: Some(StopReason::EndTurn),
+                ..
             }
-        );
+        ));
     }
 
     /// M11: mentioned files go embedded when the agent takes embedded context, else as
@@ -2263,12 +2274,13 @@ pub(crate) mod tests {
                 ..
             }
         ));
-        assert_eq!(
+        assert!(matches!(
             s.thread.items.last(),
-            Some(&Item::TurnEnd {
-                stop: Some(StopReason::Cancelled)
+            Some(Item::TurnEnd {
+                stop: Some(StopReason::Cancelled),
+                ..
             })
-        );
+        ));
         assert!(log.lock().unwrap().iter().any(|l| l == "cancel"));
     }
 

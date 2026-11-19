@@ -42,6 +42,33 @@ pub struct Meta {
     /// the first Apply, and in files written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_applied: Option<String>,
+    /// Pinned threads list first in the Tasks column (ADR 0025).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
+    /// Archived threads are left out of the Tasks column unless asked for (ADR 0025).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+    /// What the thread works toward; with `keep_going` the next turn starts by itself
+    /// until the agent says the goal is met (ADR 0025).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_going: bool,
+    /// The thread this one was forked or opened as a side chat from, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// A side chat: a quick question beside `parent`, listed under it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub side: bool,
+    /// The conversation a fork or side chat carries: it goes with the first message, once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
+    /// The message being written when the thread was last left.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub draft: String,
+    /// The automation that started the thread, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<String>,
 }
 
 impl Meta {
@@ -116,6 +143,10 @@ pub enum Item {
     TurnEnd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop: Option<StopReason>,
+        /// How long the turn took, in seconds ("Worked for", ADR 0025); `None` in files
+        /// written before it was kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secs: Option<u64>,
     },
 }
 
@@ -248,6 +279,33 @@ impl Item {
     }
 }
 
+/// The conversation as Markdown: the messages, and one line per tool call and file change.
+/// Thoughts, permissions and notices are left out.
+pub fn transcript_text(items: &[Item]) -> String {
+    let mut out = String::new();
+    for item in items {
+        match item {
+            Item::User { text, selection } => {
+                out += &format!("## User\n\n{text}\n\n");
+                if let Some(s) = selection {
+                    out += &format!("(with the selection {s})\n\n");
+                }
+            }
+            Item::Agent { text } => out += &format!("## Agent\n\n{text}\n\n"),
+            Item::Tool { call } => out += &format!("- Tool: {}\n\n", call.title),
+            Item::Changes { files, .. } => {
+                for f in files.iter().filter(|f| !f.rejected) {
+                    out += &format!("- Changed {}\n", f.path.display());
+                }
+                out.push('\n');
+            }
+            Item::Error { text } => out += &format!("- Error: {text}\n\n"),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// One JSONL line after the header.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -271,6 +329,8 @@ pub struct Thread {
     pub items: Vec<Item>,
     /// Where the current turn starts, while one runs.
     turn_start: Option<usize>,
+    /// When the current turn started, for "Working for" and the turn's `secs`.
+    turn_began: Option<std::time::Instant>,
     /// The running turn's writes made for the agent, for its Changes item.
     writes: Vec<FileChange>,
     /// Files another thread changed, or the user saved in AtomaCode, while this turn ran, by
@@ -332,9 +392,19 @@ impl Thread {
                 worktree: None,
                 worktree_base: None,
                 worktree_applied: None,
+                pinned: false,
+                archived: false,
+                goal: None,
+                keep_going: false,
+                parent: None,
+                side: false,
+                seed: None,
+                draft: String::new(),
+                automation: None,
             },
             items: Vec::new(),
             turn_start: None,
+            turn_began: None,
             writes: Vec::new(),
             others: HashSet::new(),
             touched: Vec::new(),
@@ -387,6 +457,7 @@ impl Thread {
                 meta,
                 items,
                 turn_start: None,
+                turn_began: None,
                 writes: Vec::new(),
                 others: HashSet::new(),
                 touched: Vec::new(),
@@ -413,6 +484,77 @@ impl Thread {
             .collect();
         out.sort_by(|a, b| b.1.id.cmp(&a.1.id));
         out
+    }
+
+    /// Changes the thread's fields (rename, pin, archive, goal, draft); written on the next
+    /// flush.
+    pub fn edit_meta(&mut self, f: impl FnOnce(&mut Meta)) {
+        let before = self.meta.clone();
+        f(&mut self.meta);
+        if self.meta != before {
+            self.meta_dirty = true;
+        }
+    }
+
+    /// When the running turn started.
+    pub fn turn_began(&self) -> Option<std::time::Instant> {
+        self.turn_began
+    }
+
+    /// A new thread holding this one's items before `upto` (a fork, or a side chat with
+    /// `upto` the item count). The agent's session isn't copied, so the conversation goes
+    /// with the new thread's first message as its seed (ADR 0025: ACP has no fork).
+    pub fn fork(&self, upto: usize, dir: Option<&Path>, side: bool) -> Thread {
+        let upto = upto.min(self.items.len());
+        let mut t = Thread::new(&self.meta.agent, &self.meta.folder, dir);
+        t.items = self.items[..upto].to_vec();
+        // A turn cut in the middle ends where the fork does.
+        if t.items.iter().rposition(|i| matches!(i, Item::User { .. }))
+            > t.items
+                .iter()
+                .rposition(|i| matches!(i, Item::TurnEnd { .. }))
+        {
+            t.items.push(Item::TurnEnd {
+                stop: Some(StopReason::Cancelled),
+                secs: None,
+            });
+        }
+        let what = if side { "Side chat" } else { "Fork" };
+        let title = if self.meta.title.is_empty() {
+            "New thread"
+        } else {
+            &self.meta.title
+        };
+        t.items.push(Item::Notice {
+            text: format!(
+                "{what} of “{title}”. The agent starts a new session: the conversation \
+                 above goes with your first message."
+            ),
+        });
+        t.dirty = (0..t.items.len()).collect();
+        t.meta.title = if side {
+            String::new()
+        } else {
+            format!("{title} (fork)").chars().take(60).collect()
+        };
+        t.meta.parent = Some(self.meta.id.clone());
+        t.meta.side = side;
+        t.meta.seed = Some(transcript_text(&self.items[..upto]));
+        t
+    }
+
+    /// The thread as Markdown (`Export…`, ADR 0025).
+    pub fn markdown(&self) -> String {
+        let title = if self.meta.title.is_empty() {
+            "New thread"
+        } else {
+            &self.meta.title
+        };
+        format!(
+            "# {title}\n\nAgent: {}\n\n{}",
+            self.meta.agent,
+            transcript_text(&self.items)
+        )
     }
 
     /// The file the thread is kept in.
@@ -443,6 +585,7 @@ impl Thread {
             selection,
         });
         self.turn_start = Some(i);
+        self.turn_began = Some(std::time::Instant::now());
         self.writes.clear();
         self.others.clear();
         self.ended = None;
@@ -533,7 +676,8 @@ impl Thread {
                 std::time::Instant::now(),
             )
         });
-        self.push(Item::TurnEnd { stop });
+        let secs = self.turn_began.take().map(|t| t.elapsed().as_secs());
+        self.push(Item::TurnEnd { stop, secs });
         self.turn_start = None;
     }
 
@@ -1072,12 +1216,13 @@ mod tests {
         t.apply(SessionUpdate::ToolCall(call));
         t.end_turn(Ok(StopReason::EndTurn), None);
         let n = t.items.len();
-        assert_eq!(
+        assert!(matches!(
             t.items[n - 1],
             Item::TurnEnd {
-                stop: Some(StopReason::EndTurn)
+                stop: Some(StopReason::EndTurn),
+                ..
             }
-        );
+        ));
         let Item::Changes { files, .. } = &t.items[n - 2] else {
             panic!("{:?}", t.items[n - 2])
         };
@@ -1294,7 +1439,10 @@ mod tests {
                 Item::Error {
                     text: "Authentication required".into()
                 },
-                Item::TurnEnd { stop: None }
+                Item::TurnEnd {
+                    stop: None,
+                    secs: Some(0)
+                }
             ]
         );
     }

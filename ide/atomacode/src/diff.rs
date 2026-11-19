@@ -68,9 +68,13 @@ pub fn unified(before: &str, after: &str, context: usize) -> Vec<(char, String)>
     let mut out = Vec::new();
     // Old lines already shown, so the context of close hunks is not repeated.
     let mut shown = 0;
-    for h in hunks(before, after) {
+    let all = hunks(before, after);
+    for (k, h) in all.iter().enumerate() {
         let from = h.before.start.saturating_sub(context).max(shown);
-        let to = (h.before.end + context).min(old.len());
+        // Context after a hunk stops where the next one starts: hunks closer than twice the
+        // context keep a header each (Reject hunk counts them), without lines shown twice.
+        let next = all.get(k + 1).map_or(old.len(), |n| n.before.start);
+        let to = (h.before.end + context).min(old.len()).min(next);
         // The context lines before the hunk are the same in both texts.
         let new_from = h.after.start - (h.before.start - from);
         let new_len = (h.before.start - from) + h.after.len() + (to - h.before.end);
@@ -106,6 +110,41 @@ pub fn revert_hunk(before: &str, after: &str, k: usize) -> Option<String> {
 mod tests {
     use super::*;
     use crate::buffer::{Document, EditKind};
+
+    /// Two hunks closer than the context: no line twice, a header each, no panic.
+    #[test]
+    fn close_hunks_share_their_context() {
+        let rows = unified(
+            "a
+b
+c
+d
+e
+",
+            "A
+b
+C
+d
+e
+",
+            3,
+        );
+        let text: Vec<String> = rows.iter().map(|(k, t)| format!("{k}{t}")).collect();
+        assert_eq!(
+            text,
+            [
+                "@@@ -1,2 +1,2 @@",
+                "-a",
+                "+A",
+                " b",
+                "@@@ -3,3 +3,3 @@",
+                "-c",
+                "+C",
+                " d",
+                " e"
+            ]
+        );
+    }
 
     #[test]
     fn reverting_one_hunk_keeps_the_others() {

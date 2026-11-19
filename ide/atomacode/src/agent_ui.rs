@@ -107,6 +107,18 @@ pub enum PanelEvent {
     /// Something needs git, which is off until the folder is trusted: ask the trust question
     /// in the main window (ADR 0007, amended 2026-11-15).
     AskTrust,
+    /// The window's Git menu (ADR 0025).
+    Git(GitAsk),
+    /// `Revert to here` on user message `item`: ask first, then call
+    /// [`AgentPanel::revert_to`]. `turns` turns changed `files` files from there on.
+    ConfirmRevert {
+        item: usize,
+        turns: usize,
+        files: usize,
+    },
+    /// A background thread wants the user while neither window has the focus: flash the
+    /// taskbar.
+    Attention,
 }
 
 /// Per-thread drawing state, dropped when another thread is shown.
@@ -131,6 +143,14 @@ struct View {
     heights: Vec<f32>,
     /// The state cards' height as last drawn.
     cards_h: f32,
+    /// The Code column's diff, with what it was made from (ADR 0025).
+    #[expect(clippy::type_complexity, reason = "a cache key and its rows")]
+    pane_diff: Option<(
+        (PathBuf, bool, usize, usize),
+        Arc<Vec<(char, String, usize)>>,
+    )>,
+    /// Finished turns unfolded, by their user message's index (ADR 0025).
+    turns_open: HashSet<usize>,
     /// The output of the agent's commands, by terminal id (ACP `terminal/*`, §4.26).
     terms: HashMap<String, Arc<Mutex<crate::acp::TermOut>>>,
     /// The files the thread changed, newest turn first, for the Code column (§4.35): each
@@ -186,7 +206,7 @@ fn estimate(item: &Item) -> f32 {
         Item::Error { .. } => 30.0,
         Item::Notice { .. } => 48.0,
         Item::Changes { files, .. } => 34.0 + 28.0 * files.len() as f32,
-        Item::TurnEnd { stop } => {
+        Item::TurnEnd { stop, .. } => {
             if stop_text(stop.as_ref()).is_some() {
                 18.0
             } else {
@@ -196,8 +216,81 @@ fn estimate(item: &Item) -> f32 {
     }
 }
 
+/// The agent window's pages (ADR 0025): the conversation, the to-do board, automations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Chat,
+    Board,
+    Automations,
+}
+
+/// What the window's Git menu asks the main window's git to do (ADR 0025).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GitAsk {
+    /// Stage every change, then commit with this message.
+    CommitAll(String),
+    Push,
+    Pull,
+    /// `gh pr create` in a terminal.
+    PullRequest,
+}
+
 /// What the user did while the panel was drawn; applied afterwards.
+#[derive(Clone)]
 enum Click {
+    Page(Page),
+    /// Start renaming the thread kept in this file, from this title.
+    Rename(PathBuf, String),
+    CommitRename,
+    CancelRename,
+    Pin(PathBuf),
+    Archive(PathBuf),
+    ShowArchived,
+    /// Show background thread `.0` beside the shown one.
+    Split(usize),
+    Unsplit,
+    /// Fold or unfold the finished turn whose user message is item `.0`.
+    ToggleTurn(usize),
+    /// Copy item `.0`'s text.
+    Copy(usize),
+    /// A new thread with the items before `.0`.
+    Fork(usize),
+    /// Fork before user message `.0`, its text in the composer.
+    EditResend(usize),
+    /// Put back every file the turns from user message `.0` on changed.
+    RevertTo(usize),
+    SideChat,
+    Export,
+    /// Take queued message `.0` off the queue; `true` puts it in the composer.
+    Unqueue(usize, bool),
+    AttachFiles,
+    RemoveFile(usize),
+    ClearComments,
+    /// The Code column shows the picked file's diff (`true`) or the file.
+    DiffMode(bool),
+    /// The diff is of every turn (`true`) or the last one that changed the file.
+    DiffAll(bool),
+    /// Start a review comment on 1-based line `.1` of `.0`.
+    Comment(PathBuf, usize),
+    AddComment,
+    CancelComment,
+    Git(GitAsk),
+    /// Open the commit message box.
+    CommitBox,
+    CancelCommit,
+    /// Open the goal box.
+    SetGoalBox,
+    CancelGoal,
+    /// The find bar's previous (`true`) or next match.
+    FindStep(bool),
+    /// The query changed: the first match.
+    FindFirst,
+    CloseFind,
+    /// Set the shown thread's goal; `None` clears it.
+    SetGoal(Option<String>),
+    KeepGoing,
+    Board(BoardClick),
     Answer(usize, String),
     Toggle(usize),
     ShowAll(usize),
@@ -227,6 +320,23 @@ enum Click {
     /// The Code column's `Open in editor` and `Save`.
     OpenInEditor,
     SavePane,
+}
+
+/// The Board and Automations pages' clicks.
+#[derive(Clone)]
+enum BoardClick {
+    AddTodo,
+    /// Start to-do `.0` in a new thread with the agent for new threads.
+    StartTodo(u64),
+    TodoDone(u64),
+    DeleteTodo(u64),
+    /// Show to-do `.0`'s thread.
+    OpenTodo(u64),
+    AddAutomation,
+    RunNow(u64),
+    ToggleAutomation(u64),
+    DeleteAutomation(u64),
+    OpenAutomation(u64),
 }
 
 /// A file's text now: the open buffer's, else the disk's; `None` when there is no file.
@@ -329,7 +439,63 @@ pub struct AgentPanel {
     /// The folder is trusted: checkpoints and worktree threads run git, so they are off
     /// until it is (ADR 0007, amended 2026-11-15).
     trusted: bool,
+    // ADR 0025, what the window took from Claude Code+:
+    page: Page,
+    /// The Tasks column's search.
+    search: String,
+    show_archived: bool,
+    /// The thread being renamed: its file and the name typed so far.
+    renaming: Option<(PathBuf, String)>,
+    /// The background thread shown beside the shown one, by id.
+    split: Option<String>,
+    /// Ctrl+F in the window: the query, and which match is current.
+    find: Option<(String, usize)>,
+    /// Scroll the transcript to this item on the next frame.
+    scroll_to: Option<usize>,
+    /// Files attached with `Attach…` for the next message.
+    files: Vec<PathBuf>,
+    /// Review comments for the next message: file, 1-based line, text.
+    comments: Vec<(PathBuf, usize, String)>,
+    /// The comment being written.
+    commenting: Option<(PathBuf, usize, String)>,
+    /// The Code column shows a diff; of every turn when `diff_all`.
+    diff_mode: bool,
+    diff_all: bool,
+    /// The commit message being written, while the box is open.
+    commit_msg: Option<String>,
+    /// The goal being written, while the box is open.
+    goal_edit: Option<String>,
+    /// Turns started by Keep going, by thread id, so it stops after [`MAX_CONTINUES`].
+    continues: HashMap<String, u32>,
+    board: crate::board::Board,
+    /// The Board's new to-do, and the Automations page's new automation.
+    todo_text: String,
+    auto_form: AutoForm,
+    /// When automations were last looked at.
+    last_tick: Option<Instant>,
 }
+
+/// The Automations page's form.
+#[derive(Default)]
+struct AutoForm {
+    name: String,
+    prompt: String,
+    /// Minutes for `every`, or `HH:MM` for a daily run.
+    when: String,
+    daily: bool,
+    same_thread: bool,
+}
+
+/// Keep going stops after this many turns in a row.
+const MAX_CONTINUES: u32 = 20;
+/// The agent says this when the goal is met.
+const GOAL_MET: &str = "GOAL MET";
+
+/// The biggest image a message takes.
+const IMAGE_MAX: usize = 8 * 1024 * 1024;
+
+mod pages;
+mod work;
 
 /// The pane's gutter marks follow the text once it has rested this long.
 const MARKS_REST: Duration = Duration::from_millis(300);
@@ -507,6 +673,25 @@ impl AgentPanel {
             marks_due: None,
             notice: None,
             trusted: false,
+            page: Page::Chat,
+            search: String::new(),
+            show_archived: false,
+            renaming: None,
+            split: None,
+            find: None,
+            scroll_to: None,
+            files: Vec::new(),
+            comments: Vec::new(),
+            commenting: None,
+            diff_mode: false,
+            diff_all: false,
+            commit_msg: None,
+            goal_edit: None,
+            continues: HashMap::new(),
+            board: crate::board::Board::default(),
+            todo_text: String::new(),
+            auto_form: AutoForm::default(),
+            last_tick: None,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
@@ -683,6 +868,12 @@ impl AgentPanel {
         self.not_ready = None;
         self.composer.clear();
         self.attach = false;
+        self.split = None;
+        self.files.clear();
+        self.comments.clear();
+        self.board = crate::board::Board::default();
+        self.last_tick = None;
+        self.page = Page::Chat;
         out
     }
 
@@ -710,6 +901,10 @@ impl AgentPanel {
         let Some(mut s) = self.session.take() else {
             return;
         };
+        // What was being written stays with the thread (ADR 0025).
+        let draft = std::mem::take(&mut self.composer);
+        s.thread.edit_meta(|m| m.draft = draft);
+        self.find = None;
         if s.is_live() {
             let view = std::mem::take(&mut self.view);
             self.parked.push(Parked {
@@ -735,11 +930,24 @@ impl AgentPanel {
         let p = self.parked.remove(i);
         self.park(out);
         self.current = p.session.thread.meta.agent.clone();
+        if self.split.as_deref() == Some(p.session.thread.meta.id.as_str()) {
+            self.split = None;
+        }
         self.session = Some(p.session);
+        self.take_draft();
         self.view = p.view;
         self.not_ready = None;
         self.stopping = false;
         self.focus = true;
+    }
+
+    /// The shown thread's draft goes back into the composer.
+    fn take_draft(&mut self) {
+        if let Some(s) = &mut self.session {
+            let mut draft = String::new();
+            s.thread.edit_meta(|m| draft = std::mem::take(&mut m.draft));
+            self.composer = draft;
+        }
     }
 
     /// Ctrl+Alt+B: focus the composer on the next frame.
@@ -1058,6 +1266,7 @@ impl AgentPanel {
                     ..View::default()
                 };
                 self.session = Some(Session::new(thread));
+                self.take_draft();
                 self.not_ready = None;
                 self.stopping = false;
             }
@@ -1071,62 +1280,24 @@ impl AgentPanel {
     /// Starts the thread's agent if it isn't running: a new session, or the thread's own
     /// one again with `session/load`. `false` when it couldn't start.
     fn start(&mut self, ctx: &egui::Context) -> bool {
-        let Some(s) = &self.session else {
+        let Some(mut s) = self.session.take() else {
             return false;
         };
-        if s.is_live() {
-            return true;
-        }
-        let meta = s.thread.meta.clone();
-        let Some(spec) = self.spec(&meta.agent).cloned() else {
-            self.not_ready = Some(NotReady::Other(format!(
-                "{} is no longer in the [agents] settings",
-                meta.agent
-            )));
-            return false;
-        };
-        let cmd = match agent::command(&spec) {
-            Ok(c) => c,
-            Err(e) => {
-                self.not_ready = Some(e);
-                self.check();
-                return false;
-            }
-        };
-        self.not_ready = None;
-        let load = meta.session_id.clone();
-        // A new thread starts in the ask mode on Windows only (ADR 0011 decision 7); a
-        // reloaded one gets its own last mode back.
-        let mode = if load.is_some() {
-            meta.mode.clone()
-        } else if cfg!(windows) {
-            spec.ask_mode.clone()
-        } else {
-            None
-        };
-        let start = Start {
-            folder: meta.work_folder().to_path_buf(),
-            load: load.clone(),
-            mode,
-            checkpoint: self.trusted.then(|| meta.id.clone()),
-            mcp: self.mcp.as_ref().and_then(crate::mcp::Handle::link),
-        };
-        let wire = self
-            .agents
-            .wire_log
-            .then_some(self.state.as_ref())
-            .flatten()
-            .map(|d| d.join("logs").join(format!("acp-{}.jsonl", meta.id)));
-        match Connection::spawn(cmd, start, wire.as_deref(), Some(ctx.clone())) {
-            Ok(conn) => {
-                if let Some(s) = &mut self.session {
-                    s.attach(conn, load.is_some());
+        let r = self.start_session(&mut s, ctx);
+        self.session = Some(s);
+        match r {
+            Ok(started) => {
+                self.not_ready = None;
+                if started {
+                    self.started = Some(Instant::now());
                 }
-                self.started = Some(Instant::now());
                 true
             }
             Err(e) => {
-                self.not_ready = Some(NotReady::Other(e.to_string()));
+                if !matches!(e, NotReady::Other(_)) {
+                    self.check();
+                }
+                self.not_ready = Some(e);
                 false
             }
         }
@@ -1148,6 +1319,7 @@ impl AgentPanel {
         // Mentions (M11): `@path`, `@problems`, `@selection`; and the dropped images.
         let root = self.folder.clone().unwrap_or_default();
         let (mut attachments, mention_selection) = mentioned(&text, &root, &self.problems);
+        attachments.extend(self.extra_attachments());
         attachments.extend(
             self.images
                 .iter()
@@ -1177,6 +1349,7 @@ impl AgentPanel {
             self.attach = false;
             self.images.clear();
             self.stopping = false;
+            self.sent_extras();
         }
     }
 
@@ -1202,7 +1375,9 @@ impl AgentPanel {
         self.tell_others(None, &user);
         let mut wrote: Vec<(String, Vec<PathBuf>)> = Vec::new();
         if let Some(s) = self.session.as_mut() {
+            let was_running = s.thread.is_turn_running();
             poll_session(&self.agents, s, editors, &mut out);
+            Self::keep_going(&mut self.continues, s, was_running, &mut out);
             wrote.push((s.thread.meta.id.clone(), s.thread.take_touched()));
             if !s.thread.is_turn_running() {
                 self.stopping = false;
@@ -1235,6 +1410,7 @@ impl AgentPanel {
             let (was_running, was_waiting, was_live) =
                 (s.thread.is_turn_running(), waiting(s), s.is_live());
             poll_session(&self.agents, s, editors, &mut out);
+            Self::keep_going(&mut self.continues, s, was_running, &mut out);
             wrote.push((s.thread.meta.id.clone(), s.thread.take_touched()));
             let failed = s
                 .thread
@@ -1256,6 +1432,7 @@ impl AgentPanel {
             };
             if let Some(a) = attention {
                 p.attention = Some(a);
+                out.push(PanelEvent::Attention);
                 let name = agent_name(&self.agents, &s.thread.meta.agent);
                 let title = thread_title(&s.thread.meta);
                 out.push(PanelEvent::Status(
@@ -1429,11 +1606,31 @@ fn poll_session(
     }
 }
 
+/// One row of the Tasks column, gathered before drawing.
+struct TaskRow {
+    path: Option<PathBuf>,
+    id: String,
+    title: String,
+    sub: String,
+    /// `None` for an earlier thread, which gets a ring.
+    dot: Option<Color32>,
+    selected: bool,
+    /// Lower lists first: 0 needs you, 1 failed, 2 done, 3 working, 4 idle, 5 earlier.
+    rank: u8,
+    meta: Meta,
+    running: bool,
+    /// What a click does.
+    click: Option<Click>,
+    /// A background thread, by its index in `parked`.
+    parked: Option<usize>,
+}
+
 impl AgentPanel {
-    /// The Tasks column (§4.35, ADR 0022 decision 3): `New task`, the live threads with
-    /// their state, then the folder's earlier threads. A click shows a thread; its menu
-    /// deletes it.
-    fn tasks(&self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+    /// The Tasks column (§4.35, ADR 0022 decision 3, ADR 0025): `New task`, the pages, a
+    /// search field, then the folder's threads: pinned first, then the live ones by how much
+    /// they need you, then the earlier ones. Side chats list under their thread. A row's menu
+    /// renames, pins, archives, shows it side by side and deletes it.
+    fn tasks(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
         let has_folder = self.folder.is_some();
         ui.add_space(5.0);
         let row = Layout::left_to_right(Align::Center);
@@ -1456,94 +1653,254 @@ impl AgentPanel {
                 }
             });
         });
-        ui.add_space(5.0);
-        // A thread's menu: a running turn is stopped first, in the conversation.
-        let menu = |resp: &egui::Response, s: &Session, clicks: &mut Vec<Click>| {
-            let Some(file) = s.thread.file().map(Path::to_path_buf) else {
-                return;
-            };
-            let running = s.thread.is_turn_running();
-            let title = thread_title(&s.thread.meta);
-            resp.context_menu(|ui| {
-                let delete = ui
-                    .add_enabled(!running, egui::Button::new("Delete thread…"))
-                    .on_disabled_hover_text("Stop the turn first");
-                if delete.clicked() {
-                    clicks.push(Click::DeleteThread(file.clone(), title.clone()));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (page, label) in [
+                (Page::Chat, "Threads"),
+                (Page::Board, "Board"),
+                (Page::Automations, "Automations"),
+            ] {
+                let kind = if self.page == page {
+                    PillKind::Outlined
+                } else {
+                    PillKind::Ghost
+                };
+                if paint::pill(ui, label, kind, PillSize::Inline).clicked() {
+                    clicks.push(Click::Page(page));
                 }
-            });
-        };
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            let edit = ui.add(
+                TextEdit::singleline(&mut self.search)
+                    .hint_text("Search threads")
+                    .font(theme::ui_font(theme::SMALL))
+                    .desired_width(ui.available_width() - 12.0),
+            );
+            paint::name_input(&edit, "Search threads");
+        });
+        ui.add_space(6.0);
+        let rows = self.task_rows();
+        let archived = rows.iter().filter(|r| r.meta.archived).count();
+        let query = self.search.trim().to_lowercase();
+        let shown: Vec<&TaskRow> = rows
+            .iter()
+            .filter(|r| self.show_archived || !r.meta.archived || r.selected)
+            .filter(|r| {
+                query.is_empty()
+                    || r.title.to_lowercase().contains(&query)
+                    || r.sub.to_lowercase().contains(&query)
+            })
+            .collect();
         ScrollArea::vertical()
             .id_salt("agent-tasks")
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let mut live: Vec<&str> = Vec::new();
-                // The shown thread, once it has something in it or an agent running.
-                if let Some(s) = self
-                    .session
-                    .as_ref()
-                    .filter(|s| s.is_live() || !s.thread.items.is_empty())
-                {
-                    live.push(&s.thread.meta.id);
-                    let (dot, state) = task_state(s, None);
-                    let sub = format!("{} · {state}", self.name(&s.thread.meta.agent));
-                    let title = thread_title(&s.thread.meta);
-                    let resp = task_row(ui, &title, &sub, Some(dot), true);
-                    menu(&resp, s, clicks);
-                }
-                for (i, p) in self.parked.iter().enumerate() {
-                    let s = &p.session;
-                    live.push(&s.thread.meta.id);
-                    let (dot, state) = task_state(s, p.attention);
-                    let sub = format!("{} · {state}", self.name(&s.thread.meta.agent));
-                    let resp = task_row(ui, &thread_title(&s.thread.meta), &sub, Some(dot), false);
-                    if resp.clicked() {
-                        clicks.push(Click::SwitchThread(i));
-                    }
-                    menu(&resp, s, clicks);
-                }
-                let earlier: Vec<&(PathBuf, Meta)> = self
-                    .history
-                    .iter()
-                    .filter(|(_, m)| !live.contains(&m.id.as_str()))
-                    .collect();
-                if !earlier.is_empty() {
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
+                let mut earlier = false;
+                for r in &shown {
+                    if r.rank == 5 && !earlier && !r.meta.pinned {
+                        earlier = true;
                         ui.add_space(12.0);
-                        paint::micro_label(ui, "Earlier", theme::TEXT_MUTED());
-                    });
-                    ui.add_space(6.0);
-                }
-                for (path, meta) in earlier {
-                    let sub = format!("{} · {}", self.name(&meta.agent), ago(meta.created));
-                    let title = thread_title(meta);
-                    let resp = task_row(ui, &title, &sub, None, false);
-                    if resp.clicked() {
-                        clicks.push(Click::Open(path.clone()));
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            paint::micro_label(ui, "Earlier", theme::TEXT_MUTED());
+                        });
+                        ui.add_space(6.0);
                     }
+                    if let Some((at, text)) = &mut self.renaming
+                        && r.path.as_ref() == Some(at)
+                    {
+                        let id = Id::unique(("rename-thread", &r.id));
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            let edit = ui.add(
+                                TextEdit::singleline(text)
+                                    .id(id)
+                                    .font(theme::ui_font(theme::BODY))
+                                    .desired_width(ui.available_width() - 12.0),
+                            );
+                            paint::name_input(&edit, "The thread's name");
+                            let (enter, esc) = ui
+                                .input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+                            if esc {
+                                clicks.push(Click::CancelRename);
+                            } else if enter || edit.lost_focus() {
+                                clicks.push(Click::CommitRename);
+                            } else if !edit.has_focus() {
+                                edit.request_focus();
+                            }
+                        });
+                        ui.add_space(8.0);
+                        continue;
+                    }
+                    let title = if r.meta.side {
+                        format!("↳ {}", r.title)
+                    } else {
+                        r.title.clone()
+                    };
+                    let sub = if r.meta.pinned {
+                        format!("Pinned · {}", r.sub)
+                    } else {
+                        r.sub.clone()
+                    };
+                    let resp = task_row(ui, &title, &sub, r.dot, r.selected);
+                    if resp.clicked()
+                        && let Some(c) = &r.click
+                    {
+                        clicks.push(c.clone());
+                    }
+                    let Some(path) = r.path.clone() else { continue };
                     resp.context_menu(|ui| {
-                        if ui.button("Delete thread…").clicked() {
-                            clicks.push(Click::DeleteThread(path.clone(), title.clone()));
+                        if ui.button("Rename…").clicked() {
+                            clicks.push(Click::Rename(path.clone(), r.title.clone()));
+                        }
+                        let pin = if r.meta.pinned { "Unpin" } else { "Pin" };
+                        if ui.button(pin).clicked() {
+                            clicks.push(Click::Pin(path.clone()));
+                        }
+                        let archive = if r.meta.archived {
+                            "Unarchive"
+                        } else {
+                            "Archive"
+                        };
+                        if ui.button(archive).clicked() {
+                            clicks.push(Click::Archive(path.clone()));
+                        }
+                        if let Some(i) = r.parked {
+                            let split = self.split.as_deref() == Some(r.id.as_str());
+                            let label = if split {
+                                "Close side by side"
+                            } else {
+                                "Show side by side"
+                            };
+                            if ui.button(label).clicked() {
+                                clicks.push(if split {
+                                    Click::Unsplit
+                                } else {
+                                    Click::Split(i)
+                                });
+                            }
+                        }
+                        ui.separator();
+                        let delete = ui
+                            .add_enabled(!r.running, egui::Button::new("Delete thread…"))
+                            .on_disabled_hover_text("Stop the turn first");
+                        if delete.clicked() {
+                            clicks.push(Click::DeleteThread(path.clone(), r.title.clone()));
                         }
                     });
                 }
-                if live.is_empty() && self.history.is_empty() {
+                if shown.is_empty() {
                     ui.add_space(24.0);
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
                         muted(
                             ui,
-                            if has_folder {
-                                "No threads in this folder yet."
-                            } else {
+                            if !has_folder {
                                 "Open a folder to give an agent a task."
+                            } else if !query.is_empty() {
+                                "No thread matches."
+                            } else {
+                                "No threads in this folder yet."
                             },
                         );
                     });
                 }
+                if archived > 0 {
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let label = if self.show_archived {
+                            format!("Hide archived ({archived})")
+                        } else {
+                            format!("Show archived ({archived})")
+                        };
+                        if paint::pill(ui, &label, PillKind::Ghost, PillSize::Inline).clicked() {
+                            clicks.push(Click::ShowArchived);
+                        }
+                    });
+                }
             });
+    }
+
+    /// Every thread of the folder as a Tasks row, in list order.
+    fn task_rows(&self) -> Vec<TaskRow> {
+        let mut rows: Vec<TaskRow> = Vec::new();
+        let live = |s: &Session, attention, parked: Option<usize>, rows: &mut Vec<TaskRow>| {
+            let (dot, state) = task_state(s, attention);
+            let rank = match state {
+                "Needs you" => 0,
+                "Stopped with an error" => 1,
+                "Done" => 2,
+                "Working" => 3,
+                _ => 4,
+            };
+            let mut sub = format!("{} · {state}", self.name(&s.thread.meta.agent));
+            if let Some(a) = &s.thread.meta.automation {
+                sub = format!("{a} · {sub}");
+            }
+            rows.push(TaskRow {
+                path: s.thread.file().map(Path::to_path_buf),
+                id: s.thread.meta.id.clone(),
+                title: thread_title(&s.thread.meta),
+                sub,
+                dot: Some(dot),
+                selected: parked.is_none(),
+                rank,
+                meta: s.thread.meta.clone(),
+                running: s.thread.is_turn_running(),
+                click: parked.map(Click::SwitchThread),
+                parked,
+            });
+        };
+        // The shown thread, once it has something in it or an agent running.
+        if let Some(s) = self
+            .session
+            .as_ref()
+            .filter(|s| s.is_live() || !s.thread.items.is_empty())
+        {
+            live(s, None, None, &mut rows);
+        }
+        for (i, p) in self.parked.iter().enumerate() {
+            live(&p.session, p.attention, Some(i), &mut rows);
+        }
+        for (path, meta) in &self.history {
+            if rows.iter().any(|r| r.id == meta.id) {
+                continue;
+            }
+            rows.push(TaskRow {
+                path: Some(path.clone()),
+                id: meta.id.clone(),
+                title: thread_title(meta),
+                sub: format!("{} · {}", self.name(&meta.agent), ago(meta.created)),
+                dot: None,
+                selected: false,
+                rank: 5,
+                meta: meta.clone(),
+                running: false,
+                click: Some(Click::Open(path.clone())),
+                parked: None,
+            });
+        }
+        // Stable: within a rank, the order above (newest first for earlier threads).
+        rows.sort_by_key(|r| (!r.meta.pinned, r.rank));
+        // Side chats go right under their thread.
+        let (sides, mut out): (Vec<TaskRow>, Vec<TaskRow>) = rows
+            .into_iter()
+            .partition(|r| r.meta.side && r.meta.parent.is_some());
+        for side in sides {
+            let at = out
+                .iter()
+                .position(|r| Some(&r.id) == side.meta.parent.as_ref())
+                .map_or(out.len(), |i| i + 1);
+            out.insert(at, side);
+        }
+        out
     }
 
     /// The Code column (§4.35, ADR 0022 decision 4): the files the thread changed, and the
@@ -1589,6 +1946,20 @@ impl AgentPanel {
                             .clicked()
                         {
                             clicks.push(Click::OpenInEditor);
+                        }
+                        let (code, diff) = if self.diff_mode {
+                            (PillKind::Ghost, PillKind::Outlined)
+                        } else {
+                            (PillKind::Outlined, PillKind::Ghost)
+                        };
+                        if paint::pill(ui, "Diff", diff, PillSize::Inline)
+                            .on_hover_text("What the thread changed in this file; click a line to comment on it")
+                            .clicked()
+                        {
+                            clicks.push(Click::DiffMode(true));
+                        }
+                        if paint::pill(ui, "Code", code, PillSize::Inline).clicked() {
+                            clicks.push(Click::DiffMode(false));
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let (g, _) = ui.allocate_exact_size(vec2(14.0, 24.0), Sense::hover());
@@ -1646,6 +2017,41 @@ impl AgentPanel {
                             }
                         });
                 });
+        }
+        if self.diff_mode && self.pane.is_some() {
+            egui::Panel::top("agent-diff-scope")
+                .exact_size(30.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(
+                    Frame::NONE
+                        .fill(theme::BG_PANEL())
+                        .inner_margin(Margin::symmetric(12, 0)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let (last, all) = if self.diff_all {
+                            (PillKind::Ghost, PillKind::Outlined)
+                        } else {
+                            (PillKind::Outlined, PillKind::Ghost)
+                        };
+                        if paint::pill(ui, "Last turn", last, PillSize::Inline).clicked() {
+                            clicks.push(Click::DiffAll(false));
+                        }
+                        if paint::pill(ui, "All turns", all, PillSize::Inline)
+                            .on_hover_text(
+                                "From before the thread's first change to the file as it is now",
+                            )
+                            .clicked()
+                        {
+                            clicks.push(Click::DiffAll(true));
+                        }
+                    });
+                });
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.fill(theme::BG_CODE()))
+                .show(ui, |ui| self.diff_pane(ui, editors, clicks));
+            return;
         }
         let drawn = match &mut self.pane {
             Some((path, view)) => {
@@ -1742,8 +2148,8 @@ impl AgentPanel {
             });
         egui::Panel::left("agent-tasks")
             .resizable(true)
-            .default_size(230.0)
-            .size_range(180.0..=360.0)
+            .default_size(310.0)
+            .size_range(300.0..=420.0)
             .show_separator_line(false)
             .frame(Frame::NONE.fill(theme::BG_PANEL()))
             .show(ui, |ui| {
@@ -1751,7 +2157,33 @@ impl AgentPanel {
                 let r = ui.max_rect();
                 ui.painter().vline(r.right() - 0.5, r.y_range(), hairline);
             });
+        if self.page != Page::Chat {
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.fill(theme::BG_PANEL()))
+                .show(ui, |ui| {
+                    if self.folder.is_none() {
+                        centered(ui, "Open a folder to plan work for agents.", None);
+                    } else if self.page == Page::Board {
+                        self.board_page(ui, &mut clicks);
+                    } else {
+                        self.automations_page(ui, &mut clicks);
+                    }
+                });
+            let ctx = ui.ctx().clone();
+            for click in clicks {
+                self.apply(click, &ctx, editors, &mut out);
+            }
+            self.note(&out);
+            return out;
+        }
+        // Ctrl+F looks through the shown thread (ADR 0025).
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+            let q = self.find.take().map(|(q, _)| q).unwrap_or_default();
+            self.find = Some((q, 0));
+            ui.memory_mut(|m| m.request_focus(find_id()));
+        }
         let wide = (ui.max_rect().width() * 0.44).max(300.0);
+        let split = self.split.is_some();
         egui::Panel::right("agent-code")
             .resizable(true)
             .default_size(wide)
@@ -1759,7 +2191,11 @@ impl AgentPanel {
             .show_separator_line(false)
             .frame(Frame::NONE.fill(theme::BG_CODE()))
             .show(ui, |ui| {
-                self.code(ui, editors, &mut clicks);
+                if split {
+                    self.split_pane(ui, &mut clicks);
+                } else {
+                    self.code(ui, editors, &mut clicks);
+                }
                 let r = ui.max_rect();
                 ui.painter().vline(r.left() + 0.5, r.y_range(), hairline);
             });
@@ -1805,6 +2241,7 @@ impl AgentPanel {
             .show_separator_line(false)
             .frame(Frame::NONE)
             .show(ui, |ui| self.header(ui, clicks));
+        self.strips(ui, clicks);
         if let Some(work) = self
             .session
             .as_ref()
@@ -1966,6 +2403,186 @@ impl AgentPanel {
             Click::RejectHunk(item, file, hunk) => {
                 out.push(PanelEvent::RejectHunk { item, file, hunk });
             }
+            Click::Page(page) => {
+                self.page = page;
+                if page != Page::Chat {
+                    self.board = self
+                        .threads_dir()
+                        .map(|d| crate::board::Board::load(&d))
+                        .unwrap_or_default();
+                }
+            }
+            Click::Rename(path, title) => self.renaming = Some((path, title)),
+            Click::CancelRename => self.renaming = None,
+            Click::CommitRename => {
+                if let Some((path, name)) = self.renaming.take() {
+                    let name: String = name.trim().chars().take(60).collect();
+                    if !name.is_empty() {
+                        self.edit_thread(&path, |m| m.title = name, out);
+                    }
+                }
+            }
+            Click::Pin(path) => self.edit_thread(&path, |m| m.pinned = !m.pinned, out),
+            Click::Archive(path) => self.edit_thread(&path, |m| m.archived = !m.archived, out),
+            Click::ShowArchived => self.show_archived = !self.show_archived,
+            Click::Split(i) => {
+                self.split = self.parked.get(i).map(|p| p.session.thread.meta.id.clone());
+            }
+            Click::Unsplit => self.split = None,
+            Click::ToggleTurn(i) => {
+                if !self.view.turns_open.remove(&i) {
+                    self.view.turns_open.insert(i);
+                }
+            }
+            Click::Copy(i) => {
+                let text = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| match s.thread.items.get(i)? {
+                        Item::User { text, .. } | Item::Agent { text } | Item::Thought { text } => {
+                            Some(text.clone())
+                        }
+                        other => Some(crate::thread::transcript_text(std::slice::from_ref(other))),
+                    });
+                if let Some(t) = text {
+                    ctx.copy_text(t);
+                    out.push(PanelEvent::Status("Copied".into(), false));
+                }
+            }
+            Click::Fork(i) => self.fork(i, false, out),
+            Click::SideChat => {
+                let n = self.session.as_ref().map_or(0, |s| s.thread.items.len());
+                self.fork(n, true, out);
+            }
+            Click::EditResend(i) => {
+                let text = self
+                    .session
+                    .as_ref()
+                    .and_then(|s| match s.thread.items.get(i) {
+                        Some(Item::User { text, .. }) => Some(text.clone()),
+                        _ => None,
+                    });
+                if let Some(text) = text {
+                    self.fork(i, false, out);
+                    self.composer = text;
+                }
+            }
+            Click::RevertTo(i) => {
+                let (turns, files) = self.changes_from(i);
+                if turns == 0 {
+                    out.push(PanelEvent::Status(
+                        "No file changed from this message on".into(),
+                        false,
+                    ));
+                } else {
+                    out.push(PanelEvent::ConfirmRevert {
+                        item: i,
+                        turns,
+                        files,
+                    });
+                }
+            }
+            Click::Export => self.export(out),
+            Click::Unqueue(i, edit) => {
+                if let Some(text) = self.session.as_mut().and_then(|s| s.unqueue(i))
+                    && edit
+                {
+                    self.composer = text;
+                    self.focus = true;
+                }
+            }
+            Click::AttachFiles => self.attach_files(out),
+            Click::RemoveFile(i) => {
+                if i < self.files.len() {
+                    self.files.remove(i);
+                }
+            }
+            Click::ClearComments => self.comments.clear(),
+            Click::DiffMode(on) => self.diff_mode = on,
+            Click::DiffAll(on) => self.diff_all = on,
+            Click::Comment(path, line) => self.commenting = Some((path, line, String::new())),
+            Click::CancelComment => self.commenting = None,
+            Click::AddComment => {
+                if let Some((path, line, text)) = self.commenting.take()
+                    && !text.trim().is_empty()
+                {
+                    self.comments.push((path, line, text.trim().to_owned()));
+                }
+            }
+            Click::CancelCommit => self.commit_msg = None,
+            Click::SetGoalBox => {
+                self.goal_edit = Some(
+                    self.session
+                        .as_ref()
+                        .and_then(|s| s.thread.meta.goal.clone())
+                        .unwrap_or_default(),
+                );
+            }
+            Click::CancelGoal => self.goal_edit = None,
+            Click::CloseFind => {
+                self.find = None;
+                self.focus = true;
+            }
+            Click::FindStep(back) => self.find_step(Some(back)),
+            Click::FindFirst => self.find_step(None),
+            Click::CommitBox => {
+                if self.commit_msg.is_none() {
+                    let title = self
+                        .session
+                        .as_ref()
+                        .map(|s| s.thread.meta.title.clone())
+                        .unwrap_or_default();
+                    self.commit_msg = Some(title);
+                }
+            }
+            Click::Git(ask) => {
+                if let GitAsk::CommitAll(m) = &ask
+                    && m.trim().is_empty()
+                {
+                    out.push(PanelEvent::Status(
+                        "Write a commit message first".into(),
+                        true,
+                    ));
+                    return;
+                }
+                self.commit_msg = None;
+                if self.trusted {
+                    out.push(PanelEvent::Git(ask));
+                } else {
+                    out.push(PanelEvent::Status(
+                        "Trust this folder to use git: it runs programs the repository names."
+                            .into(),
+                        false,
+                    ));
+                    out.push(PanelEvent::AskTrust);
+                }
+            }
+            Click::SetGoal(goal) => {
+                self.goal_edit = None;
+                if let Some(s) = &mut self.session {
+                    let goal = goal.map(|g| g.trim().to_owned()).filter(|g| !g.is_empty());
+                    let id = s.thread.meta.id.clone();
+                    s.thread.edit_meta(|m| {
+                        m.keep_going &= goal.is_some();
+                        m.goal = goal;
+                    });
+                    self.continues.remove(&id);
+                    if let Err(e) = s.thread.flush() {
+                        out.push(PanelEvent::Log(Level::Error, e));
+                    }
+                }
+            }
+            Click::KeepGoing => {
+                if let Some(s) = &mut self.session {
+                    s.thread
+                        .edit_meta(|m| m.keep_going = !m.keep_going && m.goal.is_some());
+                    self.continues.remove(&s.thread.meta.id.clone());
+                    if let Err(e) = s.thread.flush() {
+                        out.push(PanelEvent::Log(Level::Error, e));
+                    }
+                }
+            }
+            Click::Board(b) => self.board_click(b, ctx, editors, out),
             Click::Reject(i, ALL_FILES) => {
                 let (n, also) = self.files_left(i);
                 if n > 0 || !also.is_empty() {
@@ -2258,7 +2875,7 @@ impl AgentPanel {
                 .map(|s| s.thread.meta.title.clone())
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| "New thread".into());
-            let w = (ui.available_width() - 68.0).max(20.0);
+            let w = (ui.available_width() - 110.0).max(20.0);
             ui.allocate_ui(vec2(w, 24.0), |ui| {
                 ui.add(
                     Label::new(
@@ -2269,7 +2886,271 @@ impl AgentPanel {
                     .truncate(),
                 );
             });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.0);
+                self.thread_menu(ui, clicks);
+            });
         });
+    }
+
+    /// The header's `Thread` menu (ADR 0025): side chat, goal, export, and git.
+    fn thread_menu(&self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        let style = ChipStyle {
+            fill: Color32::TRANSPARENT,
+            border: theme::LINE_STRONG(),
+            text: theme::TEXT_SECONDARY(),
+            hover_fill: Some(theme::BG_RAISED()),
+        };
+        let chip = paint::chip(
+            ui,
+            24.0,
+            style,
+            ChipGlyph::Chevron,
+            "Thread",
+            Sense::click(),
+            None,
+        );
+        let has = self
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.thread.items.is_empty());
+        let goal = self
+            .session
+            .as_ref()
+            .and_then(|s| s.thread.meta.goal.clone());
+        egui::Popup::menu(&chip).show(|ui| {
+            if ui
+                .add_enabled(has, egui::Button::new("Side chat"))
+                .on_hover_text(
+                    "A quick question beside this thread, with its conversation; this one is \
+                     left as it is",
+                )
+                .clicked()
+            {
+                clicks.push(Click::SideChat);
+            }
+            let label = if goal.is_some() {
+                "Change goal…"
+            } else {
+                "Set goal…"
+            };
+            if ui
+                .add_enabled(self.session.is_some(), egui::Button::new(label))
+                .on_hover_text(
+                    "What the thread works toward. With Keep going on, each turn starts the \
+                     next until the agent says it is met.",
+                )
+                .clicked()
+            {
+                clicks.push(Click::SetGoalBox);
+            }
+            if ui.add_enabled(has, egui::Button::new("Export…")).clicked() {
+                clicks.push(Click::Export);
+            }
+            ui.separator();
+            ui.label(
+                RichText::new("Git, in this folder")
+                    .font(theme::ui_font(theme::CAPTION))
+                    .color(theme::TEXT_MUTED()),
+            );
+            if ui.button("Commit all…").clicked() {
+                clicks.push(Click::CommitBox);
+            }
+            if ui.button("Pull").clicked() {
+                clicks.push(Click::Git(GitAsk::Pull));
+            }
+            if ui.button("Push").clicked() {
+                clicks.push(Click::Git(GitAsk::Push));
+            }
+            if ui
+                .button("Create pull request")
+                .on_hover_text("Runs gh pr create in a terminal: it needs the GitHub CLI")
+                .clicked()
+            {
+                clicks.push(Click::Git(GitAsk::PullRequest));
+            }
+        });
+    }
+
+    /// The strips under the header (ADR 0025): the find bar, the goal, the commit box.
+    fn strips(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        let strip = |id: &'static str| {
+            egui::Panel::top(id)
+                .exact_size(32.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(12, 0)))
+        };
+        if self.find.is_some() {
+            let items: &[Item] = self.session.as_ref().map_or(&[], |s| &s.thread.items);
+            let (q, at) = self.find.clone().unwrap_or_default();
+            let n = find_matches(items, &q.to_lowercase()).len();
+            strip("agent-find").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    paint::micro_label(ui, "Find", theme::TEXT_MUTED());
+                    let Some((query, _)) = &mut self.find else {
+                        return;
+                    };
+                    let edit = ui.add(
+                        TextEdit::singleline(query)
+                            .id(find_id())
+                            .hint_text("In this thread")
+                            .desired_width((ui.available_width() - 330.0).max(80.0)),
+                    );
+                    paint::name_input(&edit, "Find in this thread");
+                    let count = if q.is_empty() {
+                        String::new()
+                    } else if n == 0 {
+                        "No match".into()
+                    } else {
+                        format!("{} of {n}", at.min(n - 1) + 1)
+                    };
+                    ui.label(
+                        RichText::new(count)
+                            .font(theme::ui_font(theme::SMALL))
+                            .color(theme::TEXT_MUTED()),
+                    );
+                    let (enter, shift, esc) = ui.input(|i| {
+                        (
+                            i.key_pressed(Key::Enter),
+                            i.modifiers.shift,
+                            i.key_pressed(Key::Escape),
+                        )
+                    });
+                    let focused = edit.has_focus() || edit.lost_focus();
+                    if paint::pill(ui, "Previous", PillKind::Ghost, PillSize::Inline).clicked() {
+                        clicks.push(Click::FindStep(true));
+                    }
+                    if paint::pill(ui, "Next", PillKind::Ghost, PillSize::Inline).clicked() {
+                        clicks.push(Click::FindStep(false));
+                    }
+                    if focused && enter {
+                        clicks.push(Click::FindStep(shift));
+                        edit.request_focus();
+                    }
+                    if edit.changed() {
+                        clicks.push(Click::FindFirst);
+                    }
+                    if paint::pill(ui, "Close", PillKind::Ghost, PillSize::Inline).clicked()
+                        || (focused && esc)
+                    {
+                        clicks.push(Click::CloseFind);
+                    }
+                });
+            });
+        }
+        if let Some(goal) = &mut self.goal_edit {
+            strip("agent-goal-edit").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    paint::micro_label(ui, "Goal", theme::TEXT_MUTED());
+                    let edit = ui.add(
+                        TextEdit::singleline(goal)
+                            .hint_text("What the thread works toward")
+                            .desired_width((ui.available_width() - 140.0).max(80.0)),
+                    );
+                    paint::name_input(&edit, "The thread's goal");
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if paint::pill(ui, "Set", PillKind::Primary, PillSize::Inline).clicked()
+                        || enter
+                    {
+                        clicks.push(Click::SetGoal(Some(goal.clone())));
+                    }
+                    if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                        clicks.push(Click::CancelGoal);
+                    }
+                });
+            });
+        } else if let Some(m) = self.session.as_ref().map(|s| &s.thread.meta)
+            && let Some(goal) = &m.goal
+        {
+            let keep = m.keep_going;
+            strip("agent-goal").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    paint::micro_label(ui, "Goal", theme::ACCENT());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if paint::pill(ui, "Clear", PillKind::Ghost, PillSize::Inline).clicked() {
+                            clicks.push(Click::SetGoal(None));
+                        }
+                        let (label, kind) = if keep {
+                            ("Keep going: on", PillKind::Outlined)
+                        } else {
+                            ("Keep going: off", PillKind::Ghost)
+                        };
+                        if paint::pill(ui, label, kind, PillSize::Inline)
+                            .on_hover_text(format!(
+                                "On: when a turn ends well, the next starts by itself, until \
+                                 the agent says {GOAL_MET} or {MAX_CONTINUES} turns ran. Stop \
+                                 ends it."
+                            ))
+                            .clicked()
+                        {
+                            clicks.push(Click::KeepGoing);
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(goal)
+                                        .font(theme::ui_font(theme::SMALL))
+                                        .color(theme::TEXT_SECONDARY()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
+            });
+        }
+        if let Some(msg) = &mut self.commit_msg {
+            strip("agent-commit").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    paint::micro_label(ui, "Commit", theme::TEXT_MUTED());
+                    let edit = ui.add(
+                        TextEdit::singleline(msg)
+                            .hint_text("The commit message")
+                            .desired_width((ui.available_width() - 170.0).max(80.0)),
+                    );
+                    paint::name_input(&edit, "The commit message");
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    if paint::pill(ui, "Commit all", PillKind::Primary, PillSize::Inline)
+                        .on_hover_text("Stage every change in the folder, then commit")
+                        .clicked()
+                        || enter
+                    {
+                        clicks.push(Click::Git(GitAsk::CommitAll(msg.clone())));
+                    }
+                    if paint::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                        clicks.push(Click::CancelCommit);
+                    }
+                });
+            });
+        }
+    }
+
+    /// The find bar's Next and Previous: the current match moves, its turn unfolds, and
+    /// the transcript scrolls to it.
+    fn find_step(&mut self, back: Option<bool>) {
+        let Some((q, at)) = &mut self.find else {
+            return;
+        };
+        let items: &[Item] = self.session.as_ref().map_or(&[], |s| &s.thread.items);
+        let matches = find_matches(items, &q.to_lowercase());
+        if matches.is_empty() {
+            return;
+        }
+        let n = matches.len();
+        *at = match back {
+            None => 0,
+            Some(true) => (*at + n - 1) % n,
+            Some(false) => (*at + 1) % n,
+        };
+        let target = matches[*at];
+        if let Some(user) = items[..=target]
+            .iter()
+            .rposition(|i| matches!(i, Item::User { .. }))
+        {
+            self.view.turns_open.insert(user);
+        }
+        self.scroll_to = Some(target);
     }
 
     fn transcript(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
@@ -2306,75 +3187,131 @@ impl AgentPanel {
             );
             return;
         }
-        // Only items inside the viewport are laid out and drawn; the rest count with the
-        // height they had when last drawn, or an estimate (as `markdown.rs` does for blocks).
-        ScrollArea::vertical()
-            .id_salt("agent-transcript")
-            .stick_to_bottom(true)
-            .auto_shrink([false; 2])
-            .show_viewport(ui, |ui, viewport| {
-                let width = ui.available_width();
-                let inner = (width - 2.0 * PAD).max(40.0);
-                let empty: &[Item] = &[];
-                let (items, running, live) = match &self.session {
-                    Some(s) => (&s.thread.items[..], s.thread.is_turn_running(), s.is_live()),
-                    None => (empty, false, false),
-                };
-                let view = &mut self.view;
-                let n = items.len();
-                if view.heights.len() > n {
-                    view.heights.truncate(n);
-                }
-                for item in &items[view.heights.len()..] {
-                    view.heights.push(estimate(item));
-                }
-                let total = PAD
-                    + view.heights.iter().map(|h| h + gap(*h)).sum::<f32>()
-                    + view.cards_h
-                    + PAD;
-                let (_, rect) = ui.allocate_space(vec2(width, total.max(viewport.height())));
-                let mut moved = false;
-                let mut y = PAD;
-                for (i, item) in items.iter().enumerate() {
-                    let h = view.heights[i];
-                    if y + h >= viewport.min.y && y <= viewport.max.y {
-                        let min = rect.min + vec2(PAD, y);
-                        let mut child = ui.new_child(
-                            UiBuilder::new()
-                                .max_rect(Rect::from_min_size(min, vec2(inner, f32::INFINITY)))
-                                .layout(Layout::top_down(Align::Min)),
-                        );
-                        child.spacing_mut().item_spacing.y = 4.0;
-                        let streaming = running && i + 1 == n;
-                        item_ui(&mut child, view, items, i, item, streaming, live, clicks);
-                        let measured = child.min_rect().height();
-                        if (measured - h).abs() > 0.5 {
-                            view.heights[i] = measured;
-                            moved = true;
+        let mut view = std::mem::take(&mut self.view);
+        let empty: &[Item] = &[];
+        let (items, running, live) = match &self.session {
+            Some(s) => (&s.thread.items[..], s.thread.is_turn_running(), s.is_live()),
+            None => (empty, false, false),
+        };
+        let find = self.find.as_ref().map(|(q, at)| (q.to_lowercase(), *at));
+        let opts = Opts {
+            find: find.as_ref().map(|(q, at)| (q.as_str(), *at)),
+            scroll_to: self.scroll_to.take(),
+            menu: true,
+        };
+        let mut more = Vec::new();
+        items_ui(
+            ui,
+            &mut view,
+            items,
+            running,
+            live,
+            &opts,
+            clicks,
+            &mut |ui| self.cards(ui, &name, &mut more),
+        );
+        clicks.extend(more);
+        self.view = view;
+    }
+
+    /// The background thread shown side by side (ADR 0025): its header, then its
+    /// transcript. Its permission questions can be answered here.
+    fn split_pane(&mut self, ui: &mut Ui, clicks: &mut Vec<Click>) {
+        let Some(i) = self.split.as_ref().and_then(|id| {
+            self.parked
+                .iter()
+                .position(|p| &p.session.thread.meta.id == id)
+        }) else {
+            self.split = None;
+            return;
+        };
+        let name = self.name(&self.parked[i].session.thread.meta.agent);
+        let p = &mut self.parked[i];
+        let (dot, state) = task_state(&p.session, p.attention);
+        egui::Panel::top("agent-split-head")
+            .exact_size(36.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::NONE.fill(theme::BG_PANEL()))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(12.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.0, dot);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(12.0);
+                        if paint::pill(ui, "Close", PillKind::Ghost, PillSize::Inline).clicked() {
+                            clicks.push(Click::Unsplit);
                         }
-                    }
-                    y += view.heights[i] + gap(view.heights[i]);
-                }
-                let mut child = ui.new_child(
-                    UiBuilder::new()
-                        .max_rect(Rect::from_min_size(
-                            rect.min + vec2(PAD, y),
-                            vec2(inner, f32::INFINITY),
-                        ))
-                        .layout(Layout::top_down(Align::Min)),
-                );
-                child.spacing_mut().item_spacing.y = 4.0;
-                self.cards(&mut child, &name, clicks);
-                let cards_h = child.min_rect().height();
-                if (cards_h - self.view.cards_h).abs() > 0.5 {
-                    self.view.cards_h = cards_h;
-                    moved = true;
-                }
-                if moved {
-                    // Measured heights replaced estimates: settle the layout on the next frame.
-                    ui.ctx().request_repaint();
-                }
+                        if paint::pill(ui, "Show", PillKind::Outlined, PillSize::Inline)
+                            .on_hover_text("Make this the thread you write to")
+                            .clicked()
+                        {
+                            clicks.push(Click::SwitchThread(i));
+                        }
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "{} · {name} · {state}",
+                                        thread_title(&p.session.thread.meta)
+                                    ))
+                                    .font(theme::ui_font(theme::BODY))
+                                    .color(theme::TEXT_PRIMARY()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    });
+                });
             });
+        let mut own = Vec::new();
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(theme::BG_PANEL()))
+            .show(ui, |ui| {
+                let s = &p.session;
+                p.view.terms = s.term_outputs();
+                let opts = Opts {
+                    find: None,
+                    scroll_to: None,
+                    menu: false,
+                };
+                items_ui(
+                    ui,
+                    &mut p.view,
+                    &s.thread.items,
+                    s.thread.is_turn_running(),
+                    s.is_live(),
+                    &opts,
+                    &mut own,
+                    &mut |_| {},
+                );
+            });
+        for c in own {
+            match c {
+                Click::Answer(index, id) => p.session.answer(index, &id),
+                Click::Toggle(i) => {
+                    if !p.view.open.remove(&i) {
+                        p.view.open.insert(i);
+                    }
+                }
+                Click::ShowAll(i) => {
+                    p.view.show_all.insert(i);
+                }
+                Click::ToggleFile(i, f) => {
+                    if !p.view.files_open.remove(&(i, f)) {
+                        p.view.files_open.insert((i, f));
+                    }
+                }
+                Click::ToggleTurn(i) => {
+                    if !p.view.turns_open.remove(&i) {
+                        p.view.turns_open.insert(i);
+                    }
+                }
+                Click::Jump(path, line) => clicks.push(Click::Jump(path, line)),
+                _ => {}
+            }
+        }
     }
 
     /// The state cards and rows under the transcript (§4.26 States).
@@ -2542,6 +3479,21 @@ impl AgentPanel {
                     out.push(PanelEvent::FocusEditor);
                 }
             }
+            // Ctrl+V with an image on the clipboard (ADR 0025).
+            let pasted: Vec<Arc<egui::ColorImage>> = ui.input_mut(|i| {
+                let mut got = Vec::new();
+                i.events.retain(|e| match e {
+                    egui::Event::PasteImage(img) => {
+                        got.push(img.clone());
+                        false
+                    }
+                    _ => true,
+                });
+                got
+            });
+            for img in pasted {
+                self.paste_image(&img, out);
+            }
         }
         let hint = if running {
             format!("{name} is working… Enter queues a message for after this turn")
@@ -2599,6 +3551,88 @@ impl AgentPanel {
                     );
                 }
             });
+            ui.add_space(4.0);
+        }
+        // Subagents the running turn started (ADR 0025): Claude's Task and Agent tools.
+        if running && let Some(s) = &self.session {
+            let subs: Vec<String> = s
+                .thread
+                .items
+                .iter()
+                .rev()
+                .take_while(|i| !matches!(i, Item::User { .. }))
+                .filter_map(|i| match i {
+                    Item::Tool { call }
+                        if is_subagent(call)
+                            && matches!(
+                                call.status,
+                                ToolCallStatus::Pending | ToolCallStatus::InProgress
+                            ) =>
+                    {
+                        Some(call.title.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !subs.is_empty() {
+                ui.horizontal(|ui| {
+                    let what = if subs.len() == 1 {
+                        "subagent"
+                    } else {
+                        "subagents"
+                    };
+                    paint::micro_label(
+                        ui,
+                        &format!("{} {what} running", subs.len()),
+                        theme::TEXT_MUTED(),
+                    )
+                    .on_hover_text(subs.join("\n"));
+                    ui.add(
+                        Label::new(
+                            RichText::new(&subs[0])
+                                .font(theme::ui_font(theme::SMALL))
+                                .color(theme::TEXT_SECONDARY()),
+                        )
+                        .truncate(),
+                    );
+                });
+                ui.add_space(4.0);
+            }
+        }
+        // Messages queued behind the turn (ADR 0025): each can be taken back to edit.
+        let queued = self
+            .session
+            .as_ref()
+            .map(Session::queued_texts)
+            .unwrap_or_default();
+        for (i, text) in queued.iter().enumerate() {
+            ui.horizontal(|ui| {
+                paint::micro_label(ui, &format!("Queued {}", i + 1), theme::TEXT_MUTED());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if paint::pill(ui, "Remove", PillKind::Ghost, PillSize::Inline).clicked() {
+                        clicks.push(Click::Unqueue(i, false));
+                    }
+                    if paint::pill(ui, "Edit", PillKind::Ghost, PillSize::Inline)
+                        .on_hover_text("Take it off the queue and into the field")
+                        .clicked()
+                    {
+                        clicks.push(Click::Unqueue(i, true));
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let first = text.lines().next().unwrap_or_default();
+                        ui.add(
+                            Label::new(
+                                RichText::new(first)
+                                    .font(theme::ui_font(theme::SMALL))
+                                    .color(theme::TEXT_SECONDARY()),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            });
+        }
+        if !queued.is_empty() {
             ui.add_space(4.0);
         }
         // The agent's slash commands for what is typed (M11).
@@ -2853,6 +3887,64 @@ impl AgentPanel {
             if let Some(i) = drop_image {
                 self.images.remove(i);
             }
+            let chip_style = ChipStyle {
+                fill: theme::BG_RAISED(),
+                border: theme::LINE_STRONG(),
+                text: theme::TEXT_SECONDARY(),
+                hover_fill: Some(theme::BG_PILL()),
+            };
+            for (i, f) in self.files.iter().enumerate() {
+                if paint::chip(
+                    ui,
+                    22.0,
+                    chip_style,
+                    ChipGlyph::Dot(theme::TEXT_MUTED()),
+                    &format!("{}  ×", file_name(f)),
+                    Sense::click(),
+                    None,
+                )
+                .on_hover_text(format!("{}\nGoes with the next message. Click to remove it.", f.display()))
+                .clicked()
+                {
+                    clicks.push(Click::RemoveFile(i));
+                }
+            }
+            if !self.comments.is_empty() {
+                let n = self.comments.len();
+                let list: Vec<String> = self
+                    .comments
+                    .iter()
+                    .map(|(p, l, c)| format!("{}:{l}: {c}", file_name(p)))
+                    .collect();
+                if paint::chip(
+                    ui,
+                    22.0,
+                    chip_style,
+                    ChipGlyph::Dot(theme::WARN()),
+                    &format!("{n} {}  ×", if n == 1 { "comment" } else { "comments" }),
+                    Sense::click(),
+                    None,
+                )
+                .on_hover_text(list.join("\n") + "\n\nGo with the next message. Click to drop them.")
+                .clicked()
+                {
+                    clicks.push(Click::ClearComments);
+                }
+            }
+            if paint::chip(
+                ui,
+                22.0,
+                chip_style,
+                ChipGlyph::Chevron,
+                "Attach",
+                Sense::click(),
+                None,
+            )
+            .on_hover_text("Attach files or images to the next message. You can also paste an image, or drop files here.")
+            .clicked()
+            {
+                clicks.push(Click::AttachFiles);
+            }
             // Follow (M11): the editor goes where the agent's tools point.
             let style = ChipStyle {
                 fill: Color32::TRANSPARENT,
@@ -2907,6 +3999,14 @@ impl AgentPanel {
                     if queued > 0 {
                         paint::micro_label(ui, &format!("{queued} queued"), theme::TEXT_MUTED())
                             .on_hover_text("Sent in order as each turn ends. Stop drops them.");
+                    }
+                    if let Some(t) = self.session.as_ref().and_then(|s| s.thread.turn_began()) {
+                        ui.label(
+                            RichText::new(format!("Working for {}", took(t.elapsed().as_secs())))
+                                .font(theme::ui_font(theme::CAPTION))
+                                .color(theme::TEXT_MUTED()),
+                        );
+                        ui.ctx().request_repaint_after(Duration::from_secs(1));
                     }
                 } else {
                     let ready = !blocked && !self.composer.trim().is_empty();
@@ -2978,7 +4078,7 @@ impl AgentPanel {
                 continue;
             };
             match std::fs::read(&path) {
-                Ok(data) if data.len() <= 8 * 1024 * 1024 => self.images.push((
+                Ok(data) if data.len() <= IMAGE_MAX => self.images.push((
                     path.file_name()
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
                     mime.to_owned(),
@@ -3050,6 +4150,19 @@ pub(crate) fn take_bare_key(i: &mut egui::InputState, key: Key) -> bool {
         _ => true,
     });
     hit
+}
+
+/// Whether a tool call starts a subagent: Claude's `Task` and `Agent` tools, as
+/// claude-agent-acp titles them. shortcut: a title check, not a protocol field (ACP has
+/// none for subagents); upgrade when ACP adds one.
+fn is_subagent(call: &ToolCall) -> bool {
+    let t = call.title.trim_start();
+    t.starts_with("Task") || t.starts_with("Agent")
+}
+
+/// The find bar's field.
+fn find_id() -> Id {
+    Id::unique("agent-find")
 }
 
 /// The composer's text field.
@@ -3337,12 +4450,351 @@ fn item_ui(
         Item::Changes { files, checkpoint } => {
             changes_card(ui, view, i, files, checkpoint.is_some(), clicks)
         }
-        Item::TurnEnd { stop } => {
+        Item::TurnEnd { stop, .. } => {
             if let Some(t) = stop_text(stop.as_ref()) {
                 muted(ui, t);
             }
         }
     }
+}
+
+/// How a transcript is drawn besides its items.
+struct Opts<'a> {
+    /// Ctrl+F: the lowercase query and the current match's place among the matches.
+    find: Option<(&'a str, usize)>,
+    /// Scroll to this item.
+    scroll_to: Option<usize>,
+    /// Messages get a `···` menu (the shown thread only).
+    menu: bool,
+}
+
+/// What an item is in the folded transcript (ADR 0025): a finished turn keeps its
+/// message, its last answer, its errors, its Changes card and open questions; the steps
+/// between fold under one `Worked for` row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fold {
+    Show,
+    /// The first folded step: draws the turn's `Worked for` row, then itself when open.
+    Head {
+        user: usize,
+        secs: Option<u64>,
+        steps: usize,
+        open: bool,
+    },
+    Hidden,
+}
+
+/// Whether item `item` folds away in a finished turn whose last answer is item `last`.
+fn foldable(item: &Item, i: usize, last: Option<usize>) -> bool {
+    match item {
+        Item::Thought { .. } | Item::Tool { .. } | Item::Plan { .. } | Item::Notice { .. } => true,
+        Item::Permission { answer, .. } => answer.is_some(),
+        Item::Agent { .. } => Some(i) != last,
+        _ => false,
+    }
+}
+
+fn folds(items: &[Item], open: &HashSet<usize>) -> Vec<Fold> {
+    let mut out = vec![Fold::Show; items.len()];
+    let mut i = 0;
+    while i < items.len() {
+        if !matches!(items[i], Item::User { .. }) {
+            i += 1;
+            continue;
+        }
+        let user = i;
+        let Some(end) = items[user + 1..]
+            .iter()
+            .position(|x| matches!(x, Item::User { .. } | Item::TurnEnd { .. }))
+            .map(|k| user + 1 + k)
+            .filter(|&e| matches!(items[e], Item::TurnEnd { .. }))
+        else {
+            // Running, or cut short: shown as it is.
+            i += 1;
+            continue;
+        };
+        let secs = match &items[end] {
+            Item::TurnEnd { secs, .. } => *secs,
+            _ => None,
+        };
+        let last = (user + 1..end)
+            .rev()
+            .find(|&k| matches!(items[k], Item::Agent { .. }));
+        let steps: Vec<usize> = (user + 1..end)
+            .filter(|&k| foldable(&items[k], k, last))
+            .collect();
+        if let Some(&first) = steps.first() {
+            let is_open = open.contains(&user);
+            out[first] = Fold::Head {
+                user,
+                secs,
+                steps: steps.len(),
+                open: is_open,
+            };
+            if !is_open {
+                for &k in &steps[1..] {
+                    out[k] = Fold::Hidden;
+                }
+            }
+        }
+        i = end + 1;
+    }
+    out
+}
+
+/// `42s`, `3m 05s`, `1h 02m`.
+fn took(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
+    }
+}
+
+/// The text Ctrl+F looks in.
+fn searchable(item: &Item) -> Option<&str> {
+    match item {
+        Item::User { text, .. }
+        | Item::Agent { text }
+        | Item::Thought { text }
+        | Item::Error { text }
+        | Item::Notice { text } => Some(text),
+        Item::Tool { call } => Some(&call.title),
+        _ => None,
+    }
+}
+
+/// The items matching a lowercase query, in order.
+fn find_matches(items: &[Item], query: &str) -> Vec<usize> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| searchable(i).is_some_and(|t| t.to_lowercase().contains(query)))
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// A finished turn's `Worked for` row: a click folds or unfolds its steps.
+fn worked_row(
+    ui: &mut Ui,
+    user: usize,
+    secs: Option<u64>,
+    steps: usize,
+    open: bool,
+    clicks: &mut Vec<Click>,
+) {
+    let what = if steps == 1 { "step" } else { "steps" };
+    let label = match secs {
+        Some(s) => format!(
+            "{} Worked for {} · {steps} {what}",
+            if open { "▾" } else { "▸" },
+            took(s)
+        ),
+        None => format!("{} {steps} {what}", if open { "▾" } else { "▸" }),
+    };
+    let r = ui
+        .add(
+            Label::new(
+                RichText::new(label)
+                    .font(theme::ui_font(theme::SMALL))
+                    .color(theme::TEXT_MUTED()),
+            )
+            .sense(Sense::click()),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if open {
+            "Fold the steps"
+        } else {
+            "Show the steps"
+        });
+    if r.clicked() {
+        clicks.push(Click::ToggleTurn(user));
+    }
+}
+
+/// A message's `···` menu (ADR 0025): copy, edit and resend, fork, revert to here.
+fn item_menu(
+    ui: &mut Ui,
+    rect: Rect,
+    i: usize,
+    item: &Item,
+    running: bool,
+    clicks: &mut Vec<Click>,
+) {
+    let user = matches!(item, Item::User { .. });
+    if !user && !matches!(item, Item::Agent { .. }) {
+        return;
+    }
+    let b = Rect::from_min_size(pos2(rect.right() - 26.0, rect.top()), vec2(24.0, 18.0));
+    let id = Id::unique(("agent-item-menu", i));
+    let resp = ui
+        .interact(b, id, Sense::click())
+        .on_hover_text("Copy, fork, edit and resend…");
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    if !ui.rect_contains_pointer(rect) && !open {
+        return;
+    }
+    ui.painter().rect_filled(b, 0.0, theme::BG_PILL());
+    ui.painter().text(
+        b.center(),
+        egui::Align2::CENTER_CENTER,
+        "···",
+        theme::ui_font(theme::SMALL),
+        theme::TEXT_SECONDARY(),
+    );
+    egui::Popup::menu(&resp).show(|ui| {
+        if ui.button("Copy").clicked() {
+            clicks.push(Click::Copy(i));
+        }
+        if user {
+            let r = ui
+                .add_enabled(!running, egui::Button::new("Edit and resend"))
+                .on_hover_text("A new thread with the conversation before this message, which you can change and send");
+            if r.clicked() {
+                clicks.push(Click::EditResend(i));
+            }
+        }
+        let upto = if user { i } else { i + 1 };
+        if ui
+            .button("Fork from here")
+            .on_hover_text("A new thread with the conversation up to here")
+            .clicked()
+        {
+            clicks.push(Click::Fork(upto));
+        }
+        if user {
+            let r = ui
+                .add_enabled(!running, egui::Button::new("Revert files to here…"))
+                .on_hover_text("Put back every file this thread changed from this message on");
+            if r.clicked() {
+                clicks.push(Click::RevertTo(i));
+            }
+        }
+    });
+}
+
+/// A transcript (§4.26, ADR 0025): only items inside the viewport are laid out and drawn;
+/// the rest count with the height they had when last drawn, or an estimate (as
+/// `markdown.rs` does for blocks). `cards` draws the state cards under the items.
+#[expect(clippy::too_many_arguments, reason = "one transcript's drawing inputs")]
+fn items_ui(
+    ui: &mut Ui,
+    view: &mut View,
+    items: &[Item],
+    running: bool,
+    live: bool,
+    opts: &Opts,
+    clicks: &mut Vec<Click>,
+    cards: &mut dyn FnMut(&mut Ui),
+) {
+    let fold = folds(items, &view.turns_open);
+    let matches = opts
+        .find
+        .map(|(q, _)| find_matches(items, q))
+        .unwrap_or_default();
+    let current = opts.find.and_then(|(_, at)| matches.get(at).copied());
+    let n = items.len();
+    if view.heights.len() > n {
+        view.heights.truncate(n);
+    }
+    for item in &items[view.heights.len()..] {
+        view.heights.push(estimate(item));
+    }
+    let mut area = ScrollArea::vertical()
+        .id_salt(("agent-transcript", view.root.as_os_str().len(), opts.menu))
+        .stick_to_bottom(true)
+        .auto_shrink([false; 2]);
+    if let Some(t) = opts.scroll_to.filter(|&t| t < n) {
+        let y: f32 = PAD + view.heights[..t].iter().map(|h| h + gap(*h)).sum::<f32>();
+        area = area.vertical_scroll_offset((y - 40.0).max(0.0));
+    }
+    area.show_viewport(ui, |ui, viewport| {
+        let width = ui.available_width();
+        let inner = (width - 2.0 * PAD).max(40.0);
+        let total =
+            PAD + view.heights.iter().map(|h| h + gap(*h)).sum::<f32>() + view.cards_h + PAD;
+        let (_, rect) = ui.allocate_space(vec2(width, total.max(viewport.height())));
+        let mut moved = false;
+        let mut y = PAD;
+        for (i, item) in items.iter().enumerate() {
+            if fold[i] == Fold::Hidden {
+                if view.heights[i] != 0.0 {
+                    view.heights[i] = 0.0;
+                    moved = true;
+                }
+                continue;
+            }
+            let h = view.heights[i];
+            if y + h >= viewport.min.y && y <= viewport.max.y {
+                let min = rect.min + vec2(PAD, y);
+                let mut child = ui.new_child(
+                    UiBuilder::new()
+                        .max_rect(Rect::from_min_size(min, vec2(inner, f32::INFINITY)))
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                child.spacing_mut().item_spacing.y = 4.0;
+                let streaming = running && i + 1 == n;
+                match fold[i] {
+                    Fold::Head {
+                        user,
+                        secs,
+                        steps,
+                        open,
+                    } => {
+                        worked_row(&mut child, user, secs, steps, open, clicks);
+                        if open {
+                            item_ui(&mut child, view, items, i, item, streaming, live, clicks);
+                        }
+                    }
+                    _ => item_ui(&mut child, view, items, i, item, streaming, live, clicks),
+                }
+                let drawn = child.min_rect();
+                if matches.contains(&i) {
+                    let bar = Rect::from_min_max(
+                        pos2(drawn.left() - 7.0, drawn.top()),
+                        pos2(drawn.left() - 5.0, drawn.bottom()),
+                    );
+                    let colour = if current == Some(i) {
+                        theme::ACCENT()
+                    } else {
+                        theme::WARN_LINE()
+                    };
+                    ui.painter().rect_filled(bar, 0.0, colour);
+                }
+                if opts.menu && !matches!(fold[i], Fold::Head { open: false, .. }) {
+                    item_menu(ui, drawn, i, item, running, clicks);
+                }
+                let measured = drawn.height();
+                if (measured - h).abs() > 0.5 {
+                    view.heights[i] = measured;
+                    moved = true;
+                }
+            }
+            y += view.heights[i] + gap(view.heights[i]);
+        }
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_size(
+                    rect.min + vec2(PAD, y),
+                    vec2(inner, f32::INFINITY),
+                ))
+                .layout(Layout::top_down(Align::Min)),
+        );
+        child.spacing_mut().item_spacing.y = 4.0;
+        cards(&mut child);
+        let cards_h = child.min_rect().height();
+        if (cards_h - view.cards_h).abs() > 0.5 {
+            view.cards_h = cards_h;
+            moved = true;
+        }
+        if moved {
+            // Measured heights replaced estimates: settle the layout on the next frame.
+            ui.ctx().request_repaint();
+        }
+    });
 }
 
 /// Diff lines a Changes card shows per file before pointing to the file.
@@ -5084,6 +6536,8 @@ mod tests {
         let mut p = AgentPanel::new();
         p.folder = Some(folder.clone());
         p.session = Some(Session::new(t));
+        // Every turn unfolded (ADR 0025): the most there is to draw, as before folding.
+        p.view.turns_open = (0..items).collect();
         let mut e = Editors::new();
         // One frame at 60 Hz time, so scroll smoothing and animations progress as in the app.
         let mut clock = 0.0;
@@ -5321,5 +6775,195 @@ mod tests {
             "Always allowed"
         );
         assert_eq!(answer_text(&opts, &Answer::Cancelled), "Cancelled");
+    }
+
+    // ---------------------------------------------------------------- ADR 0025
+
+    /// A finished turn with a thought, a tool call and two answers.
+    fn finished_turn(folder: &Path, dir: Option<&Path>) -> Thread {
+        let mut t = Thread::new("claude", folder, dir);
+        t.begin_turn("fix the bug", None);
+        t.apply(SessionUpdate::AgentThoughtChunk(acp_chunk("thinking")));
+        t.apply(SessionUpdate::AgentMessageChunk(acp_chunk(
+            "Looking first.",
+        )));
+        t.apply(SessionUpdate::ToolCall(ToolCall::new("t1", "Read a.luau")));
+        t.apply(SessionUpdate::AgentMessageChunk(acp_chunk("Fixed it.")));
+        t.end_turn(Ok(StopReason::EndTurn), None);
+        t
+    }
+
+    #[test]
+    fn a_finished_turn_folds_its_steps_under_one_row() {
+        let t = finished_turn(Path::new("/p"), None);
+        let f = folds(&t.items, &HashSet::new());
+        // user, thought (head), agent, tool, last answer, end.
+        assert!(matches!(
+            f[1],
+            Fold::Head {
+                user: 0,
+                steps: 3,
+                open: false,
+                ..
+            }
+        ));
+        assert_eq!(f[2], Fold::Hidden);
+        assert_eq!(f[3], Fold::Hidden);
+        assert_eq!(f[4], Fold::Show, "the last answer stays");
+        assert_eq!(f[0], Fold::Show);
+        // Unfolded, every step shows under the row.
+        let f = folds(&t.items, &HashSet::from([0]));
+        assert!(matches!(f[1], Fold::Head { open: true, .. }));
+        assert_eq!(f[2], Fold::Show);
+        // A running turn isn't folded.
+        let mut t = t;
+        t.begin_turn("again", None);
+        t.items.push(Item::Thought { text: "t".into() });
+        let n = t.items.len();
+        assert_eq!(folds(&t.items, &HashSet::new())[n - 1], Fold::Show);
+        assert_eq!(took(42), "42s");
+        assert_eq!(took(185), "3m 05s");
+        assert_eq!(took(3720), "1h 02m");
+    }
+
+    #[test]
+    fn find_matches_messages_and_tool_titles() {
+        let t = finished_turn(Path::new("/p"), None);
+        assert_eq!(find_matches(&t.items, "fix"), vec![0, 4]);
+        assert_eq!(find_matches(&t.items, "a.luau"), vec![3]);
+        assert!(find_matches(&t.items, "").is_empty());
+    }
+
+    /// Fork, edit and resend, and side chats: a new thread holding the items before the
+    /// point, and the conversation as a seed that goes with its first message once.
+    #[test]
+    fn a_fork_carries_the_conversation_once() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("fork");
+        let state = folder.join("state");
+        let dir = threads_dir(&state, &folder);
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state));
+        let mut e = Editors::new();
+        let mut t = finished_turn(&folder, Some(&dir));
+        t.flush().unwrap();
+        let parent = t.meta.id.clone();
+        p.session = Some(Session::new(t));
+        let mut out = Vec::new();
+        p.apply(Click::EditResend(0), &ctx, &mut e, &mut out);
+        let s = p.session.as_ref().unwrap();
+        assert_ne!(s.thread.meta.id, parent);
+        assert_eq!(s.thread.meta.parent.as_deref(), Some(parent.as_str()));
+        assert_eq!(p.composer, "fix the bug", "the message to edit");
+        assert!(matches!(s.thread.items[..], [Item::Notice { .. }]));
+        assert!(p.extra_attachments().iter().any(|a| matches!(
+            a,
+            acp::Attachment::Text { text, .. } if text.is_empty()
+        )));
+        // A side chat of the parent: every item, listed under it.
+        let _ = p.resume(&dir.join(format!("{parent}.jsonl")));
+        p.apply(Click::SideChat, &ctx, &mut e, &mut out);
+        let s = p.session.as_ref().unwrap();
+        assert!(s.thread.meta.side);
+        assert!(s.thread.meta.seed.as_deref().unwrap().contains("Fixed it."));
+        assert_eq!(s.thread.items.len(), 7, "six items and the notice");
+        p.sent_extras();
+        assert!(p.extra_attachments().is_empty(), "the seed goes once");
+        window(&ctx, &mut p, &mut e);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Rename, pin and archive reach a thread's file; pinned list first, archived only
+    /// when asked; the draft stays with its thread.
+    #[test]
+    fn thread_fields_reach_its_file_and_the_list() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("fields");
+        let state = folder.join("state");
+        let dir = threads_dir(&state, &folder);
+        let saved = |title: &str| {
+            let mut t = Thread::new("claude", &folder, Some(&dir));
+            t.begin_turn(title, None);
+            t.end_turn(Ok(StopReason::EndTurn), None);
+            t.flush().unwrap();
+            t.file().unwrap().to_path_buf()
+        };
+        let (old, new) = (saved("older"), saved("newer"));
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state));
+        let mut e = Editors::new();
+        p.refresh_threads();
+        let mut out = Vec::new();
+        p.apply(
+            Click::Rename(old.clone(), "older".into()),
+            &ctx,
+            &mut e,
+            &mut out,
+        );
+        p.renaming.as_mut().unwrap().1 = "Renamed".into();
+        p.apply(Click::CommitRename, &ctx, &mut e, &mut out);
+        p.apply(Click::Pin(old.clone()), &ctx, &mut e, &mut out);
+        p.apply(Click::Archive(new.clone()), &ctx, &mut e, &mut out);
+        let (t, _) = Thread::load(&old).unwrap();
+        assert_eq!((t.meta.title.as_str(), t.meta.pinned), ("Renamed", true));
+        assert!(Thread::load(&new).unwrap().0.meta.archived);
+        let rows = p.task_rows();
+        assert_eq!(rows[0].title, "Renamed", "pinned first");
+        window(&ctx, &mut p, &mut e);
+        // A draft: kept when another thread is shown, and back when this one is.
+        let _ = p.resume(&old);
+        p.composer = "half a thought".into();
+        let _ = p.resume(&new);
+        assert!(p.composer.is_empty());
+        let _ = p.resume(&old);
+        assert_eq!(p.composer, "half a thought");
+        assert!(
+            out.iter()
+                .all(|e| !matches!(e, PanelEvent::Status(_, true)))
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Board and Automations pages draw, and a to-do is kept in the folder's board.
+    #[test]
+    fn the_board_keeps_its_to_dos() {
+        let ctx = Context::default();
+        theme::choose(&ctx, false);
+        let folder = temp_folder("board");
+        let state = folder.join("state");
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state.clone()));
+        let mut e = Editors::new();
+        let mut out = Vec::new();
+        p.apply(Click::Page(Page::Board), &ctx, &mut e, &mut out);
+        p.todo_text = "write the docs".into();
+        p.apply(Click::Board(BoardClick::AddTodo), &ctx, &mut e, &mut out);
+        window(&ctx, &mut p, &mut e);
+        let board = crate::board::Board::load(&threads_dir(&state, &folder));
+        assert_eq!(board.todos.len(), 1);
+        assert_eq!(p.column(&board.todos[0]), work::Column::ToDo);
+        p.auto_form.name = "check".into();
+        p.auto_form.prompt = "look".into();
+        p.auto_form.when = "soon".into();
+        p.apply(
+            Click::Board(BoardClick::AddAutomation),
+            &ctx,
+            &mut e,
+            &mut out,
+        );
+        assert!(matches!(out.last(), Some(PanelEvent::Status(_, true))));
+        p.auto_form.when = "30".into();
+        p.apply(
+            Click::Board(BoardClick::AddAutomation),
+            &ctx,
+            &mut e,
+            &mut out,
+        );
+        p.apply(Click::Page(Page::Automations), &ctx, &mut e, &mut out);
+        assert_eq!(p.board.automations.len(), 1);
+        window(&ctx, &mut p, &mut e);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

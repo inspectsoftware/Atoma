@@ -454,3 +454,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **At most one update every 15 s:** a file switched to and away within that time may never show. The limit is from Discord's older RPC pages; today's documentation names none [U].
 - **The pictures are the owner's to upload** to the Discord application (ADR 0024 decision 7). Until they are, the card has no pictures, and a language added to `icons.rs` later needs its picture uploaded too.
 - **Only Windows was run against Discord.** macOS and Linux compile in CI and look for the socket in `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`, `TEMP` and `/tmp`; a Discord installed as a Flatpak or Snap puts it elsewhere.
+
+## AtomaCode agent window, from Claude Code+ (ADR 0025)
+
+- **A fork starts a new agent session.** ACP has no fork or rewind, so a fork, Edit and resend and a side chat send the conversation so far as text with their first message. The agent sees a summary of the tool calls, not their output. Revert files to here puts files back but can't make the agent forget the turns.
+- **Automations run only while Atoma Code is open on the folder,** and only with the agent picked for new threads when they were made. Runs missed while it was closed become one run when the folder opens again, if a run is due by then.
+- **Subagents are found by the tool's title** (`Task`, `Agent`, as claude-agent-acp names them). Another agent's subagents don't show in the strip.
+- **Search in the Tasks column looks at titles, agents and states,** not inside threads that aren't open.
+- **Commit all stages every change in the folder,** not only the thread's. A worktree thread's changes reach the folder's git after Apply to folder.
+- **No OS notification:** a thread that needs you flashes the taskbar button only.

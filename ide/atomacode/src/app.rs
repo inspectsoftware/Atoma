@@ -276,6 +276,10 @@ pub struct App {
     agent_save: Option<PathBuf>,
     /// `Delete thread…`'s confirmation while open: the thread's file and title.
     confirm_thread: Option<(PathBuf, String)>,
+    /// `Revert files to here` on a user message (ADR 0025): the item, its turns and files.
+    confirm_revert: Option<(usize, usize, usize)>,
+    /// A background thread wants the user: flash the taskbar if no window has the focus.
+    want_attention: bool,
     /// The worktree strip's Remove confirmation while open: the thread it asks about, the
     /// files not applied yet, and whether Apply to folder ran before.
     confirm_worktree: Option<(String, usize, bool)>,
@@ -461,6 +465,8 @@ impl App {
             main_front: false,
             agent_save: None,
             confirm_thread: None,
+            confirm_revert: None,
+            want_attention: false,
             confirm_worktree: None,
             icon: std::sync::Arc::new(
                 eframe::icon_data::from_png_bytes(crate::ICON).unwrap_or_default(),
@@ -1736,6 +1742,11 @@ impl App {
                 PanelEvent::ConfirmDelete { path, title } => {
                     self.confirm_thread = Some((path, title));
                 }
+                PanelEvent::ConfirmRevert { item, turns, files } => {
+                    self.confirm_revert = Some((item, turns, files));
+                }
+                PanelEvent::Attention => self.want_attention = true,
+                PanelEvent::Git(ask) => self.agent_git(ask),
                 PanelEvent::ConfirmRemoveWorktree {
                     thread,
                     unapplied,
@@ -3108,6 +3119,7 @@ impl App {
             || self.confirm_replace.is_some()
             || self.confirm_reject.is_some()
             || self.confirm_thread.is_some()
+            || self.confirm_revert.is_some()
             || self.confirm_worktree.is_some()
             || self.confirm_delete.is_some()
             || self.disk_conflict.is_some()
@@ -5149,6 +5161,7 @@ impl App {
         self.show_agent = false;
         self.confirm_reject = None;
         self.confirm_thread = None;
+        self.confirm_revert = None;
         self.confirm_worktree = None;
     }
 
@@ -5180,6 +5193,7 @@ impl App {
             self.panel_events(events);
             self.confirm_reject_ui(&ctx);
             self.confirm_thread_ui(&ctx);
+            self.confirm_revert_ui(&ctx);
             self.confirm_worktree_ui(&ctx);
             self.disk_conflict_ui(&ctx, true);
             if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
@@ -5415,6 +5429,74 @@ impl App {
     }
 
     /// `Delete thread…`'s confirmation (§4.35), in the agent window.
+    /// `Revert files to here`'s confirmation (ADR 0025), in the agent window.
+    fn confirm_revert_ui(&mut self, ctx: &egui::Context) {
+        let Some((item, turns, files)) = self.confirm_revert else {
+            return;
+        };
+        let n =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let title = format!(
+            "Put back {} that {} changed?",
+            n(files, "file", "files"),
+            n(turns, "turn", "turns")
+        );
+        let body = "Each file goes back to how it was before the first of these turns, as                     Restore all does on each Changes card. A file changed since, or not this                     thread's alone, is left as it is. The conversation stays.";
+        if let Some(yes) = confirm_sheet(ctx, "revert-sheet", "Revert", &title, body, "Revert") {
+            self.confirm_revert = None;
+            if yes {
+                let ev = self.agent.revert_to(item, &mut self.editors);
+                self.panel_events(ev);
+            }
+        }
+    }
+
+    /// The agent window's Git menu (ADR 0025), on the folder's git.
+    fn agent_git(&mut self, ask: crate::agent_ui::GitAsk) {
+        use crate::agent_ui::GitAsk;
+        use crate::git::Remote;
+        if ask == GitAsk::PullRequest {
+            self.panel_events(vec![PanelEvent::RunInTerminal(
+                "gh pr create --fill".into(),
+            )]);
+            return;
+        }
+        let Some(f) = self.folder.as_mut() else {
+            return;
+        };
+        if f.git.root.is_none() {
+            self.set_status("This folder isn't in a git repository", true);
+            return;
+        }
+        match ask {
+            GitAsk::CommitAll(message) => {
+                let paths: Vec<String> = f
+                    .git
+                    .status
+                    .changes
+                    .iter()
+                    .map(|c| c.path.clone())
+                    .collect();
+                if paths.is_empty() {
+                    self.set_status("Nothing to commit", false);
+                    return;
+                }
+                f.git.stage(paths);
+                f.git.commit(message, false);
+                self.set_status("Committing…", false);
+            }
+            GitAsk::Push => {
+                f.git.remote(Remote::Push);
+                self.set_status("Talking to the remote…", false);
+            }
+            GitAsk::Pull => {
+                f.git.remote(Remote::Pull);
+                self.set_status("Talking to the remote…", false);
+            }
+            GitAsk::PullRequest => {}
+        }
+    }
+
     fn confirm_thread_ui(&mut self, ctx: &egui::Context) {
         let Some((path, title)) = self.confirm_thread.clone() else {
             return;
@@ -5954,6 +6036,19 @@ impl eframe::App for App {
         // The agent runs whether or not its panel is shown.
         let ev = self.agent.poll(&mut self.editors);
         self.panel_events(ev);
+        let ev = self.agent.tick(&ctx);
+        self.panel_events(ev);
+        if std::mem::take(&mut self.want_attention) {
+            let agents = egui::ViewportId::from_hash_of("agents");
+            let focused = ctx.input(|i| i.viewport().focused == Some(true))
+                || (self.show_agent
+                    && ctx.input_for(agents, |i| i.viewport().focused == Some(true)));
+            if !focused {
+                ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+        }
         self.shortcuts(&ctx);
         self.auto_save(&ctx);
 

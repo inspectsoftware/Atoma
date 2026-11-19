@@ -1780,6 +1780,20 @@ Each mark has its own shape, so colour is never the only sign. A click in the st
 
 **Status messages:** `Deleted the thread`; `Couldn't delete the thread: {error}`.
 
+#### What came from Claude Code+ (ADR 0025, 2026-11-19)
+
+The layout waits for the owner's review, as the rest of the window does.
+
+- **Tasks:** under `New task`, three pills switch the page: `Threads`, `Board`, `Automations`. Then a search field (small text). Rows: pinned first (`Pinned · ` before the muted line), then live by Needs you, Stopped with an error, Done, Working, Idle, then `Earlier`. A side chat is `↳ title`, right under its thread. Rename edits the row in place (Enter keeps, Esc drops). `Show archived (n)` is a ghost pill at the end.
+- **Header:** a `Thread ▾` chip on the right: Side chat, Set goal…, Export…, then under a caption `Git, in this folder`: Commit all…, Pull, Push, Create pull request.
+- **Strips under the header,** 32px each, when they apply: Find (field, `n of m`, Previous, Next, Close); Goal (the goal, `Keep going: on|off`, Clear) or its edit box; Commit (message, Commit all, Cancel).
+- **Transcript:** a finished turn's steps fold under a small muted `▸ Worked for 1m 12s · 7 steps` row at the first step; `▾` when open. Find marks a matching item with a 2px bar left of it, accent for the current match. A message shows a 24×18 `···` box at its top right while hovered; its menu is Copy, Edit and resend, Fork from here, Revert files to here….
+- **Composer:** above the field, a subagents line (micro label, the first title) and one row per queued message (`Queued n`, its first line, Edit, Remove). In the chip row, after the images: attached files (`name ×`), the comments chip (warn dot, `n comments ×`), then `Attach`. Beside Stop: `Working for …` in caption text.
+- **Code column:** `Code` and `Diff` pills before `Open in editor`. In Diff, a 30px strip with `Last turn` and `All turns`, then 18px mono rows with the new line's number; a hovered row is raised and a click opens a comment field under it. A commented line has a warn dot at its right.
+- **Side by side:** the Code column's place shows the other thread: a 36px header (state dot, `title · agent · state`, Show, Close) and its transcript, without the `···` menus.
+- **Board:** the page's title and a line, a field and `Add`, then five equal columns (`To do · n` …), each card a surface tile with the text and pills: Start, Done (To do); Open, Done (Running, Needs you, Review); Reopen (Done); Delete.
+- **Automations:** the title and a line saying they run while Atoma Code is open, a form tile (Name, Prompt, Every / Daily at, `Each run continues the same thread`, Add automation), then a tile per automation (dot, name, `agent · every 30 min · ran 5 min ago`, the prompt, Run now, Pause/Resume, Open last run, Delete).
+
 ### 4.36 The Settings window (ADR 0023, owner request, 2026-11-15)
 
 **Status:** built on 2026-11-15, from the owner's direction ("a window opens with every setting you'd need for customization or the IDE itself"). The pages and the layout are the builder's first cut and wait for the owner's review.

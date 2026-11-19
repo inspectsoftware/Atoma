@@ -221,7 +221,8 @@ Sizes are estimates: S is small, M medium, L large.
 - **Verified by:** porcelain fixture tests; temp-repo tests in CI, including `autocrlf` and git missing; status on 50k files never blocks the UI.
 
 ### M10: Harness isolation and review (M–L)
-- **Owner decisions (2026-11-14):** checkpoints as hidden refs in the user's repository (efs/atomacode/...), with a one-time warning; restore is files only.
+- **Owner decisions (2026-11-14):** checkpoints as hidden refs in the user's repository (
+efs/atomacode/...), with a one-time warning; restore is files only.
 - **Worktrees:** one per thread, with cleanup.
 - **Checkpoints:** one per turn in `refs/atomacode/checkpoints/...`, built with a temporary `GIT_INDEX_FILE`, so the user's index and branch are untouched.
 - **Diffs:** the per-turn diff compares checkpoint trees, so changes made from a shell are caught too.
@@ -353,6 +354,7 @@ Sizes are estimates: S is small, M medium, L large.
 - **The window replaces the agent panel** in the right dock (owner, 2026-11-15); it is not a second place for the same thing.
 - **Before code:** a design-spec section and an ADR (it changes ADR 0008's right dock and ADR 0010's panel), for the owner's review.
 - **It also takes the agent panel's open gaps:** deleting threads, removing old worktrees, pasting an image, `@symbol`.
+- **Claude Code+'s features,** added by the owner on 2026-11-19 (ADR 0025): search, pin, archive, rename; folded turns, find, fork, edit and resend, side chats, revert to a message; drafts, attachments, a pasted image, the queue; the Diff with review comments and git from the window; side by side; goals; the Board; automations. **Status:** built on 2026-11-19 (STATUS); the layout waits for the owner's review.
 - **Then** the run with real agents (`docs/RELEASE_CHECKLIST.md` §3).
 
 ### M18: the Extensions page, the Settings window and Run for more languages (added by the owner on 2026-11-15)
