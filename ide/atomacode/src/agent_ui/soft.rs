@@ -455,3 +455,189 @@ pub fn round_button(ui: &mut Ui, glyph: Icon, name: &str, enabled: bool, danger:
 pub fn job(text: &str, color: Color32) -> egui::text::LayoutJob {
     egui::text::LayoutJob::simple_singleline(text.to_owned(), theme::ui_font(theme::SMALL), color)
 }
+
+/// Height of a labelled control in the options row under the composer.
+const FIELD_H: f32 = 26.0;
+
+/// The muted label a field starts with; returns where its control begins.
+fn field_label(ui: &Ui, rect: Rect, label: &str) -> f32 {
+    let g = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        theme::ui_font(theme::SMALL),
+        theme::TEXT_MUTED(),
+    );
+    let w = g.size().x;
+    ui.painter().galley(
+        pos2(rect.left(), rect.center().y - g.size().y / 2.0),
+        g,
+        theme::TEXT_MUTED(),
+    );
+    rect.left() + w + 6.0
+}
+
+fn label_width(ui: &Ui, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            theme::ui_font(theme::SMALL),
+            Color32::PLACEHOLDER,
+        )
+        .size()
+        .x
+        + 6.0
+}
+
+/// `label`, then a button showing `value` that opens a menu. One widget, so a wrapping row
+/// keeps the two together.
+pub fn field_menu(ui: &mut Ui, label: &str, value: &str, warn: bool) -> Response {
+    let ink = if warn {
+        theme::WARN()
+    } else {
+        theme::TEXT_PRIMARY()
+    };
+    let g = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), theme::ui_font(theme::SMALL), ink);
+    let lw = label_width(ui, label);
+    let size = vec2(lw + 9.0 + g.size().x + 22.0, FIELD_H);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    paint::named(
+        &resp,
+        egui::Role::Button,
+        &format!("{label}: {value}"),
+        true,
+    );
+    let x = field_label(ui, rect, label);
+    let body = Rect::from_min_max(pos2(x, rect.top() + 1.0), rect.max - vec2(0.0, 1.0));
+    let p = ui.painter();
+    let fill = if resp.hovered() {
+        theme::BG_RAISED()
+    } else {
+        theme::BG_TRACK()
+    };
+    p.rect_filled(body, R, fill);
+    if warn {
+        p.rect_stroke(
+            body,
+            R,
+            Stroke::new(1.0, theme::WARN_LINE()),
+            StrokeKind::Inside,
+        );
+    }
+    p.galley(
+        pos2(body.left() + 9.0, body.center().y - g.size().y / 2.0),
+        g,
+        ink,
+    );
+    icon(
+        p,
+        pos2(body.right() - 11.0, body.center().y),
+        Icon::Chevron,
+        theme::TEXT_GUTTER(),
+    );
+    if resp.has_focus() {
+        paint::focus_ring(p, body, R);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// `label`, then one segment per level with the current one raised. Returns the level
+/// clicked.
+pub fn field_levels(ui: &mut Ui, label: &str, names: &[String], current: usize) -> Option<usize> {
+    let font = theme::ui_font(theme::SMALL);
+    let widths: Vec<f32> = names
+        .iter()
+        .map(|n| {
+            ui.painter()
+                .layout_no_wrap(n.clone(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+                + 16.0
+        })
+        .collect();
+    let lw = label_width(ui, label);
+    let size = vec2(lw + widths.iter().sum::<f32>() + 4.0, FIELD_H);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let x = field_label(ui, rect, label);
+    let track = Rect::from_min_max(pos2(x, rect.top() + 1.0), rect.max - vec2(0.0, 1.0));
+    ui.painter().rect_filled(track, R, theme::BG_TRACK());
+    let mut clicked = None;
+    let mut left = track.left() + 2.0;
+    for (i, (name, w)) in names.iter().zip(&widths).enumerate() {
+        let seg = Rect::from_min_size(
+            pos2(left, track.top() + 2.0),
+            vec2(*w, track.height() - 4.0),
+        );
+        left += w;
+        let r = ui.interact(seg, resp.id.with(i), Sense::click());
+        paint::named(
+            &r,
+            egui::Role::RadioButton,
+            &format!("{label}: {name}"),
+            true,
+        );
+        let on = i == current;
+        let p = ui.painter();
+        if on {
+            p.rect_filled(seg, R - 2.0, theme::BG_PILL());
+        } else if r.hovered() {
+            p.rect_filled(seg, R - 2.0, theme::BG_RAISED());
+        }
+        let ink = if on || r.hovered() {
+            theme::TEXT_PRIMARY()
+        } else {
+            theme::TEXT_MUTED()
+        };
+        let g = p.layout_no_wrap(name.clone(), font.clone(), ink);
+        p.galley(seg.center() - g.size() / 2.0, g, ink);
+        if r.has_focus() {
+            paint::focus_ring(p, seg, R - 2.0);
+        }
+        if r.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+/// `label`, then a switch. A click anywhere on it flips it.
+pub fn field_switch(ui: &mut Ui, label: &str, on: bool) -> Response {
+    let lw = label_width(ui, label);
+    let (rect, resp) = ui.allocate_exact_size(vec2(lw + 30.0, FIELD_H), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, on, label));
+    let x = field_label(ui, rect, label);
+    let track = Rect::from_min_size(pos2(x, rect.center().y - 9.0), vec2(30.0, 18.0));
+    let p = ui.painter();
+    let (fill, knob) = if on {
+        (theme::ACCENT(), theme::PRIMARY_TEXT())
+    } else {
+        (theme::LINE_STRONG(), theme::TEXT_SECONDARY())
+    };
+    p.rect_filled(track, 9.0, fill);
+    let kx = if on {
+        track.right() - 9.0
+    } else {
+        track.left() + 9.0
+    };
+    p.circle_filled(pos2(kx, track.center().y), 7.0, knob);
+    if resp.has_focus() {
+        paint::focus_ring(p, track, 9.0);
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A menu's row: the name, and under it what it means.
+pub fn menu_item(ui: &mut Ui, selected: bool, name: &str, about: Option<&str>) -> Response {
+    let mut job = egui::text::LayoutJob::default();
+    let plain = |size: f32, color| egui::TextFormat {
+        font_id: theme::ui_font(size),
+        color,
+        ..Default::default()
+    };
+    job.append(name, 0.0, plain(theme::BODY, theme::TEXT_PRIMARY()));
+    if let Some(about) = about.filter(|a| !a.is_empty()) {
+        job.append("\n", 0.0, plain(theme::CAPTION, theme::TEXT_MUTED()));
+        job.append(about, 0.0, plain(theme::CAPTION, theme::TEXT_MUTED()));
+    }
+    ui.selectable_label(selected, job)
+}

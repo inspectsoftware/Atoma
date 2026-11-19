@@ -604,6 +604,7 @@ mod folders;
 mod github_ui;
 mod inbox;
 mod more;
+mod options;
 mod pages;
 mod remote_ui;
 mod shell;
@@ -4186,147 +4187,8 @@ impl AgentPanel {
                 });
             });
         });
-        // Under the card: the agent's mode at the left, its options and the agent at the right.
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            ui.add_space(4.0);
-            if let Some(m) = self.session.as_ref().and_then(|s| s.modes.as_ref())
-                && !m.available_modes.is_empty()
-            {
-                let current = &m.current_mode_id.0;
-                let shown = m
-                    .available_modes
-                    .iter()
-                    .find(|x| x.id.0 == *current)
-                    .map_or_else(|| current.to_string(), |x| x.name.clone());
-                let ask = self.spec(&agent_id).and_then(|s| s.ask_mode.as_deref());
-                let warn = ask.is_some_and(|a| a != &**current);
-                let style = ChipStyle {
-                    fill: Color32::TRANSPARENT,
-                    border: if warn {
-                        theme::WARN_LINE()
-                    } else {
-                        Color32::TRANSPARENT
-                    },
-                    text: if warn {
-                        theme::WARN()
-                    } else {
-                        theme::TEXT_SECONDARY()
-                    },
-                    hover_fill: Some(theme::BG_RAISED()),
-                };
-                let chip = soft::chip(
-                    ui,
-                    22.0,
-                    style,
-                    ChipGlyph::Chevron,
-                    &shown,
-                    Sense::click(),
-                    None,
-                )
-                .on_hover_text("The agent's mode");
-                egui::Popup::menu(&chip).show(|ui| {
-                    for mode in &m.available_modes {
-                        if ui
-                            .selectable_label(mode.id.0 == *current, &mode.name)
-                            .clicked()
-                        {
-                            clicks.push(Click::SetMode(mode.id.0.to_string()));
-                        }
-                    }
-                });
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(4.0);
-                self.agent_chip(ui, clicks);
-                // The agent's own options, such as the model (ACP session config, M11).
-                let config = self
-                    .session
-                    .as_ref()
-                    .map(|s| s.config.clone())
-                    .unwrap_or_default();
-                for opt in &config {
-                    let style = ChipStyle {
-                        fill: Color32::TRANSPARENT,
-                        border: Color32::TRANSPARENT,
-                        text: theme::TEXT_SECONDARY(),
-                        hover_fill: Some(theme::BG_RAISED()),
-                    };
-                    match &opt.kind {
-                        acp_schema::SessionConfigKind::Select(sel) => {
-                            let options: Vec<acp_schema::SessionConfigSelectOption> = match &sel
-                                .options
-                            {
-                                acp_schema::SessionConfigSelectOptions::Ungrouped(v) => v.clone(),
-                                acp_schema::SessionConfigSelectOptions::Grouped(g) => {
-                                    g.iter().flat_map(|g| g.options.clone()).collect()
-                                }
-                                _ => Vec::new(),
-                            };
-                            let shown = options
-                                .iter()
-                                .find(|o| o.value == sel.current_value)
-                                .map_or_else(
-                                    || sel.current_value.0.to_string(),
-                                    |o| o.name.clone(),
-                                );
-                            let chip = soft::chip(
-                                ui,
-                                22.0,
-                                style,
-                                ChipGlyph::Chevron,
-                                &shown,
-                                Sense::click(),
-                                None,
-                            )
-                            .on_hover_text(&opt.name);
-                            egui::Popup::menu(&chip).show(|ui| {
-                                for o in &options {
-                                    if ui
-                                        .selectable_label(o.value == sel.current_value, &o.name)
-                                        .clicked()
-                                    {
-                                        clicks.push(Click::SetConfig(
-                                            opt.id.0.to_string(),
-                                            o.value.clone().into(),
-                                        ));
-                                    }
-                                }
-                            });
-                        }
-                        acp_schema::SessionConfigKind::Boolean(b) => {
-                            let label = format!(
-                                "{}: {}",
-                                opt.name,
-                                if b.current_value { "on" } else { "off" }
-                            );
-                            if soft::chip(
-                                ui,
-                                22.0,
-                                style,
-                                ChipGlyph::Dot(if b.current_value {
-                                    theme::ACCENT()
-                                } else {
-                                    theme::TEXT_MUTED()
-                                }),
-                                &label,
-                                Sense::click(),
-                                None,
-                            )
-                            .clicked()
-                            {
-                                clicks.push(Click::SetConfig(
-                                    opt.id.0.to_string(),
-                                    (!b.current_value).into(),
-                                ));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            });
-        });
+        // Under the card: the mode and the agent's options, each named, and the agent.
+        self.options_row(ui, clicks);
     }
 }
 
