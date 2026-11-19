@@ -323,6 +323,7 @@ The agents have a window of their own. **AGENT** in the header, or Ctrl+Alt+B, o
 - **Mentions:** in a message, `@path/to/file.luau` (or `@file.luau:12`) sends a file, `@problems` sends the diagnostics, and `@selection` the editor's selection. Drop or paste an image to send it to agents that take images.
 - **Commands and options:** `/` lists the agent's own commands. The chips next to the mode chip are its options, such as the model.
 - **Queue:** a message sent while the agent works waits for the turn to end.
+- **Live edits:** when an agent writes to a file, the lines it changed light up in the editor for a few seconds, in the main window and in the agent window. Turn **Follow** on to have the editor open each file as the agent writes to it.
 - **Follow** (under **+** in the message box) shows what the agent's tools point at in the Code column.
 - **Changes:** after a turn, the Changes card lists the files this thread changed. Files changed during the turn that Atoma Code can't tie to this thread alone (a command the agent ran, another program, or another thread or you as well) are listed apart, under **Changed during this turn, not attributed**. Files only another thread or your own saves in Atoma Code changed are not listed. You can:
   - reject one hunk, a file, or **Restore all**: files go back, but the conversation stays;

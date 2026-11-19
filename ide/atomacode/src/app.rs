@@ -6061,6 +6061,14 @@ impl eframe::App for App {
         self.tick_lsp(&ctx);
         // The agent runs whether or not its panel is shown.
         let ev = self.agent.poll(&mut self.editors);
+        // An agent's write shows in the editor as it lands (ADR 0028).
+        if let Some(b) = self
+            .editors
+            .active
+            .and_then(|i| self.editors.bufs.get_mut(i))
+        {
+            b.view.decorations.live = self.agent.live_bands(&b.path, &ctx);
+        }
         self.panel_events(ev);
         let ev = self.agent.tick(&ctx);
         self.panel_events(ev);

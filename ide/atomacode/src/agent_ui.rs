@@ -561,6 +561,8 @@ pub struct AgentPanel {
     browser_drawn: bool,
     page_text: Option<String>,
     page_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// What agents wrote a moment ago, for the editor to tint (ADR 0028).
+    live: Vec<LiveEdit>,
     /// The window's frame (ADR 0027): the Threads column's search field shown, every
     /// earlier thread listed, the Code column open, the Environment card shown when it
     /// isn't, and the branch the card last read (when, where, its name).
@@ -824,6 +826,7 @@ impl AgentPanel {
             folders: None,
             shot_scale: HashMap::new(),
             remote: None,
+            live: Vec::new(),
             search_open: false,
             more_threads: false,
             code_open: false,
@@ -1110,6 +1113,23 @@ impl AgentPanel {
     }
 
     /// Whether any thread's turn runs, shown or not.
+    /// The tint for the lines of `path` an agent changed in the last [`LIVE_FOR`], fading
+    /// out (ADR 0028); `ctx` is asked to draw again while one shows.
+    pub fn live_bands(
+        &mut self,
+        path: &Path,
+        ctx: &egui::Context,
+    ) -> Vec<(std::ops::Range<usize>, Color32)> {
+        self.live.retain(|l| l.at.elapsed() < LIVE_FOR);
+        let Some(l) = self.live.iter().find(|l| l.path == path) else {
+            return Vec::new();
+        };
+        ctx.request_repaint_after(Duration::from_millis(50));
+        let left = 1.0 - l.at.elapsed().as_secs_f32() / LIVE_FOR.as_secs_f32();
+        let tint = theme::ACCENT().gamma_multiply(0.22 * left.clamp(0.0, 1.0));
+        l.lines.iter().map(|r| (r.clone(), tint)).collect()
+    }
+
     pub fn any_running(&self) -> bool {
         self.session
             .iter()
@@ -1568,7 +1588,17 @@ impl AgentPanel {
         let mut wrote: Vec<(String, Vec<PathBuf>)> = Vec::new();
         if let Some(s) = self.session.as_mut() {
             let was_running = s.thread.is_turn_running();
-            poll_session(&self.agents, s, editors, &mut out);
+            let had = self.live.len();
+            poll_session(&self.agents, s, editors, &mut self.live, &mut out);
+            // Follow goes to what it just wrote, before where its next tool points.
+            if self.follow
+                && self.live.len() > had
+                && let Some(l) = self.live.last()
+            {
+                let at = (l.path.clone(), l.lines[0].start + 1);
+                self.followed = Some(at.clone());
+                follow = Some(at);
+            }
             Self::keep_going(&mut self.continues, s, was_running, &mut out);
             wrote.push((s.thread.meta.id.clone(), s.thread.take_touched()));
             if !s.thread.is_turn_running() {
@@ -1576,6 +1606,7 @@ impl AgentPanel {
             }
             // Follow (M11): the latest tool location, once each.
             if self.follow
+                && follow.is_none()
                 && let Some(loc) = s.thread.items.iter().rev().find_map(|i| match i {
                     Item::Tool { call } => call.locations.first().cloned(),
                     _ => None,
@@ -1601,7 +1632,7 @@ impl AgentPanel {
             let s = &mut p.session;
             let (was_running, was_waiting, was_live) =
                 (s.thread.is_turn_running(), waiting(s), s.is_live());
-            poll_session(&self.agents, s, editors, &mut out);
+            poll_session(&self.agents, s, editors, &mut self.live, &mut out);
             Self::keep_going(&mut self.continues, s, was_running, &mut out);
             wrote.push((s.thread.meta.id.clone(), s.thread.take_touched()));
             let failed = s
@@ -1691,12 +1722,23 @@ fn thread_title(meta: &Meta) -> String {
     }
 }
 
+/// How long the editor tints the lines an agent changed (ADR 0028).
+const LIVE_FOR: Duration = Duration::from_secs(4);
+
+/// One write by an agent: the file, the 0-based lines it changed, and when.
+struct LiveEdit {
+    path: PathBuf,
+    lines: Vec<std::ops::Range<usize>>,
+    at: Instant,
+}
+
 /// Takes in what one session's agent sent. File requests are answered from open buffers,
 /// or from disk for files that aren't open.
 fn poll_session(
     agents: &Agents,
     s: &mut Session,
     editors: &mut Editors,
+    live: &mut Vec<LiveEdit>,
     out: &mut Vec<PanelEvent>,
 ) {
     {
@@ -1750,6 +1792,23 @@ fn poll_session(
                         }
                     };
                     if written && listed {
+                        // The lines it changed, for the editor to show as they land.
+                        let old = before.as_deref().unwrap_or("");
+                        let small = |t: &str| t.lines().count() <= MARKS_MAX_LINES;
+                        if small(old) && small(&content) {
+                            let lines: Vec<_> = crate::git::gutter(old, &content)
+                                .into_iter()
+                                .map(|(r, _)| r)
+                                .collect();
+                            if !lines.is_empty() {
+                                live.retain(|l| l.path != path);
+                                live.push(LiveEdit {
+                                    path: path.clone(),
+                                    lines,
+                                    at: Instant::now(),
+                                });
+                            }
+                        }
                         s.thread.record_write(&path, before, &content);
                     }
                 }
@@ -1870,6 +1929,11 @@ impl AgentPanel {
             return;
         }
         self.refresh_changed();
+        let live = self
+            .pane_path()
+            .map(Path::to_path_buf)
+            .map(|p| self.live_bands(&p, ui.ctx()))
+            .unwrap_or_default();
         let items: &[Item] = self.session.as_ref().map_or(&[], |s| &s.thread.items);
         // The file left the editor's tabs: nothing to show.
         if let Some((path, _)) = &self.pane
@@ -2031,6 +2095,7 @@ impl AgentPanel {
         }
         let drawn = match &mut self.pane {
             Some((path, view)) => {
+                view.decorations.live = live;
                 // The lines the thread changed, against the text before its first change.
                 let b = editors.bufs.iter().find(|b| &b.path == path);
                 let key = b.map(|b| (b.text.revision(), items.len()));
@@ -5778,6 +5843,13 @@ mod tests {
         assert_eq!(e.text_of(&file).as_deref(), Some(new));
         assert_eq!(std::fs::read(&file).unwrap(), new.as_bytes());
         assert!(!e.is_dirty(&file));
+        // The editor is told which line changed, for a moment (ADR 0028), and no other file's.
+        let ctx = Context::default();
+        let bands = p.live_bands(&file, &ctx);
+        assert!(bands.len() == 1 && bands[0].0 == (0..1));
+        assert!(p.live_bands(&folder.join("other.luau"), &ctx).is_empty());
+        p.live[0].at = Instant::now() - LIVE_FOR;
+        assert!(p.live_bands(&file, &ctx).is_empty());
         // The agent read back the buffer it wrote.
         let last = p
             .session
