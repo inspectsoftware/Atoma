@@ -11,9 +11,20 @@ pub struct Board {
     pub todos: Vec<Todo>,
     #[serde(default)]
     pub automations: Vec<Automation>,
+    /// Pull requests whose failing checks go to an agent (ADR 0026).
+    #[serde(default)]
+    pub autofix: Vec<AutoFix>,
     /// The last id given out, for both lists.
     #[serde(default)]
     last_id: u64,
+}
+
+/// CI auto-fix for one pull request: `tried` is the commit last given to an agent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AutoFix {
+    pub number: u64,
+    #[serde(default)]
+    pub tried: String,
 }
 
 /// One to-do. Once started, its column follows its thread's state.

@@ -226,6 +226,7 @@ pub enum Page {
     Automations,
     Inbox,
     Usage,
+    GitHub,
 }
 
 /// What the window's Git menu asks the main window's git to do (ADR 0025).
@@ -321,6 +322,11 @@ enum Click {
     HubBox,
     CancelHub,
     StartHub,
+    GhRefresh,
+    /// A new thread with this message: sent (`true`) or left in the composer.
+    GhSend(String, bool),
+    /// Auto-fix CI on pull request `.0`, on or off.
+    GhAutofix(u64),
     Answer(usize, String),
     Toggle(usize),
     ShowAll(usize),
@@ -520,6 +526,11 @@ pub struct AgentPanel {
     callers: Mutex<HashMap<String, String>>,
     /// The New hub box: its goal and how many workers.
     hub_box: Option<(String, u8)>,
+    /// The GitHub page (ADR 0026): what gh last read, a read under way, its error, when.
+    gh: Option<crate::github::Inbox>,
+    gh_rx: Option<std::sync::mpsc::Receiver<Result<crate::github::Inbox, String>>>,
+    gh_error: Option<String>,
+    gh_at: Option<Instant>,
 }
 
 /// The Automations page's form.
@@ -541,6 +552,7 @@ const GOAL_MET: &str = "GOAL MET";
 /// The biggest image a message takes.
 const IMAGE_MAX: usize = 8 * 1024 * 1024;
 
+mod github_ui;
 mod inbox;
 mod more;
 mod pages;
@@ -754,6 +766,10 @@ impl AgentPanel {
             resumable: None,
             callers: Mutex::new(HashMap::new()),
             hub_box: None,
+            gh: None,
+            gh_rx: None,
+            gh_error: None,
+            gh_at: None,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
@@ -934,6 +950,10 @@ impl AgentPanel {
         self.tabs.clear();
         self.bodies.clear();
         self.resumable = None;
+        self.gh = None;
+        self.gh_rx = None;
+        self.gh_error = None;
+        self.gh_at = None;
         self.terms.clear();
         self.term_text = None;
         self.files.clear();
@@ -1783,7 +1803,11 @@ impl AgentPanel {
                 }
             }
             // The rest of the pages, in a menu (ADR 0026).
-            let more = [(Page::Automations, "Automations"), (Page::Usage, "Usage")];
+            let more = [
+                (Page::Automations, "Automations"),
+                (Page::GitHub, "GitHub"),
+                (Page::Usage, "Usage"),
+            ];
             let on = more.iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l);
             let style = ChipStyle {
                 fill: Color32::TRANSPARENT,
@@ -2359,6 +2383,7 @@ impl AgentPanel {
                             Page::Board => self.board_page(ui, &mut clicks),
                             Page::Inbox => self.inbox_page(ui, &mut clicks),
                             Page::Usage => self.usage_page(ui),
+                            Page::GitHub => self.github_page(ui, &mut clicks),
                             _ => self.automations_page(ui, &mut clicks),
                         }
                     }
@@ -2601,6 +2626,9 @@ impl AgentPanel {
             }
             Click::Page(page) => {
                 self.page = page;
+                if page == Page::GitHub && self.gh.is_none() {
+                    self.gh_refresh(ctx, out);
+                }
                 if page != Page::Chat {
                     self.board = self
                         .threads_dir()
@@ -2852,6 +2880,31 @@ impl AgentPanel {
                 }
                 self.composer = choice;
                 self.send(ctx, editors, out);
+            }
+            Click::GhRefresh => self.gh_refresh(ctx, out),
+            Click::GhSend(text, send) => {
+                let agent = self.current.clone();
+                self.page = Page::Chat;
+                self.new_thread(&agent, out);
+                self.composer = text;
+                if send {
+                    self.send(ctx, editors, out);
+                }
+            }
+            Click::GhAutofix(n) => {
+                if let Some(i) = self.board.autofix.iter().position(|a| a.number == n) {
+                    self.board.autofix.remove(i);
+                } else {
+                    self.board.autofix.push(crate::board::AutoFix {
+                        number: n,
+                        tried: String::new(),
+                    });
+                }
+                if let Some(dir) = self.threads_dir()
+                    && let Err(e) = self.board.save(&dir)
+                {
+                    out.push(PanelEvent::Status(e, true));
+                }
             }
             Click::HubBox => self.hub_box = Some((String::new(), 3)),
             Click::CancelHub => self.hub_box = None,

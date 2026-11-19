@@ -443,7 +443,9 @@ impl AgentPanel {
     /// [`TICK`].
     pub fn tick(&mut self, ctx: &egui::Context) -> Vec<PanelEvent> {
         let mut out = Vec::new();
+        self.gh_poll(ctx, &mut out);
         if self.last_tick.is_some_and(|t| t.elapsed() < TICK) || self.folder.is_none() {
+            self.note(&out);
             return out;
         }
         self.last_tick = Some(Instant::now());

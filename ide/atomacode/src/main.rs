@@ -32,6 +32,7 @@ mod folds;
 mod fonts;
 mod format;
 mod git;
+mod github;
 mod grammar;
 mod help;
 mod icons;
