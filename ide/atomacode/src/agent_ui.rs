@@ -331,6 +331,10 @@ enum Click {
     /// Auto-fix CI on pull request `.0`, on or off.
     GhAutofix(u64),
     FoldersRefresh,
+    /// Computer use for the shown thread, on or off.
+    ToggleComputer,
+    /// App Snap: a picture of this window (`None`: the whole screen) for the next message.
+    Snap(Option<crate::screen::Window>),
     /// Open folder `.0`, then the thread kept in `.1`.
     OtherFolder(PathBuf, PathBuf),
     Answer(usize, String),
@@ -537,6 +541,8 @@ pub struct AgentPanel {
     gh_rx: Option<std::sync::mpsc::Receiver<Result<crate::github::Inbox, String>>>,
     gh_error: Option<String>,
     gh_at: Option<Instant>,
+    /// Computer use: each thread's last screenshot scale (ADR 0026).
+    shot_scale: HashMap<String, f32>,
     /// The All folders page's list, read when it opens.
     #[expect(clippy::type_complexity, reason = "folders and their threads")]
     folders: Option<Vec<(PathBuf, Vec<(PathBuf, Meta)>)>>,
@@ -781,6 +787,7 @@ impl AgentPanel {
             gh_error: None,
             gh_at: None,
             folders: None,
+            shot_scale: HashMap::new(),
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
@@ -1050,6 +1057,19 @@ impl AgentPanel {
             s.thread.edit_meta(|m| draft = std::mem::take(&mut m.draft));
             self.composer = draft;
         }
+    }
+
+    /// Whether any thread's turn runs, shown or not.
+    pub fn any_running(&self) -> bool {
+        self.session
+            .iter()
+            .chain(self.parked.iter().map(|p| &p.session))
+            .any(|s| s.thread.is_turn_running())
+    }
+
+    /// `agents.keep_awake`.
+    pub fn keep_awake(&self) -> bool {
+        self.agents.keep_awake
     }
 
     /// Ctrl+Alt+B: focus the composer on the next frame.
@@ -2899,6 +2919,42 @@ impl AgentPanel {
             }
             Click::GhRefresh => self.gh_refresh(ctx, out),
             Click::FoldersRefresh => self.folders = None,
+            Click::ToggleComputer => {
+                if let Some(s) = &mut self.session {
+                    s.thread.edit_meta(|m| m.computer = !m.computer);
+                    let on = s.thread.meta.computer;
+                    if let Err(e) = s.thread.flush() {
+                        out.push(PanelEvent::Log(Level::Error, e));
+                    }
+                    out.push(PanelEvent::Status(
+                        if on {
+                            "Computer use is on for this thread: its agent may see the screen \
+                             and use the mouse and keyboard. Each action is logged here."
+                        } else {
+                            "Computer use is off for this thread"
+                        }
+                        .into(),
+                        on,
+                    ));
+                }
+            }
+            Click::Snap(w) => {
+                let shot = match &w {
+                    Some(w) => crate::screen::window(w),
+                    None => crate::screen::screen(),
+                };
+                match shot.and_then(|s| s.png(1600)) {
+                    Ok((png, _)) => {
+                        let name = w.map_or_else(
+                            || "Screen".to_owned(),
+                            |w| w.title.chars().take(30).collect(),
+                        );
+                        self.images
+                            .push((format!("{name}.png"), "image/png".into(), png));
+                    }
+                    Err(e) => out.push(PanelEvent::Status(e, true)),
+                }
+            }
             Click::OtherFolder(folder, thread) => {
                 out.push(PanelEvent::OpenFolder { folder, thread });
             }
@@ -3372,6 +3428,26 @@ impl AgentPanel {
             }
             if ui.add_enabled(has, egui::Button::new("Export…")).clicked() {
                 clicks.push(Click::Export);
+            }
+            let computer = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.thread.meta.computer);
+            let label = if computer {
+                "Computer use: on"
+            } else {
+                "Computer use: off"
+            };
+            if ui
+                .add_enabled(self.session.is_some(), egui::Button::new(label))
+                .on_hover_text(
+                    "On: this thread's agent may look at your screen and use the mouse and \
+                     keyboard, through Atoma Code's computer_ tools. Every action is logged in \
+                     the thread. Turn it off to stop it.",
+                )
+                .clicked()
+            {
+                clicks.push(Click::ToggleComputer);
             }
             ui.separator();
             ui.label(
@@ -4436,6 +4512,28 @@ impl AgentPanel {
             {
                 clicks.push(Click::DropTermOutput);
             }
+            let snap = paint::chip(
+                ui,
+                22.0,
+                chip_style,
+                ChipGlyph::Chevron,
+                "Snap",
+                Sense::click(),
+                None,
+            )
+            .on_hover_text("A picture of a window or the screen for the next message");
+            egui::Popup::menu(&snap).show(|ui| {
+                if ui.button("The whole screen").clicked() {
+                    clicks.push(Click::Snap(None));
+                }
+                ui.separator();
+                for w in crate::screen::windows().into_iter().take(24) {
+                    let title: String = w.title.chars().take(50).collect();
+                    if ui.button(title).clicked() {
+                        clicks.push(Click::Snap(Some(w)));
+                    }
+                }
+            });
             if paint::chip(
                 ui,
                 22.0,
@@ -7713,5 +7811,38 @@ mod tests {
         assert!(matches!(out.last(), Some(PanelEvent::OpenFolder { folder, .. }) if *folder == b));
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// ADR 0026: the computer tools refuse until the user turns computer use on.
+    #[test]
+    fn computer_use_waits_for_the_user() {
+        let ctx = Context::default();
+        let folder = temp_folder("computer");
+        let state = folder.join("state");
+        let mut p = AgentPanel::new();
+        let _ = p.set_folder(Some(folder.clone()), Some(state));
+        let t = finished_turn(&folder, None);
+        let id = t.meta.id.clone();
+        p.session = Some(Session::new(t));
+        p.callers.lock().unwrap().insert("tok".into(), id);
+        let click = serde_json::json!({"x": 1, "y": 1});
+        let e = p
+            .mcp_tool("computer_click", &click, "tok", &ctx)
+            .unwrap_err();
+        assert!(e.contains("off for this thread"), "{e}");
+        let mut ed = Editors::new();
+        let mut out = Vec::new();
+        p.apply(Click::ToggleComputer, &ctx, &mut ed, &mut out);
+        assert!(p.session.as_ref().unwrap().thread.meta.computer);
+        assert!(
+            p.mcp_tool(
+                "computer_key",
+                &serde_json::json!({"keys": "ctrl+nope"}),
+                "tok",
+                &ctx
+            )
+            .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

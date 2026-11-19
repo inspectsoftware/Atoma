@@ -87,6 +87,8 @@ pub struct Agents {
     pub list: Vec<AgentSpec>,
     /// `agents.wire_log`: log every ACP line (ADR 0010 decision 10).
     pub wire_log: bool,
+    /// `agents.keep_awake`: the computer doesn't sleep while a turn runs (ADR 0026).
+    pub keep_awake: bool,
 }
 
 /// The presets with the `[agents]` table applied: `[agents.claude]` and the other preset ids
@@ -96,12 +98,20 @@ pub fn from_settings(table: Option<&toml::Table>) -> (Agents, Vec<String>) {
     let mut agents = Agents {
         list: presets(),
         wire_log: false,
+        keep_awake: true,
     };
     let mut problems = Vec::new();
     let Some(table) = table else {
         return (agents, problems);
     };
     for (key, value) in table {
+        if key == "keep_awake" {
+            match value.as_bool() {
+                Some(b) => agents.keep_awake = b,
+                None => problems.push("[agents] keep_awake must be true or false".to_owned()),
+            }
+            continue;
+        }
         if key == "wire_log" {
             match value.as_bool() {
                 Some(b) => agents.wire_log = b,

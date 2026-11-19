@@ -90,6 +90,9 @@ pub struct Meta {
     /// A hub's coordinator, with how many workers it may start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub: Option<u8>,
+    /// The user let this thread's agent see the screen and use the mouse and keyboard.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer: bool,
 }
 
 impl Meta {
@@ -442,6 +445,7 @@ impl Thread {
                 context: None,
                 worker: false,
                 hub: None,
+                computer: false,
             },
             items: Vec::new(),
             turn_start: None,
@@ -592,6 +596,11 @@ impl Thread {
             choices,
             picked: None,
         });
+    }
+
+    /// A line of the computer-use log, in the running turn.
+    pub fn note_action(&mut self, text: String) {
+        self.push(Item::Notice { text });
     }
 
     /// The user picked `choice` on the card at item `index`.

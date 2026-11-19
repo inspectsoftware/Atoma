@@ -5,14 +5,22 @@
 use super::*;
 
 /// The tools [`AgentPanel::mcp_tool`] answers.
-pub const AGENT_TOOLS: [&str; 6] = [
+pub const AGENT_TOOLS: [&str; 11] = [
     "threads_list",
     "thread_create",
     "thread_read",
     "thread_send",
     "todo_add",
     "show_visual",
+    "computer_screenshot",
+    "computer_click",
+    "computer_type",
+    "computer_key",
+    "computer_scroll",
 ];
+
+/// Computer use's pictures are at most this wide; coordinates are in their pixels.
+const SHOT_WIDTH: u32 = 1280;
 
 /// Threads one thread may start (a hub's workers, or any thread's helpers).
 const MAX_CHILDREN: usize = 8;
@@ -240,8 +248,103 @@ impl AgentPanel {
                         .into(),
                 )
             }
+            t if t.starts_with("computer_") => {
+                let id = caller.ok_or("Only an agent thread can use the computer")?;
+                self.computer(t, args, &id)
+            }
             _ => Err(format!("Unknown tool {tool}")),
         }
+    }
+}
+
+impl AgentPanel {
+    /// The `computer_` tools, for a thread the user allowed (ADR 0026). Each action goes
+    /// into the thread's transcript as a log line.
+    fn computer(
+        &mut self,
+        tool: &str,
+        args: &serde_json::Value,
+        id: &str,
+    ) -> Result<String, String> {
+        let allowed = self.live_mut(id).is_some_and(|s| s.thread.meta.computer);
+        if !allowed {
+            return Err(
+                "Computer use is off for this thread. The user can turn it on in \
+                        Atoma Code's Thread menu."
+                    .into(),
+            );
+        }
+        let scale = self.shot_scale.get(id).copied().unwrap_or(1.0);
+        let at = |k: &str| -> Result<i32, String> {
+            let v = args
+                .get(k)
+                .and_then(serde_json::Value::as_i64)
+                .ok_or(format!("{tool} needs {k}"))?;
+            Ok((v as f32 / scale).round() as i32)
+        };
+        let (done, log) = match tool {
+            "computer_screenshot" => {
+                let shot = crate::screen::screen()?;
+                let (png, s) = shot.png(SHOT_WIDTH)?;
+                self.shot_scale.insert(id.to_owned(), s);
+                use base64::Engine as _;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+                let w = (shot.width as f32 * s) as u32;
+                let h = (shot.height as f32 * s) as u32;
+                (
+                    format!("{}{b64}\nThe screen, {w}x{h}.", crate::mcp::IMAGE_PREFIX),
+                    "Computer use: looked at the screen".to_owned(),
+                )
+            }
+            "computer_click" => {
+                let (x, y) = (at("x")?, at("y")?);
+                let right = args.get("button").and_then(|b| b.as_str()) == Some("right");
+                let double = args.get("double").and_then(serde_json::Value::as_bool) == Some(true);
+                crate::screen::click(x, y, right, double)?;
+                let what = match (right, double) {
+                    (true, _) => "right-clicked",
+                    (false, true) => "double-clicked",
+                    _ => "clicked",
+                };
+                ("Done".into(), format!("Computer use: {what} at {x}, {y}"))
+            }
+            "computer_type" => {
+                let text = args
+                    .get("text")
+                    .and_then(|t| t.as_str())
+                    .ok_or("computer_type needs text")?;
+                crate::screen::type_text(text)?;
+                let shown: String = text.chars().take(60).collect();
+                ("Done".into(), format!("Computer use: typed “{shown}”"))
+            }
+            "computer_key" => {
+                let keys = args
+                    .get("keys")
+                    .and_then(|t| t.as_str())
+                    .ok_or("computer_key needs keys")?;
+                let vks: Option<Vec<u16>> = keys.split('+').map(crate::screen::vk).collect();
+                let vks = vks.ok_or(format!("Unknown key in {keys}"))?;
+                crate::screen::press(&vks)?;
+                ("Done".into(), format!("Computer use: pressed {keys}"))
+            }
+            "computer_scroll" => {
+                let (x, y) = (at("x")?, at("y")?);
+                let amount = args
+                    .get("amount")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0) as i32;
+                crate::screen::scroll(x, y, amount.clamp(-20, 20))?;
+                (
+                    "Done".into(),
+                    format!("Computer use: scrolled {amount} at {x}, {y}"),
+                )
+            }
+            _ => return Err(format!("Unknown tool {tool}")),
+        };
+        if let Some(s) = self.live_mut(id) {
+            s.thread.note_action(log);
+        }
+        Ok(done)
     }
 }
 

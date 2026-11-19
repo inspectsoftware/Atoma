@@ -64,7 +64,7 @@ skrifa = "0.44"
 # Win32_System_SystemInformation: GetLocalTime for Output's local times (output.rs).
 # Win32_Storage_FileSystem: GetDriveTypeW, so a font file on a mapped network drive is
 # refused (fonts.rs). A feature, not a crate.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_Storage_FileSystem", "Win32_System_Power", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"

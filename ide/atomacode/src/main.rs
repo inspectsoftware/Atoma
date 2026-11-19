@@ -10,6 +10,7 @@ mod acp;
 mod agent;
 mod agent_ui;
 mod app;
+mod awake;
 #[cfg(test)]
 mod bench;
 mod board;
@@ -53,6 +54,7 @@ mod proc;
 mod rpc;
 mod rustudio;
 mod scm;
+mod screen;
 mod search;
 mod session;
 mod settings;

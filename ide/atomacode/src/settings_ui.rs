@@ -357,6 +357,13 @@ const ROWS: &[Row] = &[
         Kind::Toggle(false),
     ),
     row(
+        AGENTS,
+        "agents.keep_awake",
+        "Keep the computer awake",
+        "While an agent works, the computer doesn't go to sleep. The screen may still turn off.",
+        Kind::Toggle(true),
+    ),
+    row(
         DISCORD,
         "discord.presence",
         "Discord Rich Presence",

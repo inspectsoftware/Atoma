@@ -37,6 +37,9 @@ pub trait Source {
     fn call(&self, tool: &str, args: &Value) -> Result<String, String>;
 }
 
+/// A tool answer that starts with this is a PNG, base64, then a line break and a caption.
+pub const IMAGE_PREFIX: &str = "data:image/png;base64,";
+
 /// The tools, as `tools/list` returns them.
 pub fn tools() -> Value {
     let path = json!({"type": "string", "description": "A file path, absolute or relative to the open folder"});
@@ -107,6 +110,43 @@ pub fn tools() -> Value {
             }
         },
         {
+            "name": "computer_screenshot",
+            "description": "A picture of the user's screen (computer use; only when the user turned it on for this thread in Atoma Code). Coordinates for the other computer_ tools are in this picture's pixels.",
+            "inputSchema": {"type": "object", "properties": {}}
+        },
+        {
+            "name": "computer_click",
+            "description": "Click on the user's screen at x, y of the last computer_screenshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer"}, "y": {"type": "integer"},
+                    "button": {"type": "string", "enum": ["left", "right"]},
+                    "double": {"type": "boolean"}
+                },
+                "required": ["x", "y"]
+            }
+        },
+        {
+            "name": "computer_type",
+            "description": "Type text where the user's keyboard focus is.",
+            "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}
+        },
+        {
+            "name": "computer_key",
+            "description": "Press keys together, such as \"ctrl+s\", \"enter\" or \"alt+tab\".",
+            "inputSchema": {"type": "object", "properties": {"keys": {"type": "string"}}, "required": ["keys"]}
+        },
+        {
+            "name": "computer_scroll",
+            "description": "Scroll at x, y of the last computer_screenshot: positive amount up, negative down, in wheel notches.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "amount": {"type": "integer"}},
+                "required": ["x", "y", "amount"]
+            }
+        },
+        {
             "name": "reveal",
             "description": "Open a file of the folder in Atoma Code's editor, at a 1-based line.",
             "inputSchema": {
@@ -145,6 +185,14 @@ pub fn handle(msg: &Value, source: &dyn Source) -> Option<Value> {
                 Ok(t) => (t, false),
                 Err(e) => (e, true),
             };
+            // A picture (computer use, ADR 0026) goes as MCP image content.
+            if let Some(rest) = text.strip_prefix(IMAGE_PREFIX).filter(|_| !is_error) {
+                let (data, caption) = rest.split_once('\n').unwrap_or((rest, ""));
+                return Some(json!({"jsonrpc": "2.0", "id": id?, "result": {"content": [
+                    {"type": "image", "data": data, "mimeType": "image/png"},
+                    {"type": "text", "text": caption}
+                ], "isError": false}}));
+            }
             Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
         }
         _ if id.is_none() => return None,
@@ -392,6 +440,11 @@ mod tests {
                 "thread_send",
                 "todo_add",
                 "show_visual",
+                "computer_screenshot",
+                "computer_click",
+                "computer_type",
+                "computer_key",
+                "computer_scroll",
                 "reveal"
             ]
         );

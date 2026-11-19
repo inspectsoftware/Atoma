@@ -280,6 +280,8 @@ pub struct App {
     confirm_revert: Option<(usize, usize, usize)>,
     /// A background thread wants the user: flash the taskbar if no window has the focus.
     want_attention: bool,
+    /// The computer is asked to stay awake (ADR 0026).
+    awake: bool,
     /// All folders' click: the folder to open next frame, and the thread to show in it.
     open_thread_in: Option<(PathBuf, PathBuf)>,
     /// The worktree strip's Remove confirmation while open: the thread it asks about, the
@@ -469,6 +471,7 @@ impl App {
             confirm_thread: None,
             confirm_revert: None,
             want_attention: false,
+            awake: false,
             open_thread_in: None,
             confirm_worktree: None,
             icon: std::sync::Arc::new(
@@ -6050,6 +6053,11 @@ impl eframe::App for App {
         self.panel_events(ev);
         let ev = self.agent.tick(&ctx);
         self.panel_events(ev);
+        let awake = self.agent.keep_awake() && self.agent.any_running();
+        if awake != self.awake {
+            self.awake = awake;
+            crate::awake::set(awake);
+        }
         if let Some((folder, thread)) = self.open_thread_in.take() {
             let want = clean_canonical(&folder);
             self.open_folder(folder, &ctx);
