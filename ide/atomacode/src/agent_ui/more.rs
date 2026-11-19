@@ -150,7 +150,7 @@ impl AgentPanel {
         for (path, title) in due {
             self.edit_thread(&path, |m| m.snooze_until = None, out);
             out.push(PanelEvent::Status(format!("Reminder: “{title}”"), false));
-            out.push(PanelEvent::Attention);
+            out.push(PanelEvent::Attention(format!("Reminder: “{title}”")));
         }
         if self.resumable.is_none() {
             let r: Vec<PathBuf> = self

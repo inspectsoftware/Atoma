@@ -364,6 +364,14 @@ const ROWS: &[Row] = &[
         Kind::Toggle(true),
     ),
     row(
+        AGENTS,
+        "agents.notifications",
+        "Notifications",
+        "A Windows notification when a thread in the background needs you, finishes or \
+         stops with an error, while Atoma Code isn't in front.",
+        Kind::Toggle(true),
+    ),
+    row(
         DISCORD,
         "discord.presence",
         "Discord Rich Presence",

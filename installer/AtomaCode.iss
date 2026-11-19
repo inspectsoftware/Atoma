@@ -66,8 +66,8 @@ Type: files; Name: "{autoprograms}\AtomaCode.lnk"
 Type: files; Name: "{autodesktop}\AtomaCode.lnk"
 
 [Icons]
-Name: "{autoprograms}\Atoma Code"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"
-Name: "{autodesktop}\Atoma Code"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"; Tasks: desktopicon
+Name: "{autoprograms}\Atoma Code"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"; AppUserModelID: "Atoma.AtomaCode"
+Name: "{autodesktop}\Atoma Code"; Filename: "{app}\atomacode.exe"; IconFilename: "{app}\atomacode.ico"; Tasks: desktopicon; AppUserModelID: "Atoma.AtomaCode"
 
 [Run]
 Filename: "{app}\atomacode.exe"; Description: "{cm:LaunchProgram,Atoma Code}"; Flags: nowait postinstall skipifsilent

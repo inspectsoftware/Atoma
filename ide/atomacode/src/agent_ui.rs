@@ -117,8 +117,8 @@ pub enum PanelEvent {
         files: usize,
     },
     /// A background thread wants the user while neither window has the focus: flash the
-    /// taskbar.
-    Attention,
+    /// taskbar, and show this in a notification.
+    Attention(String),
     /// Open `folder` in Atoma Code, then show the thread kept in `thread` (ADR 0026).
     OpenFolder { folder: PathBuf, thread: PathBuf },
 }
@@ -1067,6 +1067,11 @@ impl AgentPanel {
             .any(|s| s.thread.is_turn_running())
     }
 
+    /// `agents.notifications`.
+    pub fn notifications(&self) -> bool {
+        self.agents.notifications
+    }
+
     /// `agents.keep_awake`.
     pub fn keep_awake(&self) -> bool {
         self.agents.keep_awake
@@ -1569,17 +1574,15 @@ impl AgentPanel {
             };
             if let Some(a) = attention {
                 p.attention = Some(a);
-                out.push(PanelEvent::Attention);
                 let name = agent_name(&self.agents, &s.thread.meta.agent);
                 let title = thread_title(&s.thread.meta);
-                out.push(PanelEvent::Status(
-                    match a {
-                        Attention::Waiting => format!("{name} is waiting for you in “{title}”"),
-                        Attention::Finished => format!("{name} finished “{title}”"),
-                        Attention::Failed => format!("{name} stopped with an error in “{title}”"),
-                    },
-                    a == Attention::Failed,
-                ));
+                let text = match a {
+                    Attention::Waiting => format!("{name} is waiting for you in “{title}”"),
+                    Attention::Finished => format!("{name} finished “{title}”"),
+                    Attention::Failed => format!("{name} stopped with an error in “{title}”"),
+                };
+                out.push(PanelEvent::Attention(text.clone()));
+                out.push(PanelEvent::Status(text, a == Attention::Failed));
             }
         }
         for (id, paths) in wrote {

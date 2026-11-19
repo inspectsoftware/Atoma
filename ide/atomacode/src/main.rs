@@ -64,6 +64,7 @@ mod terminal;
 mod testrun;
 mod theme;
 mod thread;
+mod toast;
 mod vsix;
 mod worktree;
 
@@ -148,6 +149,8 @@ fn main() -> eframe::Result {
         mcp::bridge();
         return Ok(());
     }
+    // The taskbar and Windows' notifications know Atoma Code by its id (ADR 0026).
+    toast::init();
     let start = leave_start_folder();
     let args = match Args::parse(std::env::args().skip(1)) {
         Ok(a) => a.rooted(&start),

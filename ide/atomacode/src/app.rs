@@ -278,8 +278,9 @@ pub struct App {
     confirm_thread: Option<(PathBuf, String)>,
     /// `Revert files to here` on a user message (ADR 0025): the item, its turns and files.
     confirm_revert: Option<(usize, usize, usize)>,
-    /// A background thread wants the user: flash the taskbar if no window has the focus.
-    want_attention: bool,
+    /// A background thread wants the user: flash the taskbar and show a notification if no
+    /// window has the focus.
+    want_attention: Option<String>,
     /// The computer is asked to stay awake (ADR 0026).
     awake: bool,
     /// All folders' click: the folder to open next frame, and the thread to show in it.
@@ -470,7 +471,7 @@ impl App {
             agent_save: None,
             confirm_thread: None,
             confirm_revert: None,
-            want_attention: false,
+            want_attention: None,
             awake: false,
             open_thread_in: None,
             confirm_worktree: None,
@@ -1752,7 +1753,7 @@ impl App {
                 PanelEvent::ConfirmRevert { item, turns, files } => {
                     self.confirm_revert = Some((item, turns, files));
                 }
-                PanelEvent::Attention => self.want_attention = true,
+                PanelEvent::Attention(text) => self.want_attention = Some(text),
                 PanelEvent::OpenFolder { folder, thread } => {
                     self.open_thread_in = Some((folder, thread));
                 }
@@ -6068,7 +6069,7 @@ impl eframe::App for App {
                 self.panel_events(ev);
             }
         }
-        if std::mem::take(&mut self.want_attention) {
+        if let Some(text) = self.want_attention.take() {
             let agents = egui::ViewportId::from_hash_of("agents");
             let focused = ctx.input(|i| i.viewport().focused == Some(true))
                 || (self.show_agent
@@ -6077,6 +6078,9 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
                     egui::UserAttentionType::Informational,
                 ));
+                if self.agent.notifications() {
+                    crate::toast::show("Atoma Code", &text);
+                }
             }
         }
         self.shortcuts(&ctx);

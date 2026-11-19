@@ -89,6 +89,8 @@ pub struct Agents {
     pub wire_log: bool,
     /// `agents.keep_awake`: the computer doesn't sleep while a turn runs (ADR 0026).
     pub keep_awake: bool,
+    /// `agents.notifications`: a Windows notification when a thread needs you (ADR 0026).
+    pub notifications: bool,
 }
 
 /// The presets with the `[agents]` table applied: `[agents.claude]` and the other preset ids
@@ -99,12 +101,20 @@ pub fn from_settings(table: Option<&toml::Table>) -> (Agents, Vec<String>) {
         list: presets(),
         wire_log: false,
         keep_awake: true,
+        notifications: true,
     };
     let mut problems = Vec::new();
     let Some(table) = table else {
         return (agents, problems);
     };
     for (key, value) in table {
+        if key == "notifications" {
+            match value.as_bool() {
+                Some(b) => agents.notifications = b,
+                None => problems.push("[agents] notifications must be true or false".to_owned()),
+            }
+            continue;
+        }
         if key == "keep_awake" {
             match value.as_bool() {
                 Some(b) => agents.keep_awake = b,
