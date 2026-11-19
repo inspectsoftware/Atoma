@@ -143,7 +143,7 @@ impl AgentPanel {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
                 let open = self.search_open || !self.search.is_empty();
-                if soft::icon_button(ui, Icon::Search, "Search threads", open).clicked() {
+                if soft::icon_button(ui, Icon::Search, "Search threads (Ctrl+K)", open).clicked() {
                     self.search_open = !open;
                     if open {
                         self.search.clear();
@@ -179,6 +179,14 @@ impl AgentPanel {
                                 .desired_width(ui.available_width() - 18.0),
                         );
                         paint::name_input(&edit, "Search threads");
+                        let (enter, esc) =
+                            ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+                        if edit.lost_focus() && esc {
+                            self.search.clear();
+                            self.search_open = false;
+                        } else if edit.lost_focus() && enter {
+                            self.search_enter = true;
+                        }
                     });
             });
         }
@@ -205,6 +213,7 @@ impl AgentPanel {
             .iter()
             .filter(|r| r.meta.snooze_until.is_some_and(|t| t > now))
             .count();
+        let enter = std::mem::take(&mut self.search_enter);
         let shown: Vec<&TaskRow> = rows
             .iter()
             .filter(|r| self.show_archived || !r.meta.archived || r.selected)
@@ -218,6 +227,13 @@ impl AgentPanel {
                     || inside.contains(&r.id)
             })
             .collect();
+        // Enter in the search opens the first thread found.
+        if enter
+            && !query.is_empty()
+            && let Some(c) = shown.iter().find_map(|r| r.click.clone())
+        {
+            clicks.push(c);
+        }
         let earlier_all = shown
             .iter()
             .filter(|r| r.rank == 5 && !r.meta.pinned)
@@ -520,8 +536,9 @@ impl AgentPanel {
                     Err(NotReady::Other(_)) => "Can't start",
                 };
                 let label = format!("{}  ·  {state}", a.name);
-                let r = ui.add_enabled_ui(!running && has_folder, |ui| {
+                let r = ui.add_enabled_ui(has_folder, |ui| {
                     ui.selectable_label(a.id == id, label)
+                        .on_hover_text("A new thread with this agent; the shown one keeps running")
                 });
                 if r.inner.clicked() {
                     clicks.push(Click::NewThread(a.id.clone()));
@@ -548,7 +565,7 @@ impl AgentPanel {
             ui.separator();
             let r = ui
                 .add_enabled(
-                    !running && has_folder && self.trusted,
+                    has_folder && self.trusted,
                     egui::Button::new("New thread in a worktree"),
                 )
                 .on_hover_text(
@@ -559,16 +576,16 @@ impl AgentPanel {
                     "Off until you trust this folder: worktrees run git, and git runs programs \
                      the repository names."
                 } else {
-                    "Open a folder, and wait for the turn to end."
+                    "Open a folder first."
                 });
             if r.clicked() {
                 clicks.push(Click::NewWorktreeThread(id.clone()));
             }
             if ui
-                .add_enabled(!running && has_folder, egui::Button::new("New hub…"))
+                .add_enabled(has_folder, egui::Button::new("New hub…"))
                 .on_hover_text(
                     "A coordinator that splits a goal among up to 8 worker threads and combines \
-                     their work",
+                     their work. The shown thread keeps running.",
                 )
                 .clicked()
             {

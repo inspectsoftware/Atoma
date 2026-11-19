@@ -48,6 +48,22 @@ fn control_for(level: bool, choices: &[Choice]) -> Control {
     }
 }
 
+/// A mode that lets the agent act without asking (ADR 0029): switching to it asks first.
+fn risky(id: &str, name: &str) -> bool {
+    let both = format!("{id} {name}").to_lowercase();
+    ["bypass", "yolo", "full-access", "full access", "dangerous"]
+        .iter()
+        .any(|w| both.contains(w))
+}
+
+/// A level's name as shown: the agent's raw short forms written out.
+fn level_name(name: &str) -> String {
+    match name.to_lowercase().as_str() {
+        "xhigh" | "x-high" => "Extra high".into(),
+        _ => name.to_owned(),
+    }
+}
+
 /// What a menu's button says: the choice's name, or what a `Default` stands for when the
 /// agent says so ("Default (recommended)" with "Opus 5.5" becomes "Opus 5.5").
 fn shown(c: &Choice) -> String {
@@ -92,6 +108,23 @@ impl AgentPanel {
 
     fn option_fields(&self, ui: &mut Ui, agent_id: &str, clicks: &mut Vec<Click>) {
         let Some(s) = &self.session else { return };
+        if s.modes.is_none() && s.config.is_empty() && !s.is_live() && self.folder.is_some() {
+            let name = self.name(agent_id);
+            let text = if self.trusted {
+                format!("{name}'s mode and model show here once it has started.")
+            } else {
+                format!(
+                    "{name}'s mode and model show here after your first message, or as soon \
+                     as you trust this folder."
+                )
+            };
+            ui.label(
+                RichText::new(text)
+                    .font(theme::ui_font(theme::SMALL))
+                    .color(theme::TEXT_MUTED()),
+            );
+            return;
+        }
         let modes = s.modes.as_ref().filter(|m| !m.available_modes.is_empty());
         if let Some(m) = modes {
             let current = &m.current_mode_id.0;
@@ -102,13 +135,28 @@ impl AgentPanel {
                 .map_or_else(|| current.to_string(), |x| x.name.clone());
             let ask = self.spec(agent_id).and_then(|s| s.ask_mode.as_deref());
             let warn = ask.is_some_and(|a| a != &**current);
-            let field = soft::field_menu(ui, "Mode", &name, warn)
-                .on_hover_text("How much the agent may do without asking you");
+            let ask_name = ask
+                .and_then(|a| m.available_modes.iter().find(|x| &*x.id.0 == a))
+                .map_or_else(|| "the asking mode".to_owned(), |x| x.name.clone());
+            let hint = if warn {
+                format!(
+                    "{name}: the agent may change files or run commands without asking you \
+                     first. {ask_name} asks every time."
+                )
+            } else {
+                "How much the agent may do without asking you".to_owned()
+            };
+            let field = soft::field_menu(ui, "Mode", &name, warn).on_hover_text(hint);
             egui::Popup::menu(&field).show(|ui| {
                 for mode in &m.available_modes {
                     let on = mode.id.0 == *current;
                     if soft::menu_item(ui, on, &mode.name, mode.description.as_deref()).clicked() {
-                        clicks.push(Click::SetMode(mode.id.0.to_string()));
+                        let id = mode.id.0.to_string();
+                        clicks.push(if risky(&id, &mode.name) {
+                            Click::AskMode(id, mode.name.clone())
+                        } else {
+                            Click::SetMode(id)
+                        });
                     }
                 }
             });
@@ -154,9 +202,20 @@ impl AgentPanel {
                         }
                         Control::Levels => {
                             let names: Vec<String> =
-                                choices.iter().map(|c| c.name.clone()).collect();
+                                choices.iter().map(|c| level_name(&c.name)).collect();
                             let current = at.unwrap_or(usize::MAX);
-                            if let Some(i) = soft::field_levels(ui, &opt.name, &names, current) {
+                            let hint = if level {
+                                format!(
+                                    "{about}\nHow long the agent thinks before it answers: \
+                                     higher is slower and uses more of your plan. Default is \
+                                     the agent's own choice for its model."
+                                )
+                            } else {
+                                about.to_owned()
+                            };
+                            if let Some(i) =
+                                soft::field_levels(ui, &opt.name, &names, current, hint.trim())
+                            {
                                 set(clicks, choices[i].value.clone().into());
                             }
                         }
@@ -256,5 +315,9 @@ mod tests {
             "Opus 5.5"
         );
         assert_eq!(shown(&choice("default", "Default", None)), "Default");
+        assert_eq!(level_name("Xhigh"), "Extra high");
+        assert_eq!(level_name("Max"), "Max");
+        assert!(risky("bypassPermissions", "Bypass permissions"));
+        assert!(!risky("acceptEdits", "Accept edits") && !risky("plan", "Plan"));
     }
 }

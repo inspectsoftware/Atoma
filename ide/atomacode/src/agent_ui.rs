@@ -345,6 +345,9 @@ enum Click {
     GhAutofix(u64),
     FoldersRefresh,
     RemoteToggle,
+    /// A mode that skips the agent's questions, asked first (id, name).
+    AskMode(String, String),
+    CancelMode,
     /// Pull or Push, asked first in a strip (ADR 0029).
     AskGit(GitAsk),
     CancelGitAsk,
@@ -547,6 +550,8 @@ pub struct AgentPanel {
     git_confirm: Option<GitAsk>,
     branch_new: Option<String>,
     git: GitView,
+    /// A mode waiting for a yes: (id, name).
+    mode_confirm: Option<(String, String)>,
     /// The goal being written, while the box is open.
     goal_edit: Option<String>,
     /// Turns started by Keep going, by thread id, so it stops after [`MAX_CONTINUES`].
@@ -595,6 +600,8 @@ pub struct AgentPanel {
     /// earlier thread listed, the Code column open, the Environment card shown when it
     /// isn't, and the branch the card last read (when, where, its name).
     search_open: bool,
+    /// Enter was pressed in the thread search this frame.
+    search_enter: bool,
     more_threads: bool,
     code_open: bool,
     env_open: bool,
@@ -617,6 +624,8 @@ struct AutoForm {
     when: String,
     daily: bool,
     same_thread: bool,
+    /// The agent's id; empty is the one for new threads.
+    agent: String,
 }
 
 /// Keep going stops after this many turns in a row.
@@ -838,6 +847,7 @@ impl AgentPanel {
             git_confirm: None,
             branch_new: None,
             git: GitView::default(),
+            mode_confirm: None,
             goal_edit: None,
             continues: HashMap::new(),
             board: crate::board::Board::default(),
@@ -862,6 +872,7 @@ impl AgentPanel {
             remote: None,
             live: Vec::new(),
             search_open: false,
+            search_enter: false,
             more_threads: false,
             code_open: false,
             env_open: true,
@@ -1429,9 +1440,7 @@ impl AgentPanel {
         let name = file_name(&c.path);
         if !c.is_own() {
             return vec![PanelEvent::Status(
-                format!(
-                    "{name} isn't attributed to this thread: use Reject file, which asks first."
-                ),
+                format!("{name} isn't this thread's alone: use Undo file, which asks first."),
                 true,
             )];
         }
@@ -1676,6 +1685,12 @@ impl AgentPanel {
             wrote.push((s.thread.meta.id.clone(), s.thread.take_touched()));
             if !s.thread.is_turn_running() {
                 self.stopping = false;
+            }
+            // Not logged in: the message goes back in the box, to send after logging in.
+            if let Some(text) = s.unsent.take()
+                && self.composer.trim().is_empty()
+            {
+                self.composer = text;
             }
             // Follow (M11): the latest tool location, once each.
             if self.follow
@@ -2285,6 +2300,11 @@ impl AgentPanel {
         if self.page == Page::Chat {
             self.terminal_panel(ui, &mut clicks, &mut out);
         }
+        // Ctrl+K searches the threads (ADR 0029).
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
+            self.search_open = true;
+            ui.memory_mut(|m| m.request_focus(Id::unique("agent-thread-search")));
+        }
         // Ctrl+L puts the cursor in the message box (ADR 0029).
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::L)) {
             self.page = Page::Chat;
@@ -2571,10 +2591,13 @@ impl AgentPanel {
             }
             Click::Login(line) => out.push(PanelEvent::RunInTerminal(line)),
             Click::SetMode(id) => {
+                self.mode_confirm = None;
                 if let Some(s) = &self.session {
                     s.set_mode(&id);
                 }
             }
+            Click::AskMode(id, name) => self.mode_confirm = Some((id, name)),
+            Click::CancelMode => self.mode_confirm = None,
             Click::Send => self.send(ctx, editors, out),
             Click::Stop => self.stop(),
             Click::NewThread(id) => self.new_thread(&id, out),
@@ -2986,9 +3009,16 @@ impl AgentPanel {
             Click::HubBox => self.hub_box = Some((String::new(), 3)),
             Click::CancelHub => self.hub_box = None,
             Click::StartHub => {
-                if let Some((goal, n)) = self.hub_box.take()
-                    && !goal.trim().is_empty()
+                if self
+                    .hub_box
+                    .as_ref()
+                    .is_some_and(|(g, _)| g.trim().is_empty())
                 {
+                    out.push(PanelEvent::Status(
+                        "Write the goal the workers share first".into(),
+                        true,
+                    ));
+                } else if let Some((goal, n)) = self.hub_box.take() {
                     let agent = self.current.clone();
                     self.new_thread(&agent, out);
                     if let Some(s) = &mut self.session {
@@ -3421,8 +3451,11 @@ impl AgentPanel {
                             .desired_width((ui.available_width() - 330.0).max(80.0)),
                     );
                     paint::name_input(&edit, "The hub's goal");
+                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.add(egui::Slider::new(n, 1..=8).text("workers"));
-                    if soft::pill(ui, "Start", PillKind::Primary, PillSize::Inline).clicked() {
+                    if soft::pill(ui, "Start", PillKind::Primary, PillSize::Inline).clicked()
+                        || enter
+                    {
                         clicks.push(Click::StartHub);
                     }
                     if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
@@ -3500,6 +3533,39 @@ impl AgentPanel {
                             }
                         });
                 });
+        }
+        // A mode that skips every question asks first (ADR 0029).
+        if let Some((id, name)) = self.mode_confirm.clone() {
+            strip("agent-mode-ask").show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(format!(
+                                "{name}: the agent runs commands and changes files without \
+                                 asking you anything. Switch?"
+                            ))
+                            .font(theme::ui_font(theme::SMALL))
+                            .color(theme::WARN()),
+                        )
+                        .truncate(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if soft::pill(ui, "Cancel", PillKind::Ghost, PillSize::Inline).clicked() {
+                            clicks.push(Click::CancelMode);
+                        }
+                        if soft::pill(
+                            ui,
+                            &format!("Switch to {name}"),
+                            PillKind::Outlined,
+                            PillSize::Inline,
+                        )
+                        .clicked()
+                        {
+                            clicks.push(Click::SetMode(id.clone()));
+                        }
+                    });
+                });
+            });
         }
         // Pull or Push asks first, saying where (ADR 0029).
         if let Some(ask) = self.git_confirm.clone() {
@@ -3845,11 +3911,17 @@ impl AgentPanel {
                     ui,
                     true,
                     &format!("Not logged in to {name}"),
-                    Some("Run this in a terminal, then send again:"),
+                    Some(&format!(
+                        "Log in opens a terminal in the main window and runs {name}'s login. \
+                         When it's done, send your message again: it's back in the box. Or \
+                         run this yourself:"
+                    )),
                     login.as_deref(),
                 );
                 if let Some(l) = login
-                    && soft::pill(ui, "Log in", PillKind::Outlined, PillSize::Inline).clicked()
+                    && soft::pill(ui, "Log in", PillKind::Primary, PillSize::Inline)
+                        .on_hover_text(format!("Runs in the main window's terminal: {l}"))
+                        .clicked()
                 {
                     clicks.push(Click::Login(l));
                 }
@@ -5173,7 +5245,7 @@ fn item_menu(
         }
         if user {
             let r = ui
-                .add_enabled(!running, egui::Button::new("Revert files to here…"))
+                .add_enabled(!running, egui::Button::new("Undo everything from here…"))
                 .on_hover_text("Put back every file this thread changed from this message on");
             if r.clicked() {
                 clicks.push(Click::RevertTo(i));
@@ -5345,7 +5417,7 @@ fn changes_card(
                     if files
                         .iter()
                         .any(|f| !f.rejected && (f.is_own() || f.unclaimed()))
-                        && soft::pill(ui, "Restore all", PillKind::Ghost, PillSize::Inline)
+                        && soft::pill(ui, "Undo this turn", PillKind::Ghost, PillSize::Inline)
                             .on_hover_text(
                                 "Put this thread's files back as they were before this turn. \
                                  Files not attributed to it are left unless you choose them \
@@ -5374,8 +5446,8 @@ fn changes_card(
                     .on_hover_text(
                         "The turn's checkpoints show these changed, but nothing ties them to \
                          this thread alone: a command it ran, another program, another thread \
-                         or you. Restore all leaves them unless you choose them on its sheet; \
-                         Reject file asks first.",
+                         or you. Undo this turn leaves them unless you choose them on its \
+                         sheet; Undo file asks first.",
                     );
                     ui.add_space(2.0);
                 }
@@ -5458,9 +5530,9 @@ fn change_row(
                 muted(ui, "Rejected");
             } else {
                 if stale {
-                    soft::pill(ui, "Reject file", PillKind::Disabled, PillSize::Inline)
+                    soft::pill(ui, "Undo file", PillKind::Disabled, PillSize::Inline)
                         .on_hover_text(stale_text(&file_name(&f.path)));
-                } else if soft::pill(ui, "Reject file", PillKind::Danger, PillSize::Inline)
+                } else if soft::pill(ui, "Undo file", PillKind::Danger, PillSize::Inline)
                     .on_hover_text("Put this file back as it was before this turn (asks first)")
                     .clicked()
                 {
@@ -5627,13 +5699,13 @@ fn diff_rows(
                 _ => (Color32::TRANSPARENT, theme::TEXT_SECONDARY(), " "),
             };
             let w = ui.available_width();
-            let g = one_line(
-                ui,
-                &format!("{prefix}{text}"),
-                theme::mono(12.0),
-                colour,
-                w - 8.0,
-            );
+            // A hunk's header in words: "Lines 5-8", not "@@ -4,3 +5,4 @@" (ADR 0029).
+            let shown = if *kind == '@' {
+                hunk_words(text)
+            } else {
+                format!("{prefix}{text}")
+            };
+            let g = one_line(ui, &shown, theme::mono(12.0), colour, w - 8.0);
             let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
             if fill != Color32::TRANSPARENT {
                 ui.painter().rect_filled(r, 0.0, fill);
@@ -5646,7 +5718,7 @@ fn diff_rows(
             if *kind == '@'
                 && let Some((item, file, clicks)) = reject.as_mut()
             {
-                let job = soft::job("Reject hunk", theme::ERROR());
+                let job = soft::job("Undo this part", theme::ERROR());
                 let label = ui.fonts_mut(|f| f.layout_job(job));
                 let b = egui::Rect::from_min_size(
                     pos2(r.right() - label.size().x - 12.0, r.top() + 1.0),
@@ -5658,7 +5730,7 @@ fn diff_rows(
                         Id::unique(("reject-hunk", *item, *file, hunk)),
                         Sense::click(),
                     )
-                    .on_hover_text("Put this hunk back as it was before the turn");
+                    .on_hover_text("Put these lines back as they were before the turn");
                 if resp.hovered() {
                     ui.painter().rect_filled(b, 0.0, theme::ERROR_WASH());
                 }
@@ -6016,11 +6088,30 @@ fn permission(
         });
 }
 
+/// A unified diff's hunk header as words: `@@ -4,3 +5,4 @@` is "Lines 5–8".
+fn hunk_words(header: &str) -> String {
+    let new = header
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix('+'))
+        .map(|r| {
+            let mut it = r.split(',');
+            let start: usize = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let count: usize = it.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+            (start, count)
+        });
+    match new {
+        Some((start, 0)) => format!("Lines removed after line {start}"),
+        Some((start, 1)) => format!("Line {start}"),
+        Some((start, n)) => format!("Lines {start}–{}", start + n - 1),
+        None => header.to_owned(),
+    }
+}
+
 /// What a reject says of a file changed since the turn, with what still works.
 fn stale_text(name: &str) -> String {
     format!(
         "{name} changed since this turn, so it can't be put back from here. Undo in the \
-         editor (Ctrl+Z), or use Revert files to here in the message's ··· menu."
+         editor (Ctrl+Z), or use Undo everything from here in the message's ··· menu."
     )
 }
 
@@ -7367,6 +7458,9 @@ mod tests {
 
     #[test]
     fn small_texts() {
+        assert_eq!(hunk_words("@@ -4,3 +5,4 @@"), "Lines 5–8");
+        assert_eq!(hunk_words("@@ -1 +1 @@"), "Line 1");
+        assert_eq!(hunk_words("@@ -3,2 +2,0 @@"), "Lines removed after line 2");
         assert_eq!(stop_text(Some(&StopReason::EndTurn)), None);
         assert_eq!(stop_text(Some(&StopReason::Cancelled)), Some("Stopped"));
         assert_eq!(stop_text(None), None);

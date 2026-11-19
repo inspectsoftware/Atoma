@@ -999,6 +999,8 @@ pub enum Note {
 /// One thread with its agent: the model, the connection and the answers still owed to the
 /// agent. The UI calls [`Session::poll`] once per frame.
 pub struct Session {
+    /// The message a "not logged in" stopped, for the composer to take back (ADR 0029).
+    pub unsent: Option<String>,
     pub thread: Thread,
     pub state: State,
     pub info: Info,
@@ -1039,6 +1041,7 @@ impl Session {
             conn: None,
             pending: Vec::new(),
             queued: None,
+            unsent: None,
             loading: false,
             terms: HashMap::new(),
             waits: Vec::new(),
@@ -1311,7 +1314,7 @@ impl Session {
             Event::NotLoggedIn(info) => {
                 self.info = info;
                 self.state = State::NotLoggedIn;
-                self.queued = None;
+                self.unsent = self.queued.take().map(|(text, _, _)| text);
                 self.finish(Err("Not logged in".into()));
             }
             Event::CantLoad(info) => {

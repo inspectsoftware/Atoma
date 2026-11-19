@@ -5518,7 +5518,9 @@ impl App {
             n(files, "file", "files"),
             n(turns, "turn", "turns")
         );
-        let body = "Each file goes back to how it was before the first of these turns, as                     Restore all does on each Changes card. A file changed since, or not this                     thread's alone, is left as it is. The conversation stays.";
+        let body = "Each file goes back to how it was before the first of these turns, as \
+                    Undo this turn does on each Changes card. A file changed since, or not this \
+                    thread's alone, is left as it is. The conversation stays.";
         if let Some(yes) = confirm_sheet(ctx, "revert-sheet", "Revert", &title, body, "Revert") {
             self.confirm_revert = None;
             if yes {
@@ -5667,22 +5669,26 @@ impl App {
                  changed it, or only this thread: a command it ran, another program, another \
                  thread or you may have. Every change made to it during the turn goes."
                     .to_owned(),
-                "Reject".to_owned(),
+                "Undo".to_owned(),
             )
         } else if created {
             (
                 format!("Delete {name}?"),
                 "The agent created it in this turn.".to_owned(),
-                "Reject".to_owned(),
+                "Undo".to_owned(),
             )
         } else {
             (
-                format!("Reject the agent's changes to {name}?"),
+                format!("Undo the agent's changes to {name}?"),
                 "It goes back to how it was before this turn.".to_owned(),
-                "Reject".to_owned(),
+                "Undo".to_owned(),
             )
         };
-        let label = if restore { "Restore" } else { "Reject" };
+        let label = if restore {
+            "Undo this turn"
+        } else {
+            "Undo file"
+        };
         // Enter doesn't put back files that may not be the thread's.
         let enter = !with_also;
         let names = |ui: &mut Ui| {

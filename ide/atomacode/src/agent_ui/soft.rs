@@ -543,7 +543,13 @@ pub fn field_menu(ui: &mut Ui, label: &str, value: &str, warn: bool) -> Response
 
 /// `label`, then one segment per level with the current one raised. Returns the level
 /// clicked.
-pub fn field_levels(ui: &mut Ui, label: &str, names: &[String], current: usize) -> Option<usize> {
+pub fn field_levels(
+    ui: &mut Ui,
+    label: &str,
+    names: &[String],
+    current: usize,
+    hint: &str,
+) -> Option<usize> {
     let font = theme::ui_font(theme::SMALL);
     let widths: Vec<f32> = names
         .iter()
@@ -558,6 +564,11 @@ pub fn field_levels(ui: &mut Ui, label: &str, names: &[String], current: usize) 
     let lw = label_width(ui, label);
     let size = vec2(lw + widths.iter().sum::<f32>() + 4.0, FIELD_H);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let resp = if hint.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(hint)
+    };
     let x = field_label(ui, rect, label);
     let track = Rect::from_min_max(pos2(x, rect.top() + 1.0), rect.max - vec2(0.0, 1.0));
     ui.painter().rect_filled(track, R, theme::BG_TRACK());

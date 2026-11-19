@@ -730,13 +730,23 @@ impl AgentPanel {
         if name.is_empty() || prompt.is_empty() {
             return Err("An automation needs a name and a prompt".into());
         }
-        let schedule = parse_when(f.when.trim(), f.daily)?;
+        let when = match f.when.trim() {
+            "" if f.daily => "09:00",
+            "" => "60",
+            w => w,
+        };
+        let schedule = parse_when(when, f.daily)?;
         let (name, prompt, same_thread) = (name.to_owned(), prompt.to_owned(), f.same_thread);
+        let agent = if f.agent.is_empty() {
+            self.current.clone()
+        } else {
+            f.agent.clone()
+        };
         Ok(Automation {
             id: self.board.next_id(),
             name,
             prompt,
-            agent: self.current.clone(),
+            agent,
             schedule,
             same_thread,
             thread: None,

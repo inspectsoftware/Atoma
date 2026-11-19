@@ -174,17 +174,22 @@ impl AgentPanel {
                     small(
                         ui,
                         "A prompt sent to an agent on a schedule. They run while Atoma Code is \
-                         open on this folder; a run that asks permission waits in Tasks as \
-                         Needs you.",
+                         open on this folder; a run that asks permission waits in the Inbox.",
                     );
                     ui.add_space(10.0);
-                    let agent = self.name(&self.current);
+                    let agents: Vec<(String, String)> = self
+                        .agents
+                        .list
+                        .iter()
+                        .map(|a| (a.id.clone(), a.name.clone()))
+                        .collect();
+                    let current = self.current.clone();
                     tile(ui, |ui| {
                         let f = &mut self.auto_form;
                         ui.label(RichText::new("Name").font(theme::ui_font(theme::SMALL)));
                         let e = ui.add(
                             TextEdit::singleline(&mut f.name)
-                                .hint_text("Morning review")
+                                .hint_text("e.g. Morning review")
                                 .desired_width(f32::INFINITY),
                         );
                         paint::name_input(&e, "The automation's name");
@@ -192,7 +197,7 @@ impl AgentPanel {
                         let e = ui.add(
                             TextEdit::multiline(&mut f.prompt)
                                 .hint_text(
-                                    "Look over yesterday's commits and list what needs tests",
+                                    "e.g. Look over yesterday's commits and list what needs tests",
                                 )
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY),
@@ -202,6 +207,9 @@ impl AgentPanel {
                             ui.radio_value(&mut f.daily, false, "Every");
                             ui.radio_value(&mut f.daily, true, "Daily at");
                             let hint = if f.daily { "09:00" } else { "60" };
+                            if f.when.is_empty() {
+                                f.when = hint.to_owned();
+                            }
                             let e = ui.add(
                                 TextEdit::singleline(&mut f.when)
                                     .hint_text(hint)
@@ -214,15 +222,38 @@ impl AgentPanel {
                         });
                         ui.checkbox(&mut f.same_thread, "Each run continues the same thread");
                         ui.horizontal(|ui| {
-                            if soft::pill(ui, "Add automation", PillKind::Primary, PillSize::Inline)
+                            ui.label(RichText::new("Agent").font(theme::ui_font(theme::SMALL)));
+                            let id = if f.agent.is_empty() {
+                                current.clone()
+                            } else {
+                                f.agent.clone()
+                            };
+                            let name = agents
+                                .iter()
+                                .find(|(a, _)| *a == id)
+                                .map_or(id.clone(), |(_, n)| n.clone());
+                            egui::ComboBox::from_id_salt("auto-agent")
+                                .selected_text(name)
+                                .show_ui(ui, |ui| {
+                                    for (a, n) in &agents {
+                                        ui.selectable_value(&mut f.agent, a.clone(), n);
+                                    }
+                                });
+                        });
+                        let ready = !f.name.trim().is_empty() && !f.prompt.trim().is_empty();
+                        ui.horizontal(|ui| {
+                            let kind = if ready {
+                                PillKind::Primary
+                            } else {
+                                PillKind::Disabled
+                            };
+                            if soft::pill(ui, "Add automation", kind, PillSize::Inline)
+                                .on_hover_text("It needs a name and a prompt")
                                 .clicked()
+                                && ready
                             {
                                 clicks.push(Click::Board(BoardClick::AddAutomation));
                             }
-                            small(
-                                ui,
-                                &format!("Runs with {agent}, the agent for new threads."),
-                            );
                         });
                     });
                     ui.add_space(12.0);
