@@ -51,6 +51,7 @@ mod paint;
 mod presence;
 mod problems;
 mod proc;
+mod remote;
 mod rpc;
 mod rustudio;
 mod scm;

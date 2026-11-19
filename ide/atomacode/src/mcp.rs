@@ -231,6 +231,11 @@ pub fn serve(read: impl Read, mut write: impl Write, source: &dyn Source) {
     }
 }
 
+/// A random 256-bit token, hex, for other servers of the app (remote access, ADR 0026).
+pub fn new_token() -> String {
+    token()
+}
+
 /// A random 256-bit token, hex.
 fn token() -> String {
     let mut b = [0u8; 32];

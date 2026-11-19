@@ -230,6 +230,7 @@ pub enum Page {
     Usage,
     GitHub,
     Folders,
+    Remote,
 }
 
 /// What the window's Git menu asks the main window's git to do (ADR 0025).
@@ -331,6 +332,7 @@ enum Click {
     /// Auto-fix CI on pull request `.0`, on or off.
     GhAutofix(u64),
     FoldersRefresh,
+    RemoteToggle,
     /// Computer use for the shown thread, on or off.
     ToggleComputer,
     /// App Snap: a picture of this window (`None`: the whole screen) for the next message.
@@ -541,6 +543,8 @@ pub struct AgentPanel {
     gh_rx: Option<std::sync::mpsc::Receiver<Result<crate::github::Inbox, String>>>,
     gh_error: Option<String>,
     gh_at: Option<Instant>,
+    /// Remote access's server while it is on (ADR 0026).
+    remote: Option<crate::remote::Server>,
     /// Computer use: each thread's last screenshot scale (ADR 0026).
     shot_scale: HashMap<String, f32>,
     /// The All folders page's list, read when it opens.
@@ -572,6 +576,7 @@ mod github_ui;
 mod inbox;
 mod more;
 mod pages;
+mod remote_ui;
 mod term;
 mod tools;
 mod work;
@@ -788,6 +793,7 @@ impl AgentPanel {
             gh_at: None,
             folders: None,
             shot_scale: HashMap::new(),
+            remote: None,
         };
         panel.set_agents(agent::from_settings(None).0);
         panel
@@ -1842,6 +1848,7 @@ impl AgentPanel {
                 (Page::GitHub, "GitHub"),
                 (Page::Usage, "Usage"),
                 (Page::Folders, "All folders"),
+                (Page::Remote, "Remote access"),
             ];
             let on = more.iter().find(|(p, _)| *p == self.page).map(|(_, l)| *l);
             let style = ChipStyle {
@@ -2420,6 +2427,7 @@ impl AgentPanel {
                             Page::Usage => self.usage_page(ui),
                             Page::GitHub => self.github_page(ui, &mut clicks),
                             Page::Folders => self.folders_page(ui, &mut clicks),
+                            Page::Remote => self.remote_page(ui, &mut clicks),
                             _ => self.automations_page(ui, &mut clicks),
                         }
                     }
@@ -2922,6 +2930,7 @@ impl AgentPanel {
             }
             Click::GhRefresh => self.gh_refresh(ctx, out),
             Click::FoldersRefresh => self.folders = None,
+            Click::RemoteToggle => self.remote_toggle(ctx, out),
             Click::ToggleComputer => {
                 if let Some(s) = &mut self.session {
                     s.thread.edit_meta(|m| m.computer = !m.computer);
