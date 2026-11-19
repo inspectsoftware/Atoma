@@ -835,6 +835,30 @@ pub struct Terminals {
     ctx: Option<egui::Context>,
 }
 
+/// `line` with a leading `npm` or `npx` as `npm.cmd` or `npx.cmd`. Node installs both a
+/// `.cmd` and a `.ps1` of each, and PowerShell picks the `.ps1`, which Windows' default
+/// script policy refuses ("running scripts is disabled on this system"). The `.cmd` runs in
+/// PowerShell, cmd and Git Bash alike.
+fn npm_cmd(line: &str) -> String {
+    for tool in ["npm", "npx"] {
+        if let Some(rest) = line.strip_prefix(tool)
+            && rest.starts_with(' ')
+        {
+            return format!("{tool}.cmd{rest}");
+        }
+    }
+    line.to_owned()
+}
+
+#[cfg(test)]
+#[test]
+fn npm_runs_as_its_cmd_file() {
+    assert_eq!(npm_cmd("npm install -g x"), "npm.cmd install -g x");
+    assert_eq!(npm_cmd("npx tsc"), "npx.cmd tsc");
+    assert_eq!(npm_cmd("npmx install"), "npmx install");
+    assert_eq!(npm_cmd("claude login"), "claude login");
+}
+
 impl Terminals {
     /// Starts a terminal in `cwd` and makes it the active one.
     pub fn open(&mut self, cwd: Option<&Path>, ctx: &egui::Context) -> Result<(), String> {
@@ -886,6 +910,11 @@ impl Terminals {
         let ctx = self.ctx.clone().ok_or("The terminal isn't ready yet.")?;
         self.open(cwd, &ctx)?;
         if let Some(t) = self.list.last() {
+            let line = if cfg!(windows) {
+                npm_cmd(line)
+            } else {
+                line.to_owned()
+            };
             t.write(format!("{line}\r").into_bytes());
         }
         Ok(())
