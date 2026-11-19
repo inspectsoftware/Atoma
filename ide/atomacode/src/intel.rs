@@ -218,8 +218,9 @@ const WORD_LINES: usize = 20_000;
 const WORD_CAP: usize = 5_000;
 /// At most this many rows of a word list are shown.
 const WORD_SHOWN: usize = 50;
-/// Another open file over this many bytes gives no words.
-const WORD_FILE_MAX: usize = 1 << 20;
+/// At most this many bytes of text are read for words in a file: around the caret in its
+/// own file; another open file over it gives no words.
+const WORD_BYTES: usize = 1 << 20;
 
 /// The words already met.
 type WordSet = HashSet<String>;
@@ -267,8 +268,8 @@ fn line_words(
 }
 
 /// The words of `rope` at lines `lines`, after the ones in `seen`, until `out` holds
-/// [`WORD_CAP`]. The caret's line leaves out the word being typed. Lines over the code
-/// view's `LONG_LINE` are skipped.
+/// [`WORD_CAP`] or [`WORD_BYTES`] of lines were read. The caret's line leaves out the word
+/// being typed. Lines over the code view's `LONG_LINE` are skipped (and not counted).
 fn words_of<'a>(
     lines: impl Iterator<Item = (usize, ropey::RopeSlice<'a>)>,
     caret: Option<(usize, usize)>,
@@ -282,9 +283,14 @@ fn words_of<'a>(
         out.push(w.to_owned());
         out.len() < WORD_CAP
     };
+    let mut read = 0;
     for (l, line) in lines {
         if line.len_chars() > crate::code_view::LONG_LINE {
             continue;
+        }
+        read += line.len_bytes();
+        if read > WORD_BYTES {
+            return;
         }
         let text: std::borrow::Cow<str> = line.into();
         let skip = caret.filter(|(cl, _)| *cl == l).map(|(_, c)| c);
@@ -593,6 +599,8 @@ struct Completion {
     /// Holds the words and keywords of word completion, ordered as [`Completion::filter_words`]
     /// says.
     words: bool,
+    /// Opened by Ctrl+Space, not by typing: a word list then also shows only fuzzy matches.
+    invoked: bool,
 }
 
 impl Completion {
@@ -626,11 +634,16 @@ impl Completion {
         self.docs = None;
     }
 
-    /// Word completion's order (§4.28): words that start with the typed text in its case,
-    /// then in any case, then the other fuzzy matches; within each the better fuzzy score, then
-    /// the nearer word (a word of this file by its distance from the caret, then other files'
-    /// words, then keywords, then snippets: their `sort_text`). A word or keyword the same as
-    /// the typed text is left out, and at most [`WORD_SHOWN`] rows are kept.
+    /// Word completion's order (§4.28): a snippet named as the typed text, then the word the
+    /// same as the typed text (Enter on it starts a new line, [`Intel::keys`]), then words
+    /// that start with the typed text in its case, then in any case, then the other fuzzy
+    /// matches; within each the better fuzzy score, then the nearer word (a word of this file
+    /// by its distance from the caret, then other files' words, then keywords, then built-in
+    /// names, then snippets: their `sort_text`). At most [`WORD_SHOWN`] rows are kept.
+    ///
+    /// A list that opened by itself shows nothing (so it closes) unless some row offers more
+    /// than the typed text: a snippet of that name, or a longer word that starts with it. So a
+    /// whole word typed, or one only fuzzy matches resemble, leaves Enter its new line.
     fn filter_words(&mut self, typed: &str) {
         use crate::commands::fold;
         let n = typed.chars().count();
@@ -638,20 +651,29 @@ impl Completion {
             .items
             .iter()
             .enumerate()
-            .filter(|(_, it)| it.kind == Some(CompletionItemKind::SNIPPET) || it.label != typed)
             .filter_map(|(i, it)| {
                 let key = it.filter_text.as_deref().unwrap_or(&it.label);
                 let (score, _) = crate::commands::fuzzy(typed, key)?;
-                let class = if key.starts_with(typed) {
-                    0
-                } else if key.chars().take(n).map(fold).eq(typed.chars().map(fold)) {
-                    1
-                } else {
+                let snippet = it.kind == Some(CompletionItemKind::SNIPPET);
+                let class = if it.label == typed {
+                    if snippet { 0 } else { 1 }
+                } else if key.starts_with(typed) {
                     2
+                } else if key.chars().take(n).map(fold).eq(typed.chars().map(fold)) {
+                    3
+                } else {
+                    4
                 };
                 Some((class, score, i))
             })
             .collect();
+        if !self.invoked
+            && !scored
+                .iter()
+                .any(|&(class, _, _)| matches!(class, 0 | 2 | 3))
+        {
+            scored.clear();
+        }
         let sort_key = |i: usize| self.items[i].sort_text.as_deref().unwrap_or("");
         scored.sort_by(|a, b| {
             a.0.cmp(&b.0)
@@ -689,8 +711,9 @@ pub struct Intel {
     snippets: HashMap<String, Vec<CompletionItem>>,
     /// `[editor] word_completion = false`: a file no server completes offers no words.
     words_off: bool,
-    /// The words of the other open files, with the revision and length they were read at.
-    word_index: HashMap<PathBuf, (u64, usize, Vec<String>)>,
+    /// The words of the other open files, with the document (`Document::id`) and revision
+    /// they were read at.
+    word_index: HashMap<PathBuf, (u64, u64, Vec<String>)>,
     asked: Option<(ReqId, PathBuf, usize)>,
     sig: Option<Signature>,
     sig_asked: Option<ReqId>,
@@ -1219,8 +1242,15 @@ impl Intel {
 
     /// Opens the list for a file whose language has no server running (or one that doesn't
     /// complete): the extension snippets, after the file's words and keywords when `words`.
-    /// The word being completed starts at `start`.
-    fn open_local(&mut self, editors: &Editors, b: &Buffer, start: usize, words: bool) {
+    /// The word being completed starts at `start`; `invoked` is Ctrl+Space.
+    fn open_local(
+        &mut self,
+        editors: &Editors,
+        b: &Buffer,
+        start: usize,
+        words: bool,
+        invoked: bool,
+    ) {
         let caret = b.text.selections().primary().head;
         let typed = b.text.rope().slice(start.min(caret)..caret).to_string();
         let mut items = if words {
@@ -1239,14 +1269,16 @@ impl Intel {
             docs: None,
             local: true,
             words,
+            invoked,
         };
         c.filter(&typed);
         self.completion = (!c.shown.is_empty()).then_some(c);
     }
 
     /// Word completion's items (§4.28): the words of `b` nearest the caret first, then those
-    /// of the other open files of its language, then its language's keywords. A word that is
-    /// also a keyword is shown as a keyword.
+    /// of the other open files of its language, then its language's keywords, then its
+    /// common built-in names (`keywords::builtins_of_file`). A word that is also a keyword or
+    /// a built-in is shown as one.
     fn word_items(&mut self, editors: &Editors, b: &Buffer) -> Vec<CompletionItem> {
         let rope = b.text.rope();
         let caret = b.text.selections().primary().head.min(rope.len_chars());
@@ -1267,18 +1299,19 @@ impl Intel {
             let len = o.text.rope().len_bytes();
             if words.len() >= WORD_CAP
                 || o.path == b.path
-                || len > WORD_FILE_MAX
+                || len > WORD_BYTES
                 || !same_language(&o.path, &b.path)
             {
                 continue;
             }
-            let rev = o.text.revision();
+            // A file closed and opened again is a new document: its revision starts again.
+            let key = (o.text.id(), o.text.revision());
             let index = self.word_index.entry(o.path.clone()).or_default();
-            if (index.0, index.1) != (rev, len) {
+            if (index.0, index.1) != key {
                 let (mut own_seen, mut own) = (WordSet::default(), Vec::new());
                 let lines = o.text.rope().lines().take(WORD_LINES).enumerate();
                 words_of(lines, None, &mut own_seen, &mut own);
-                *index = (rev, len, own);
+                *index = (key.0, key.1, own);
             }
             for w in &index.2 {
                 if words.len() >= WORD_CAP {
@@ -1290,32 +1323,44 @@ impl Intel {
             }
         }
         let keywords = crate::keywords::of_file(&b.path);
-        let is_keyword: HashSet<&str> = keywords.iter().copied().collect();
+        let builtins = crate::keywords::builtins_of_file(&b.path);
+        let kind_of = |w: &str| {
+            use crate::keywords::Builtin;
+            if keywords.contains(&w) {
+                return CompletionItemKind::KEYWORD;
+            }
+            match builtins.iter().find(|(n, _)| *n == w).map(|(_, k)| *k) {
+                Some(Builtin::Function) => CompletionItemKind::FUNCTION,
+                Some(Builtin::Type) => CompletionItemKind::CLASS,
+                Some(Builtin::Module) => CompletionItemKind::MODULE,
+                Some(Builtin::Value) => CompletionItemKind::VARIABLE,
+                None => CompletionItemKind::TEXT,
+            }
+        };
         let mut items: Vec<CompletionItem> = words
             .into_iter()
             .enumerate()
             .map(|(i, w)| CompletionItem {
-                kind: Some(if is_keyword.contains(w.as_str()) {
-                    CompletionItemKind::KEYWORD
-                } else {
-                    CompletionItemKind::TEXT
-                }),
+                kind: Some(kind_of(&w)),
                 sort_text: Some(format!("0{i:05}")),
                 label: w,
                 ..Default::default()
             })
             .collect();
-        items.extend(
-            keywords
-                .into_iter()
-                .filter(|k| !seen.contains(*k))
-                .map(|k| CompletionItem {
-                    label: k.to_owned(),
-                    kind: Some(CompletionItemKind::KEYWORD),
-                    sort_text: Some(format!("1{k}")),
+        let after = keywords
+            .iter()
+            .map(|k| (*k, '1'))
+            .chain(builtins.iter().map(|(n, _)| (*n, '2')));
+        for (name, rank) in after {
+            if seen.insert(name.to_owned()) {
+                items.push(CompletionItem {
+                    label: name.to_owned(),
+                    kind: Some(kind_of(name)),
+                    sort_text: Some(format!("{rank}{name}")),
                     ..Default::default()
-                }),
-        );
+                });
+            }
+        }
         items
     }
 
@@ -1330,7 +1375,13 @@ impl Intel {
             .is_none()
         {
             let caret = b.text.selections().primary().head;
-            self.open_local(editors, b, word_start(&b.text, caret), !self.words_off);
+            self.open_local(
+                editors,
+                b,
+                word_start(&b.text, caret),
+                !self.words_off,
+                true,
+            );
             return;
         }
         let caret = b.text.selections().primary().head;
@@ -1481,11 +1532,27 @@ impl Intel {
         if let Some(c) = &mut self.completion
             && !c.shown.is_empty()
         {
+            // A word list's row that is the word already typed: Enter is left to the code view
+            // (a new line, which closes the list), as it would be with no list (§4.28).
+            let typed_word = c.words
+                && c.shown.get(c.selected).is_some_and(|&i| {
+                    let it = &c.items[i];
+                    let b = editors.active.and_then(|a| editors.bufs.get(a));
+                    it.kind != Some(CompletionItemKind::SNIPPET)
+                        && b.is_some_and(|b| {
+                            let caret = b.text.selections().primary().head;
+                            let rope = b.text.rope();
+                            b.path == c.path
+                                && c.start <= caret
+                                && caret <= rope.len_chars()
+                                && rope.slice(c.start..caret) == it.label.as_str()
+                        })
+                });
             let (up, down, accept, esc) = ctx.input_mut(|i| {
                 (
                     take_bare_key(i, Key::ArrowUp),
                     take_bare_key(i, Key::ArrowDown),
-                    take_bare_key(i, Key::Enter) || take_bare_key(i, Key::Tab),
+                    (!typed_word && take_bare_key(i, Key::Enter)) || take_bare_key(i, Key::Tab),
                     take_bare_key(i, Key::Escape),
                 )
             });
@@ -1919,7 +1986,7 @@ impl Intel {
             }
             Next::AskAgain(start) => self.ask_completion(lsp, b, start, None),
             Next::Open(start, trigger) => self.ask_completion(lsp, b, start, trigger),
-            Next::OpenLocal(start, words) => self.open_local(editors, b, start, words),
+            Next::OpenLocal(start, words) => self.open_local(editors, b, start, words, false),
             Next::Nothing => {}
         }
         // Signature help.
@@ -1965,6 +2032,7 @@ impl Intel {
                     docs: None,
                     local: false,
                     words: false,
+                    invoked: false,
                 };
                 c.filter(&typed);
                 self.completion = (!c.shown.is_empty()).then_some(c);
@@ -2763,6 +2831,7 @@ mod tests {
             docs: None,
             local: false,
             words: false,
+            invoked: false,
         };
         c.filter("");
         assert_eq!(c.shown.len(), 3);
@@ -3483,18 +3552,32 @@ mod tests {
         // Two letters: nothing yet.
         type_in(&ctx, &mut intel, &mut lsp, &mut e, "pr");
         assert!(intel.completion.is_none());
-        // The third opens the list: this file's word, then the other Python file's; not the
-        // Text file's, not the word being typed, not a number.
+        // The third opens the list: the same word in the string above first (Enter on it is
+        // a new line), then this file's word, then the other Python file's; not the Text
+        // file's, not the occurrence being typed, not a number.
         type_in(&ctx, &mut intel, &mut lsp, &mut e, "i");
         let labels = shown_labels(&intel);
-        assert_eq!(labels[..2], ["print_total", "print_report"], "{labels:?}");
-        assert!(
-            !labels
-                .iter()
-                .any(|l| l == "pri" || l == "printable_only_in_text")
+        assert_eq!(
+            labels[..3],
+            ["pri", "print_total", "print_report"],
+            "{labels:?}"
         );
-        let c = intel.completion.as_ref().unwrap();
-        assert_eq!(c.items[c.shown[0]].kind, Some(CompletionItemKind::TEXT));
+        assert!(!labels.iter().any(|l| l == "printable_only_in_text"));
+        assert_eq!(labels.iter().filter(|l| *l == "pri").count(), 1);
+        let c = intel.completion.as_mut().unwrap();
+        c.selected = 1;
+        assert_eq!(c.items[c.shown[1]].kind, Some(CompletionItemKind::TEXT));
+        // Then the built-in `print`, after the words, as a function.
+        let print = c
+            .shown
+            .iter()
+            .map(|&i| &c.items[i])
+            .find(|it| it.label == "print");
+        assert_eq!(
+            print.and_then(|it| it.kind),
+            Some(CompletionItemKind::FUNCTION),
+            "{labels:?}"
+        );
         // Enter accepts as one edit.
         intel.accept(&mut e, &mut lsp);
         let text = e.bufs[i].text.text();
@@ -3521,6 +3604,155 @@ mod tests {
         // Ctrl+Space still opens it there.
         intel.complete(&mut lsp, &e);
         assert!(shown_labels(&intel).contains(&"print_total".to_owned()));
+    }
+
+    /// A frame that gives `key` to the popups first and then to the code view, as the app
+    /// does (`App` calls `Intel::keys` before the code view is shown).
+    fn key_frame(ctx: &egui::Context, intel: &mut Intel, lsp: &mut Lsp, e: &mut Editors, key: Key) {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            focused: true,
+            ..Default::default()
+        };
+        let mut full = ctx.run_ui(input, |ui| {
+            intel.keys(ui.ctx(), e, lsp);
+            if let Some(i) = e.active {
+                let b = &mut e.bufs[i];
+                b.view.show(ui, &mut b.text);
+            }
+            intel.frame(ui.ctx(), lsp, e);
+        });
+        full.textures_delta.clear();
+    }
+
+    /// A file of `text` with no server, the caret at its end and the code view focused.
+    fn word_file(ctx: &egui::Context, name: &str, text: &str) -> (Editors, Intel, Lsp) {
+        let root = temp_folder(&format!("intel-enter-{name}"));
+        let (mut e, _) = open(&root, name, text);
+        let mut lsp = Lsp::new(None);
+        let mut intel = Intel::default();
+        let end = e.bufs[0].text.rope().len_chars();
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(end)));
+        e.bufs[0].view.request_focus();
+        for _ in 0..2 {
+            shown_frame(ctx, &mut intel, &mut lsp, &mut e);
+        }
+        (e, intel, lsp)
+    }
+
+    /// The text without the spaces and tabs a new line may have been indented with.
+    fn unindented(e: &Editors) -> String {
+        e.bufs[0]
+            .text
+            .text()
+            .trim_end_matches([' ', '\t'])
+            .to_owned()
+    }
+
+    /// A whole word typed and then Enter is a new line, never another word (user study
+    /// review of edit-05): the list doesn't open on a word nothing longer starts with, and on
+    /// a row that is the typed word Enter is left to the code view.
+    #[test]
+    fn enter_after_a_whole_word_starts_a_new_line() {
+        let ctx = egui::Context::default();
+        // Only `render` resembles `end` (a fuzzy match), and `end` is the typed word: no list.
+        let (mut e, mut intel, mut lsp) =
+            word_file(&ctx, "A.luau", "local function render()\nend\n");
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "end");
+        assert!(intel.completion.is_none(), "{:?}", shown_labels(&intel));
+        key_frame(&ctx, &mut intel, &mut lsp, &mut e, Key::Enter);
+        assert!(
+            unindented(&e).ends_with("\nend\nend\n"),
+            "{:?}",
+            unindented(&e)
+        );
+        // With a longer word, the list opens, the typed word first; Enter is still a new line.
+        let (mut e, mut intel, mut lsp) = word_file(&ctx, "B.luau", "local ending = render\nend\n");
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "end");
+        assert_eq!(shown_labels(&intel)[..2], ["end", "ending"]);
+        key_frame(&ctx, &mut intel, &mut lsp, &mut e, Key::Enter);
+        assert!(intel.completion.is_none());
+        assert!(
+            unindented(&e).ends_with("\nend\nend\n"),
+            "{:?}",
+            unindented(&e)
+        );
+        // Down to `ending`, and Enter takes it.
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "end");
+        key_frame(&ctx, &mut intel, &mut lsp, &mut e, Key::ArrowDown);
+        key_frame(&ctx, &mut intel, &mut lsp, &mut e, Key::Enter);
+        assert!(
+            unindented(&e).ends_with("\nend\nending"),
+            "{:?}",
+            unindented(&e)
+        );
+        // Python: the keyword `pass` with `password` in the file.
+        let (mut e, mut intel, mut lsp) = word_file(&ctx, "a.py", "password = 1\n");
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "pass");
+        assert_eq!(shown_labels(&intel)[..2], ["pass", "password"]);
+        key_frame(&ctx, &mut intel, &mut lsp, &mut e, Key::Enter);
+        assert!(unindented(&e).ends_with("pass\n"), "{:?}", unindented(&e));
+        // A new name that only fuzzy matches resemble (`for_loop` holds f, o, o): no list.
+        let (mut e, mut intel, mut lsp) = word_file(&ctx, "b.py", "for_loop = 1\n");
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "x = foo");
+        assert!(intel.completion.is_none(), "{:?}", shown_labels(&intel));
+        key_frame(&ctx, &mut intel, &mut lsp, &mut e, Key::Enter);
+        assert!(
+            unindented(&e).ends_with("x = foo\n"),
+            "{:?}",
+            unindented(&e)
+        );
+        // Ctrl+Space still shows the fuzzy match.
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "foo");
+        intel.complete(&mut lsp, &e);
+        assert!(shown_labels(&intel).contains(&"for_loop".to_owned()));
+        // Prose: `the` with `then` and `the` elsewhere: the typed word first.
+        let (mut e, mut intel, mut lsp) = word_file(&ctx, "n.md", "the end, then more\n");
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "the");
+        assert_eq!(shown_labels(&intel)[..2], ["the", "then"]);
+        key_frame(&ctx, &mut intel, &mut lsp, &mut e, Key::Enter);
+        assert!(
+            unindented(&e).ends_with("more\nthe\n"),
+            "{:?}",
+            unindented(&e)
+        );
+    }
+
+    /// The word index of another open file is read again when the file is closed and opened
+    /// again, also with the same revision and length (review of edit-05).
+    #[test]
+    fn a_reopened_file_gives_its_new_words() {
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-words-reopen");
+        let other = root.join("other.py");
+        std::fs::write(&other, "alpha_one = 1\n").unwrap();
+        let (mut e, _) = open(&root, "main.py", "\n");
+        e.open(&other).unwrap();
+        e.open(&root.join("main.py")).unwrap();
+        let mut lsp = Lsp::new(None);
+        let mut intel = Intel::default();
+        shown_frame(&ctx, &mut intel, &mut lsp, &mut e);
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, "alp");
+        assert!(shown_labels(&intel).contains(&"alpha_one".to_owned()));
+        intel.completion = None;
+        // Changed on disk to text of the same length, closed and opened again.
+        let k = e.bufs.iter().position(|b| b.path == other).unwrap();
+        e.close(k);
+        std::fs::write(&other, "alpha_two = 1\n").unwrap();
+        e.open(&other).unwrap();
+        e.open(&root.join("main.py")).unwrap();
+        type_in(&ctx, &mut intel, &mut lsp, &mut e, " alp");
+        let labels = shown_labels(&intel);
+        assert!(labels.contains(&"alpha_two".to_owned()), "{labels:?}");
+        assert!(!labels.contains(&"alpha_one".to_owned()), "{labels:?}");
     }
 
     /// `[editor] word_completion = false`, and a file a server completes: no words.
@@ -3604,6 +3836,14 @@ mod tests {
         words_of(rope.lines().enumerate(), None, &mut seen, &mut out);
         assert_eq!(out.len(), WORD_CAP);
         assert_eq!(out[0], "word0", "the long line gives nothing");
+        // Few words on long lines: reading stops after WORD_BYTES.
+        let line = format!("{} w", "12345,".repeat(166));
+        let numbers: String = (0..3_000).map(|k| format!("{line}{k}x\n")).collect();
+        let rope = ropey::Rope::from_str(&numbers);
+        let (mut seen, mut few) = (WordSet::default(), Vec::new());
+        words_of(lines_around(&rope, 0), None, &mut seen, &mut few);
+        // About 1,000 bytes a line, one word each.
+        assert!((1_000..1_100).contains(&few.len()), "{} words", few.len());
         // Fifty rows at most.
         let mut c = Completion {
             path: PathBuf::new(),
@@ -3622,6 +3862,7 @@ mod tests {
             docs: None,
             local: true,
             words: true,
+            invoked: false,
         };
         c.filter("wor");
         assert_eq!(c.shown.len(), WORD_SHOWN);

@@ -414,14 +414,19 @@ fn lsp_report(lines: usize) -> Report {
 /// first dozen frames after opening at about 4.5 ms each [measured, 2026-11-19, word
 /// completion off], which is not what this measures.
 fn no_server_report(lines: usize, words: bool) -> (Report, Stats) {
+    no_server_file_report("Bench.luau", &luau_file(lines), words)
+}
+
+/// As [`no_server_report`], for the file `name` holding `text`.
+fn no_server_file_report(name: &str, text: &str, words: bool) -> (Report, Stats) {
     use crate::intel::Intel;
     use crate::lsp::Lsp;
     let ctx = Context::default();
     theme::choose(&ctx, false);
-    let root = crate::lsp::tests::temp_folder(&format!("bench-words-{lines}-{words}"));
-    let text = luau_file(lines);
+    let lines = text.lines().count();
+    let root = crate::lsp::tests::temp_folder(&format!("bench-words-{name}-{lines}-{words}"));
     let bytes = text.len();
-    let (mut e, _) = crate::lsp::tests::open(&root, "Bench.luau", &text);
+    let (mut e, _) = crate::lsp::tests::open(&root, name, text);
     // No folder: no server starts.
     let mut lsp = Lsp::new(None);
     let mut intel = Intel::default();
@@ -1129,6 +1134,22 @@ mod tests {
         let (big, opens) = last.as_ref().unwrap();
         assert!(big.keystroke.median < 8.0, "{}", big.keystroke);
         assert!(big.keystroke.p95 < 16.0, "{}", big.keystroke);
+        assert!(opens.max < 16.0, "{opens}");
+        // Few words on long lines: 20,000 lines of 996 chars of numbers (20 MB), which the
+        // word cap doesn't stop; only the byte budget does.
+        let numbers = "12345,".repeat(166)
+            + "
+";
+        let csv = numbers.repeat(20_000);
+        let (r, opens) = no_server_file_report("Data.csv", &csv, true);
+        print(
+            "Code view, no server, word completion on, numeric CSV",
+            &[r],
+        );
+        println!(
+            "{:>7} lines: the keystrokes that open the list {opens}",
+            20_000
+        );
         assert!(opens.max < 16.0, "{opens}");
     }
 

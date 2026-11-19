@@ -4,6 +4,10 @@
 //! `async`, `def` or `await` [measured with pyright]. So a hover on a keyword shows the note
 //! from this table, also when no language server is installed. The notes are AtomaCode's own
 //! text, one or two sentences each, in Markdown.
+//!
+//! It also holds a short list of each language's common built-in names (`print`, `len`,
+//! `pairs`), which word completion offers after the keywords (§4.28). They have no notes, so
+//! a hover on them shows nothing without a server.
 
 use std::path::Path;
 
@@ -102,6 +106,140 @@ pub fn of_file(path: &Path) -> Vec<&'static str> {
     }
     out
 }
+
+/// What a built-in name is, for its completion icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Builtin {
+    Function,
+    /// A type or class: `int`, `Vector3`, `Promise`.
+    Type,
+    /// A library table or namespace: `math`, `table`, `JSON`.
+    Module,
+    /// A global value: `game`, `document`.
+    Value,
+}
+
+/// The common built-in names of the file's language that word completion offers after the
+/// keywords (§4.28), each once and none of them a keyword. Empty for a language without a
+/// list. Not notes: [`card`] doesn't know them.
+pub fn builtins_of_file(path: &Path) -> &'static [(&'static str, Builtin)] {
+    match Language::of(path) {
+        Some(Language::Python) => PYTHON_BUILTINS,
+        Some(Language::Luau) => LUAU_BUILTINS,
+        Some(Language::JavaScript | Language::TypeScript) => JAVASCRIPT_BUILTINS,
+        _ => &[],
+    }
+}
+
+use Builtin::{Function as F, Module as M, Type as T, Value as V};
+
+const PYTHON_BUILTINS: &[(&str, Builtin)] = &[
+    ("abs", F),
+    ("all", F),
+    ("any", F),
+    ("bool", T),
+    ("dict", T),
+    ("enumerate", F),
+    ("Exception", T),
+    ("filter", F),
+    ("float", T),
+    ("format", F),
+    ("getattr", F),
+    ("hasattr", F),
+    ("input", F),
+    ("int", T),
+    ("isinstance", F),
+    ("KeyError", T),
+    ("len", F),
+    ("list", T),
+    ("map", F),
+    ("max", F),
+    ("min", F),
+    ("object", T),
+    ("open", F),
+    ("print", F),
+    ("range", F),
+    ("repr", F),
+    ("reversed", F),
+    ("round", F),
+    ("self", V),
+    ("set", T),
+    ("setattr", F),
+    ("sorted", F),
+    ("str", T),
+    ("sum", F),
+    ("super", F),
+    ("tuple", T),
+    ("TypeError", T),
+    ("ValueError", T),
+    ("zip", F),
+];
+
+const LUAU_BUILTINS: &[(&str, Builtin)] = &[
+    ("assert", F),
+    ("bit32", M),
+    ("buffer", M),
+    ("CFrame", T),
+    ("Color3", T),
+    ("coroutine", M),
+    ("debug", M),
+    ("Enum", M),
+    ("error", F),
+    ("game", V),
+    ("getmetatable", F),
+    ("Instance", T),
+    ("ipairs", F),
+    ("math", M),
+    ("next", F),
+    ("os", M),
+    ("pairs", F),
+    ("pcall", F),
+    ("print", F),
+    ("rawget", F),
+    ("rawset", F),
+    ("require", F),
+    ("script", V),
+    ("select", F),
+    ("setmetatable", F),
+    ("string", M),
+    ("table", M),
+    ("task", M),
+    ("tonumber", F),
+    ("tostring", F),
+    ("UDim2", T),
+    ("utf8", M),
+    ("Vector2", T),
+    ("Vector3", T),
+    ("warn", F),
+    ("workspace", V),
+    ("xpcall", F),
+];
+
+const JAVASCRIPT_BUILTINS: &[(&str, Builtin)] = &[
+    ("Array", T),
+    ("Boolean", T),
+    ("clearInterval", F),
+    ("clearTimeout", F),
+    ("console", M),
+    ("Date", T),
+    ("document", V),
+    ("Error", T),
+    ("fetch", F),
+    ("JSON", M),
+    ("Map", T),
+    ("Math", M),
+    ("Number", T),
+    ("Object", T),
+    ("parseFloat", F),
+    ("parseInt", F),
+    ("Promise", T),
+    ("require", F),
+    ("Set", T),
+    ("setInterval", F),
+    ("setTimeout", F),
+    ("String", T),
+    ("window", V),
+];
 
 /// The hover card's Markdown for `word` in the file `path`, when `word` is a keyword there.
 pub fn card(path: &Path, word: &str) -> Option<String> {
@@ -1876,5 +2014,31 @@ mod tests {
             sh.starts_with("`trap` · shell keyword or built-in command"),
             "{sh}"
         );
+    }
+
+    /// The built-in names for completion: none twice, none a keyword of its language, and no
+    /// hover note for them (a hover on `print` shows nothing without a server).
+    #[test]
+    fn the_builtins_are_not_keywords() {
+        for (file, min) in [("a.py", 30), ("a.luau", 30), ("a.js", 20), ("a.ts", 20)] {
+            let path = Path::new(file);
+            let list = builtins_of_file(path);
+            assert!(list.len() >= min, "{file}: {}", list.len());
+            let keywords = of_file(path);
+            for (i, (name, _)) in list.iter().enumerate() {
+                assert!(!keywords.contains(name), "{file}: {name} is a keyword");
+                assert!(
+                    list[..i].iter().all(|(n, _)| n != name),
+                    "{file}: {name} twice"
+                );
+                assert_eq!(card(path, name), None, "{file}: {name}");
+            }
+        }
+        let py = builtins_of_file(Path::new("a.py"));
+        assert!(
+            py.contains(&("print", Builtin::Function)) && py.contains(&("len", Builtin::Function))
+        );
+        assert!(builtins_of_file(Path::new("a.rs")).is_empty());
+        assert!(builtins_of_file(Path::new("notes.txt")).is_empty());
     }
 }

@@ -451,7 +451,12 @@ pub struct Document {
     /// The bytes held by `undo` and `redo`, and by `journal`.
     history_bytes: usize,
     journal_bytes: usize,
+    /// This document's own number, different for every document made in this process.
+    id: u64,
 }
+
+/// The next [`Document::id`].
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Changes kept in the journal; a reader further behind resyncs from the whole text.
 const JOURNAL_CAP: usize = 1024;
@@ -475,6 +480,7 @@ impl Document {
             journal_floor: 0,
             history_bytes: 0,
             journal_bytes: 0,
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -563,6 +569,13 @@ impl Document {
     /// Counts every change, including undo and redo. For caches.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Different for every document made in this process: with [`Document::revision`], what a
+    /// cache of a document's text is keyed on. A file closed and opened again is a new
+    /// document, whose revision starts again at 0.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// The line ending Enter inserts: CRLF when most of the loaded text's line endings were
