@@ -80,7 +80,11 @@ impl AgentPanel {
                 n => format!("Inbox: {n} threads need you"),
             };
             for (i, (page, icon, name)) in [
-                (Page::Chat, Icon::Threads, "Threads"),
+                (
+                    Page::Chat,
+                    Icon::Threads,
+                    "Threads (Ctrl+1; again, or Ctrl+B, folds the list)",
+                ),
                 (Page::Inbox, Icon::Inbox, inbox.as_str()),
                 (Page::Board, Icon::Board, "Board"),
                 (Page::Automations, Icon::Clock, "Automations"),
@@ -104,7 +108,11 @@ impl AgentPanel {
                     );
                 }
                 if b.clicked() {
-                    clicks.push(Click::Page(page));
+                    clicks.push(if page == Page::Chat && self.page == Page::Chat {
+                        Click::FoldThreads
+                    } else {
+                        Click::Page(page)
+                    });
                 }
             }
         });
@@ -755,6 +763,19 @@ impl AgentPanel {
             self.branch = Some((Instant::now(), dir.clone(), name));
         }
         let branch = self.branch.as_ref().and_then(|(_, _, b)| b.clone());
+        let hub = self
+            .session
+            .as_ref()
+            .filter(|s| s.thread.meta.hub.is_some())
+            .map(|s| s.thread.meta.id.clone());
+        let workers: Vec<TaskRow> = match &hub {
+            Some(id) => self
+                .task_rows()
+                .into_iter()
+                .filter(|r| r.meta.worker && r.meta.parent.as_deref() == Some(id.as_str()))
+                .collect(),
+            None => Vec::new(),
+        };
         Frame::NONE
             .fill(theme::BG_PANEL())
             .stroke(Stroke::new(1.0, theme::LINE_HAIRLINE()))
@@ -857,6 +878,20 @@ impl AgentPanel {
                         .clicked()
                     {
                         clicks.push(Click::Page(Page::Inbox));
+                    }
+                }
+                if !workers.is_empty() {
+                    group(ui, "Workers");
+                    for w in &workers {
+                        let word = w.sub.rsplit(" · ").next().unwrap_or_default();
+                        let lead = w.dot.map_or(Lead::Ring, Lead::Dot);
+                        if soft::row(ui, lead, &w.title, word, false, 0.0)
+                            .on_hover_text("Show this worker")
+                            .clicked()
+                            && let Some(c) = &w.click
+                        {
+                            clicks.push(c.clone());
+                        }
                     }
                 }
                 let subs = self

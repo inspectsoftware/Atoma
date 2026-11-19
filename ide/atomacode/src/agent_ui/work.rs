@@ -639,7 +639,7 @@ impl AgentPanel {
                 });
                 self.todo_text.clear();
             }
-            BoardClick::StartTodo(id) => {
+            BoardClick::StartTodo(id, with) => {
                 let Some(text) = self
                     .board
                     .todos
@@ -649,7 +649,7 @@ impl AgentPanel {
                 else {
                     return;
                 };
-                let agent = self.current.clone();
+                let agent = with.unwrap_or_else(|| self.current.clone());
                 self.new_thread(&agent, out);
                 self.composer = text;
                 self.send(ctx, editors, out);

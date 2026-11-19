@@ -69,6 +69,12 @@ impl AgentPanel {
                 (Column::Review, "Review"),
                 (Column::Done, "Done"),
             ];
+            let agents: Vec<(String, String)> = self
+                .agents
+                .list
+                .iter()
+                .map(|a| (a.id.clone(), a.name.clone()))
+                .collect();
             let states: HashMap<String, (Option<Color32>, String)> = self
                 .task_rows()
                 .into_iter()
@@ -132,7 +138,7 @@ impl AgentPanel {
                                                     ui,
                                                     "Start",
                                                     PillKind::Primary,
-                                                    BoardClick::StartTodo(t.id),
+                                                    BoardClick::StartTodo(t.id, None),
                                                 );
                                                 pill(
                                                     ui,
@@ -170,6 +176,26 @@ impl AgentPanel {
                                             PillKind::Ghost,
                                             BoardClick::DeleteTodo(t.id),
                                         );
+                                        if col == Column::ToDo && agents.len() > 1 {
+                                            let with = soft::pill(
+                                                ui,
+                                                "Start with…",
+                                                PillKind::Ghost,
+                                                PillSize::Inline,
+                                            );
+                                            egui::Popup::menu(&with).show(|ui| {
+                                                for (id, name) in &agents {
+                                                    if ui.button(name).clicked() {
+                                                        clicks.push(Click::Board(
+                                                            BoardClick::StartTodo(
+                                                                t.id,
+                                                                Some(id.clone()),
+                                                            ),
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                        }
                                     });
                                 });
                                 ui.add_space(6.0);

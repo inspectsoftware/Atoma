@@ -345,6 +345,10 @@ enum Click {
     GhAutofix(u64),
     FoldersRefresh,
     RemoteToggle,
+    /// A finished thread off the Inbox's review list.
+    Reviewed(String),
+    /// Fold the Threads column to the rail, or bring it back.
+    FoldThreads,
     DropComment(usize),
     ToggleFollow,
     /// A mode that skips the agent's questions, asked first (id, name).
@@ -407,7 +411,8 @@ enum Click {
 enum BoardClick {
     AddTodo,
     /// Start to-do `.0` in a new thread with the agent for new threads.
-    StartTodo(u64),
+    /// Start a to-do's thread, with this agent (or the one for new threads).
+    StartTodo(u64, Option<String>),
     TodoDone(u64),
     DeleteTodo(u64),
     /// Show to-do `.0`'s thread.
@@ -602,6 +607,9 @@ pub struct AgentPanel {
     /// earlier thread listed, the Code column open, the Environment card shown when it
     /// isn't, and the branch the card last read (when, where, its name).
     search_open: bool,
+    /// Usage shows today's threads only; the Threads column is folded to the rail.
+    usage_today: bool,
+    threads_folded: bool,
     /// Enter was pressed in the thread search this frame.
     search_enter: bool,
     more_threads: bool,
@@ -874,6 +882,8 @@ impl AgentPanel {
             remote: None,
             live: Vec::new(),
             search_open: false,
+            usage_today: false,
+            threads_folded: false,
             search_enter: false,
             more_threads: false,
             code_open: false,
@@ -2051,6 +2061,35 @@ impl AgentPanel {
             });
         }
         // Stable: within a rank, the order above (newest first for earlier threads).
+        let hubs: Vec<(String, usize, usize, usize)> = rows
+            .iter()
+            .filter(|h| h.meta.hub.is_some())
+            .map(|h| {
+                let ws: Vec<&TaskRow> = rows
+                    .iter()
+                    .filter(|w| w.meta.worker && w.meta.parent.as_deref() == Some(h.id.as_str()))
+                    .collect();
+                let need = ws.iter().filter(|w| w.rank <= 1).count();
+                let working = ws.iter().filter(|w| w.rank == 3).count();
+                (h.id.clone(), ws.len(), need, working)
+            })
+            .collect();
+        for (id, n, need, working) in hubs {
+            let Some(h) = rows.iter_mut().find(|r| r.id == id).filter(|_| n > 0) else {
+                continue;
+            };
+            if need > 0 {
+                h.dot = Some(theme::WARN());
+                h.rank = 0;
+                h.sub = format!("{} · {need} need you", h.sub);
+            } else if working > 0 {
+                h.dot = Some(theme::ACCENT());
+                h.rank = h.rank.min(3);
+                h.sub = format!("{} · {working}/{n} working", h.sub);
+            } else {
+                h.sub = format!("{} · {n} workers done", h.sub);
+            }
+        }
         rows.sort_by_key(|r| (!r.meta.pinned, r.rank));
         // Side chats go right under their thread.
         let (sides, mut out): (Vec<TaskRow>, Vec<TaskRow>) = rows
@@ -2309,13 +2348,18 @@ impl AgentPanel {
             .show_separator_line(false)
             .frame(Frame::NONE.fill(theme::BG_CODE()))
             .show(ui, |ui| self.rail(ui, &mut clicks));
-        egui::Panel::left("agent-tasks")
-            .resizable(true)
-            .default_size(264.0)
-            .size_range(232.0..=400.0)
-            .show_separator_line(false)
-            .frame(Frame::NONE.fill(theme::BG_PANEL()))
-            .show(ui, |ui| self.tasks(ui, &mut clicks));
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
+            clicks.push(Click::FoldThreads);
+        }
+        if !self.threads_folded {
+            egui::Panel::left("agent-tasks")
+                .resizable(true)
+                .default_size(264.0)
+                .size_range(232.0..=400.0)
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(theme::BG_PANEL()))
+                .show(ui, |ui| self.tasks(ui, &mut clicks));
+        }
         if self.page == Page::Chat {
             self.terminal_panel(ui, &mut clicks, &mut out);
         }
@@ -2358,7 +2402,7 @@ impl AgentPanel {
                         match self.page {
                             Page::Board => self.board_page(ui, &mut clicks),
                             Page::Inbox => self.inbox_page(ui, &mut clicks),
-                            Page::Usage => self.usage_page(ui),
+                            Page::Usage => self.usage_page(ui, &mut clicks),
                             Page::GitHub => self.github_page(ui, &mut clicks),
                             Page::Folders => self.folders_page(ui, &mut clicks),
                             Page::Remote => self.remote_page(ui, &mut clicks),
@@ -2756,6 +2800,16 @@ impl AgentPanel {
                 }
             }
             Click::ClearComments => self.comments.clear(),
+            Click::Reviewed(id) => {
+                if let Some(p) = self
+                    .parked
+                    .iter_mut()
+                    .find(|p| p.session.thread.meta.id == id)
+                {
+                    p.attention = None;
+                }
+            }
+            Click::FoldThreads => self.threads_folded = !self.threads_folded,
             Click::DropComment(i) => {
                 if i < self.comments.len() {
                     self.comments.remove(i);
