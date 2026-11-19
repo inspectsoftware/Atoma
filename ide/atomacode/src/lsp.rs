@@ -1826,6 +1826,21 @@ pub(crate) mod tests {
                             ]
                         }}),
                     ),
+                    // A file that names `Other.luau` has its definition there, at line 2.
+                    "textDocument/definition"
+                        if s.texts
+                            .get(msg["params"]["textDocument"]["uri"].as_str().unwrap_or(""))
+                            .is_some_and(|t| t.contains("Other.luau")) =>
+                    {
+                        let uri = msg["params"]["textDocument"]["uri"].as_str().unwrap();
+                        let other = format!("{}/Other.luau", &uri[..uri.rfind('/').unwrap()]);
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                                {"uri": other, "range": {"start": {"line": 1, "character": 6}, "end": {"line": 1, "character": 9}}}
+                            ]}),
+                        );
+                    }
                     "textDocument/definition" => {
                         let uri = msg["params"]["textDocument"]["uri"].clone();
                         out(

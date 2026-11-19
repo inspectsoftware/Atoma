@@ -40,6 +40,19 @@ pub struct Session {
     /// `Not a Roblox project` on the Roblox types chip: the download isn't offered here.
     #[serde(default)]
     pub not_roblox: bool,
+    /// Go back and Go forward's places (§7), oldest first.
+    #[serde(default)]
+    pub back: Vec<Place>,
+    #[serde(default)]
+    pub forward: Vec<Place>,
+}
+
+/// A place in a file Go back or Go forward returns to: a 0-based line and a char column.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub path: PathBuf,
+    pub line: usize,
+    pub col: usize,
 }
 
 /// One open tab.
@@ -262,6 +275,12 @@ mod tests {
             agent_height: Some(760.0),
             agent_thread: Some(a.join("thread.jsonl")),
             not_roblox: true,
+            back: vec![Place {
+                path: a.join("init.luau"),
+                line: 4,
+                col: 2,
+            }],
+            forward: Vec::new(),
         };
         assert_eq!(load(&state, &a), None);
         let mut w = Writer::start(state.clone());

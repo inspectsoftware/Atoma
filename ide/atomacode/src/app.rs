@@ -1874,7 +1874,10 @@ impl App {
                 t.unsaved = None;
             }
         }
+        let (back, forward) = self.editors.nav_places();
         Some(Session {
+            back,
+            forward,
             folder: folder.root.clone(),
             tabs,
             active: self.editors.active,
@@ -1975,6 +1978,7 @@ impl App {
         self.show_side = s.show_side;
         self.show_output = s.show_output;
         self.recent = s.recent;
+        self.editors.set_nav_places(s.back, s.forward);
         // Applies as the panels' first size: at startup, not when switching folders.
         self.side_w = s.side_width.unwrap_or(self.side_w);
         self.bottom_h = s.bottom_height.unwrap_or(self.bottom_h);
@@ -2102,6 +2106,8 @@ impl App {
         while !self.editors.bufs.is_empty() {
             self.editors.close(0);
         }
+        // Go back's places are the old folder's; the new one's come with its session.
+        self.editors.set_nav_places(Vec::new(), Vec::new());
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -2175,6 +2181,7 @@ impl App {
 
     fn open_file(&mut self, path: &Path) {
         self.tree_focus = false;
+        self.editors.nav_mark();
         // The file takes the place an extension's page or a help page had.
         self.ext_page = None;
         self.help = None;
@@ -2703,6 +2710,8 @@ impl App {
                     if path.is_file() {
                         self.open_file(&path);
                         self.jump(&path, line, 1);
+                        // A stop is not a jump: stepping would fill Go back (§7).
+                        self.editors.nav_cancel();
                     }
                 }
                 crate::debug::DebugAction::Status(text, error) => self.set_status(text, error),
@@ -3121,13 +3130,33 @@ impl App {
         }
     }
 
-    /// A jump (§5): opens the file, puts the caret at line:col with the jump band.
+    /// A jump (§5): opens the file, puts the caret at line:col with the jump band. Go back
+    /// returns to where the caret was (§7).
     fn jump(&mut self, path: &Path, line: usize, col: usize) {
         self.tree_focus = false;
+        self.editors.nav_mark();
         match self.editors.jump_to(path, line, col) {
             Ok(Some(s)) => self.post(s),
             Ok(None) => {}
             Err(e) => self.set_status(e, true),
+        }
+    }
+
+    /// Go back (`back`) or Go forward (§7). An open completion list, rename field or code
+    /// actions menu closes first, and that is all the press does.
+    fn navigate(&mut self, back: bool) {
+        if self.intel.close_popup() {
+            return;
+        }
+        let (moved, status) = self.editors.nav_go(back);
+        if moved {
+            self.tree_focus = false;
+            // The file takes the place a help page or an extension's page had.
+            self.ext_page = None;
+            self.help = None;
+        }
+        if let Some(s) = status {
+            self.post(s);
         }
     }
 
@@ -3182,6 +3211,16 @@ impl App {
                 }
             }
             Err(e) => self.set_status(e, true),
+        }
+        // The mouse's back and forward buttons, anywhere in the window (§7).
+        let (back, forward) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Extra1),
+                i.pointer.button_pressed(egui::PointerButton::Extra2),
+            )
+        });
+        if back || forward {
+            self.navigate(back);
         }
         // Esc with nothing focused returns to the editor (TextEdit itself drops focus on Esc).
         let esc =
@@ -3450,6 +3489,9 @@ impl App {
             }
             Command::RecentTab => self.editors.mru_switch(false),
             Command::RecentTabBack => self.editors.mru_switch(true),
+            Command::NavigateBack | Command::NavigateForward => {
+                self.navigate(command == Command::NavigateBack)
+            }
             Command::Find => self.editors.open_find(false),
             Command::Replace => self.editors.open_find(true),
             Command::FindNext => self.editors.find_step(true),
@@ -4672,6 +4714,7 @@ impl App {
                 col,
                 len,
             }) => {
+                self.editors.nav_mark();
                 if let Err(e) = self.editors.select_at(&path, line, col, len) {
                     self.set_status(e, true);
                 }
@@ -6414,6 +6457,7 @@ impl eframe::App for App {
         self.track_recent();
         let ctrl = ctx.input(|i| i.modifiers.command);
         self.editors.track_mru(ctrl);
+        self.editors.nav_settle();
         self.update_title(&ctx);
         self.tick_presence();
         self.tick_session(&ctx);

@@ -952,6 +952,22 @@ impl Intel {
         editors.bufs.get(editors.active?)
     }
 
+    /// Closes an open completion list, signature card, rename field or code actions menu,
+    /// with any hover card. Returns whether one was open: Go back closes it first (§7).
+    pub fn close_popup(&mut self) -> bool {
+        let open = self
+            .completion
+            .as_ref()
+            .is_some_and(|c| !c.shown.is_empty())
+            || self.sig.is_some()
+            || self.rename.is_some()
+            || self.actions.is_some();
+        if open {
+            self.close_all();
+        }
+        open
+    }
+
     fn close_all(&mut self) {
         self.completion = None;
         self.asked = None;
@@ -2745,6 +2761,75 @@ mod tests {
             &files[0].hits[1].preview[files[0].hits[1].hl.clone()],
             "Util"
         );
+    }
+
+    /// Go back after Go to definition (§7, user study item edit-02): F12 goes to another
+    /// file through the server, as the app's jump does (a mark, the jump, the frame's end);
+    /// the default Go back key, through the keymap, returns to the caret it left, and Go
+    /// forward goes there again.
+    #[test]
+    fn go_back_returns_from_a_definition_in_another_file() {
+        use crate::buffer::{Selection, Selections};
+        use crate::commands::{Command, Keymap, When, entry};
+        let ctx = egui::Context::default();
+        let root = temp_folder("intel-back");
+        std::fs::write(root.join("Other.luau"), "-- other\nlocal Thing = 1\n").unwrap();
+        let text = "local a = require(\"Other.luau\")\nprint(a)\n";
+        let (mut e, _) = open(&root, "Main.luau", text);
+        let caret = text.find("a)").unwrap();
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(caret)));
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        let mut intel = Intel::default();
+        until(|| {
+            frame(&ctx, &mut intel, &mut lsp, &mut e);
+            !seen.lock().unwrap().texts.is_empty()
+        });
+        assert!(intel.definition(&mut lsp, &e, None).is_none());
+        let mut events = Vec::new();
+        until(|| {
+            events.extend(frame(&ctx, &mut intel, &mut lsp, &mut e));
+            !events.is_empty()
+        });
+        let Some(IntelEvent::Jump(path, line, col)) = events.first() else {
+            panic!("no jump");
+        };
+        assert_eq!((*line, *col), (2, 7));
+        e.nav_mark();
+        e.jump_to(path, *line, *col).unwrap();
+        e.nav_settle();
+        let name = |e: &Editors| e.active_path().unwrap().file_name().unwrap().to_owned();
+        assert_eq!(name(&e), "Other.luau");
+        let mut keymap = Keymap::default();
+        let press = |k: &egui::KeyboardShortcut| egui::Event::Key {
+            key: k.logical_key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: k.modifiers,
+        };
+        let mut ran = Ok(None);
+        let input = egui::RawInput {
+            events: vec![press(&entry(Command::NavigateBack).keys[0])],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| ran = keymap.dispatch(ui.ctx(), When::Editor));
+        out.textures_delta.clear();
+        assert_eq!(ran, Ok(Some(Command::NavigateBack)));
+        assert_eq!(e.nav_go(true), (true, None));
+        assert_eq!(name(&e), "Main.luau");
+        let b = &e.bufs[e.active.unwrap()];
+        assert_eq!(
+            b.text.selections().primary().head,
+            caret,
+            "the caret it left"
+        );
+        assert_eq!(e.nav_go(false), (true, None));
+        assert_eq!(name(&e), "Other.luau");
+        let b = &e.bufs[e.active.unwrap()];
+        assert_eq!(crate::code_view::caret(&b.text), (2, 7));
+        lsp.shutdown();
     }
 
     /// Format document through the server (ADR 0021 decision 3): its edits are one undo

@@ -42,6 +42,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
   - **Opening a session restores the caret but not the sideways scroll,** so a tab on such a line comes back showing the line's start; any caret move scrolls to it. As for any line.
 - **Sourcemaps nest at most 256 instances deep** (`rustudio.rs`, `MAX_DEPTH`). A deeper one shows the Sourcemap error state.
 - **Clicking a file in the Files tree keeps keyboard focus in the tree.** Press Esc or click the code to type (§7 does not say which should happen).
+- **Go back and Go forward (2026-11-19, §4.28, user study item edit-02) are limited:**
+  - **Not recorded:** F3 and the find bar's matches, scrolling (the wheel, the scroll bar, the minimap), anything in the agent window's Code column (its jumps open the file in the editor too, and leave no place there), the agent's Follow, and the debugger's stops. A place is left only by the moves §4.28 lists. The record hook other features call is `Editors::nav_mark`.
+  - **A place follows edits through the document's journal,** which holds the last 1,024 changes (16 MB): past that, and after a restart or once its tab closed, a place is the line and column it had then, clamped, so text added above it since moves it off its line.
+  - **Alt+Left and Alt+Right are taken everywhere in the window,** like the other app shortcuts: in a text field and in the terminal too, where a shell's own Alt+Left (word back) doesn't reach it. Rebinding `navigate_back` in `keymap.toml` frees the key.
+  - **The macOS keys (Ctrl+- and Ctrl+Shift+-) were not tried:** there is no Mac here.
+  - The places are per window and per folder: another window on the same folder keeps its own, and the folder's session keeps the window's that owns it.
 - **Find (§4.21) is limited:**
   - Each query or text change rescans the whole file, line by line, so there is no incremental search yet.
   - Replace all replaces at most the first 10,000 matches (`find.rs`, `MAX_MATCHES`).

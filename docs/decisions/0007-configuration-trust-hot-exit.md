@@ -57,9 +57,10 @@
      - `command` is a registry id such as `close_tab`; `-close_tab` removes a default binding.
      - `when` is one of `editor`, `tree`, `output` or `find`.
    - User bindings take precedence over the defaults in `commands.rs`, which stay the source of default keys and titles. The command palette shows the effective keys.
+   - **Amended 2026-11-19 (user study, item edit-02): a binding on an arrow key matches its modifiers exactly.** egui's `consume_shortcut` ignores an extra Shift or Alt, so the new Go back on Alt+Left would also have taken Shift+Alt+Left, which selects by word in the editor and is kept free for expand and shrink selection (edit-11). `Keymap::dispatch` now matches Left, Right, Up and Down bindings with `Modifiers::matches_exact`; every other key keeps egui's matching, so no existing default changes. A user binding such as `alt+up` no longer fires on Shift+Alt+Up either.
 4. **Hot exit and session restore**, per folder.
    - **Where:** the session goes to `sessions/<hash of the folder path>.json` in the state folder (`%LOCALAPPDATA%\AtomaCode`; on macOS the same Application Support folder; on Linux `$XDG_STATE_HOME/atomacode`, falling back to `~/.local/state/atomacode`). A pointer remembers the last folder.
-   - **What it holds:** the folder, the tabs, carets, scroll, panel visibility, and the full text of every unsaved buffer.
+   - **What it holds:** the folder, the tabs, carets, scroll, panel visibility, and the full text of every unsaved buffer. Since 2026-11-19 also Go back's and Go forward's places, as file, line and column (`back`, `forward`, both `#[serde(default)]`, so older sessions load; design §4.28).
    - **When it is written:** atomically, at most every 2 seconds while anything changed, and on quit.
    - **Quit:** with `hot_exit = true` (the default), quitting never asks. Unsaved edits come back on the next start. The unsaved-changes sheet stays for closing a single tab.
    - **Restore:** a restored unsaved buffer whose file changed on disk meanwhile shows the CHANGED ON DISK banner; one whose file is gone shows DELETED ON DISK.

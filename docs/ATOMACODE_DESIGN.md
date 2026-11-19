@@ -1296,6 +1296,14 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
   - hint `Go to symbol in file` or `Go to symbol in folder`;
   - rows: a kind glyph, the name, and the container or file in text.muted;
   - fuzzy filtered; for the folder, the server is asked again as you type, 150 ms after the last key.
+- **Go back and Go forward (2026-11-19, user study item edit-02).** Alt+Left and Alt+Right (Ctrl+- and Ctrl+Shift+- on macOS), the mouse's back and forward buttons anywhere in the window, and the top of the Go menu. Each of these jumps first leaves the place the caret was at, as a file and a char:
+  - every jump of §5 (F12, Ctrl+Click, Problems and Output rows, F8, a terminal link, a reference or search result), Go to line, Go to symbol, Go to file and opening a file from the Files tree;
+  - a tab picked by a click or by a Ctrl+Tab run (one place, where the run started);
+  - a click or Ctrl+Home / Ctrl+End that moves the caret more than 10 lines. Arrow keys, PageUp and PageDown, Shift+Ctrl+Home / End and typing leave none.
+  - A jump to the line the caret is on leaves none; two places in a row on one line are one, the newer. At most 50 are kept, the oldest going first. A new place after Go back drops the Forward ones.
+  - A place follows edits while its tab is open (through the document's journal; past it, its line and column, clamped). A closed tab's file opens again at the place's line; a deleted file's places are skipped without a word, and one that no longer opens as text with the status `Skipped a place in {name}. {why}`.
+  - Go back with the completion list, signature help, the rename field or the code-action menu open only closes it. The caret goes to the place without the jump band, and the line is centred when it is off screen.
+  - Per window, kept in the folder's session. The debugger's stops and the agent window's Code column leave no place.
 
 **Rename (F2).**
 - A field over the word, 24px tall: bg.code with a 1px mint border, holding the word selected.
@@ -1965,7 +1973,7 @@ This replaces the layout above where they differ; what each control does is unch
 
 ## 7. Keyboard shortcuts
 
-Global shortcuts are consumed before the panels are drawn. The app shortcuts below are the defaults; `keymap.toml` can add, change or remove them (§4.22). Widget keys (tree, Output, banner, sheet, editor) are fixed.
+Global shortcuts are consumed before the panels are drawn. egui ignores an extra Shift or Alt when it matches a shortcut; a binding on an arrow key matches its modifiers exactly (2026-11-19). The app shortcuts below are the defaults; `keymap.toml` can add, change or remove them (§4.22). Widget keys (tree, Output, banner, sheet, editor) are fixed.
 
 | Keys | Action |
 |---|---|
@@ -1981,6 +1989,7 @@ Global shortcuts are consumed before the panels are drawn. The app shortcuts bel
 | Ctrl+Shift+G | **M9.** Show Source control (§4.31) |
 | Ctrl+Space | **M6.** Show completions (§4.28) |
 | F12 / Ctrl+Click, Shift+F12 | **M6.** Go to definition, find all references (§4.28) |
+| Alt+Left / Alt+Right, mouse back / forward | Go back / Go forward to where a jump left from (§4.28, 2026-11-19). Ctrl+- / Ctrl+Shift+- on macOS. Matched exactly: Shift+Alt+Left / Right still select by word in the editor. Alt+Left no longer moves by word on Windows and Linux; Ctrl+Left does. |
 | Ctrl+Shift+O / Ctrl+T | **M6.** Go to symbol in file / in folder (§4.28) |
 | F2 | **M6.** Rename symbol (§4.28). With the Files tree focused: rename the file (§4.32). |
 | Ctrl+. | **M6.** Show code actions (§4.28) |

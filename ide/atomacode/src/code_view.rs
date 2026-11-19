@@ -53,6 +53,9 @@ const LONG_LINE: usize = 10_000;
 /// side of the view, so it stays the same, and egui's galley cache keeps it, while the view
 /// moves within it.
 const SLICE: usize = 1_024;
+/// How many lines a click or Ctrl+Home/End must move the caret for Go back to return to
+/// where it was (§7). Arrow keys and PageUp/PageDown never count.
+pub const NAV_LINES: usize = 10;
 
 /// What turns a line into tokens: AtomaCode's own Luau lexer, an extension's grammar, or
 /// nothing, for a file of no known language (ADR 0020 decision 6).
@@ -118,6 +121,9 @@ pub struct CodeView {
     pub hovered: Option<(usize, Pos2)>,
     /// A Ctrl+Click (Cmd on macOS) this frame, at this char: go to definition.
     pub ctrl_click: Option<usize>,
+    /// Where the primary caret was before a click or Ctrl+Home/End this frame moved it more
+    /// than [`NAV_LINES`] lines: Go back returns there (§7). The editor takes it.
+    pub nav_from: Option<usize>,
     /// A click this frame in the strip left of the line numbers, at this 0-based line: it
     /// sets or clears a breakpoint (ADR 0021 decision 7).
     pub gutter_click: Option<usize>,
@@ -301,6 +307,7 @@ impl CodeView {
             caret_screen: None,
             hovered: None,
             ctrl_click: None,
+            nav_from: None,
             gutter_click: None,
             reveal: false,
             top: 0.0,
@@ -639,16 +646,42 @@ impl CodeView {
         let l = line.clamp(1, rope.len_lines()) - 1;
         let lr = line_range(rope, l);
         let at = (lr.start + col.saturating_sub(1)).min(lr.end);
+        self.place_caret(doc, at, true);
+        self.jump = Some((l, doc.revision()));
+        l + 1
+    }
+
+    /// Go back and Go forward (§7): puts the caret at char `at` (clamped), opens a fold
+    /// that hides it and focuses the view. The line is centred on the next frame unless it
+    /// is on screen; no jump band.
+    pub fn go_to(&mut self, doc: &mut Document, at: usize) {
+        self.place_caret(doc, at.min(doc.rope().len_chars()), false);
+    }
+
+    /// A caret move from char `from` to `to` by a click or Ctrl+Home/End: far enough, it is
+    /// this frame's [`CodeView::nav_from`].
+    fn note_far(&mut self, doc: &Document, from: usize, to: usize) {
+        let rope = doc.rope();
+        let line = |at: usize| rope.char_to_line(at.min(rope.len_chars()));
+        if line(from).abs_diff(line(to)) > NAV_LINES {
+            self.nav_from.get_or_insert(from);
+        }
+    }
+
+    /// The caret at `at`, folds opened, focus, and the line centred (`centre`, else only
+    /// when it is off screen).
+    fn place_caret(&mut self, doc: &mut Document, at: usize, centre: bool) {
         doc.set_selections(Selections::single(Selection::caret(at)));
         self.folds.sync(doc);
         self.folds.reveal(doc.rope(), at);
-        self.jump = Some((l, doc.revision()));
         self.want_focus = true;
         self.preferred_x = None;
-        let row = self.folds.row_of(l);
-        self.scroll.1 =
-            Some((self.row_y(row) + MARGIN - (self.view_size.y - line_h()) / 2.0).max(0.0));
-        l + 1
+        let row = self.folds.row_of(doc.rope().char_to_line(at));
+        let y = self.row_y(row) + MARGIN;
+        let shown = y >= self.top && y + line_h() <= self.top + self.view_size.y;
+        if centre || !shown {
+            self.scroll.1 = Some((y - (self.view_size.y - line_h()) / 2.0).max(0.0));
+        }
     }
 
     /// Scrolls to content offset `y` on the next frame.
@@ -1085,6 +1118,7 @@ impl CodeView {
             .filter(|p| !on_map(*p))
             .map(|p| (self.char_at(ui, doc.rope(), p, origin, &m.font), p));
         self.ctrl_click = None;
+        self.nav_from = None;
         if response.clicked() && ui.input(|i| i.modifiers.command) {
             self.ctrl_click = response
                 .interact_pointer_pos()
@@ -1295,6 +1329,7 @@ impl CodeView {
                 r.request_focus();
             }
             if pressed && !shift {
+                self.note_far(doc, doc.selections().primary().head, at);
                 Selection::caret(at)
             } else {
                 Selection {
@@ -1541,8 +1576,18 @@ impl CodeView {
                     next_char(rope, s.head)
                 }
             }),
-            Key::Home if m.ctrl => move_heads(doc, extend, |_, _| 0),
-            Key::End if m.ctrl => move_heads(doc, extend, |rope, _| rope.len_chars()),
+            Key::Home | Key::End if m.ctrl => {
+                let from = doc.selections().primary().head;
+                let to = if key == Key::Home {
+                    0
+                } else {
+                    doc.rope().len_chars()
+                };
+                move_heads(doc, extend, |_, _| to);
+                if !extend {
+                    self.note_far(doc, from, to);
+                }
+            }
             Key::Home => move_heads(doc, extend, |rope, s| {
                 line_range(rope, rope.char_to_line(s.head)).start
             }),
@@ -2418,7 +2463,7 @@ fn at_col(col: usize) -> CCursor {
 }
 
 /// The chars of line `l` without its line break (LF, CRLF or CR).
-fn line_range(rope: &Rope, l: usize) -> Range<usize> {
+pub(crate) fn line_range(rope: &Rope, l: usize) -> Range<usize> {
     let start = rope.line_to_char(l);
     let line = rope.line(l);
     let mut n = line.len_chars();

@@ -13,12 +13,12 @@ use egui::{
     Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 
-use crate::buffer::{ChangeSet, Document, EditKind, Selection, Selections};
+use crate::buffer::{Assoc, ChangeSet, Document, EditKind, Selection, Selections};
 use crate::code_view::{self, CodeView};
 use crate::files::{fnv1a as hash, write_atomic};
 use crate::find::FindBar;
 use crate::paint::{self, PillKind, PillSize};
-use crate::session::Tab;
+use crate::session::{Place, Tab};
 use crate::theme;
 
 /// How a buffer relates to its file on disk.
@@ -116,6 +116,32 @@ fn unchecked(s: Status, path: &Path, why: &str) -> Status {
     ))
 }
 
+/// The places Go back keeps; Go forward keeps at most as many (§7).
+const NAV_CAP: usize = 50;
+
+/// A place Go back or Go forward returns to (§7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Spot {
+    path: PathBuf,
+    /// 0-based line and char column, as last worked out.
+    line: usize,
+    col: usize,
+    /// The char offset and the text's revision then, while the file's tab stays open: edits
+    /// since move it, through the document's journal (ADR 0009 decision 7). Without it, or
+    /// once the journal no longer reaches back, `line` and `col` are used, clamped.
+    at: Option<(usize, u64)>,
+}
+
+/// Go back and Go forward (§7): the places jumps left, newest last.
+#[derive(Default)]
+struct NavHistory {
+    back: Vec<Spot>,
+    forward: Vec<Spot>,
+    /// Where the caret was before this frame's first jump: [`Editors::nav_settle`] keeps it
+    /// when the jump went to another line or file.
+    pending: Option<Spot>,
+}
+
 /// All open buffers and the active one. Files are UTF-8 text only. Line endings and the
 /// final newline are preserved exactly: saving an unedited buffer writes the bytes it read.
 /// Our own saves are recognised when the watcher reports them (the bytes on disk equal the
@@ -151,6 +177,8 @@ pub struct Editors {
     /// [`Editors::take_user_writes`], so a running agent turn doesn't claim them (ADR 0016,
     /// amended 2026-11-16).
     user_writes: Vec<PathBuf>,
+    /// Go back and Go forward (§7).
+    nav: NavHistory,
 }
 
 /// A tab's right-click menu (§4.32).
@@ -192,6 +220,7 @@ impl Editors {
             options: Default::default(),
             tidy: (false, false),
             user_writes: Vec::new(),
+            nav: NavHistory::default(),
         }
     }
 
@@ -223,7 +252,13 @@ impl Editors {
             b.view.scroll_to(top);
             b.path = new;
         }
-        for p in &mut self.mru {
+        let nav = &mut self.nav;
+        let spots = nav
+            .back
+            .iter_mut()
+            .chain(&mut nav.forward)
+            .chain(&mut nav.pending);
+        for p in self.mru.iter_mut().chain(spots.map(|s| &mut s.path)) {
             if let Ok(rest) = p.strip_prefix(from) {
                 *p = if rest.as_os_str().is_empty() {
                     to.to_path_buf()
@@ -506,7 +541,185 @@ impl Editors {
             b.view.folds.hash(&mut h);
             (b.dirty, b.disk == DiskState::Changed).hash(&mut h);
         }
+        for s in self.nav.back.iter().chain(&self.nav.forward) {
+            (&s.path, s.line, s.col).hash(&mut h);
+        }
+        self.nav.back.len().hash(&mut h);
         h.finish()
+    }
+
+    // ------------------------------------------------------------ Go back / Go forward
+
+    /// The record hook for a jump (§7): call it before the caret moves. Where the caret is
+    /// now becomes Go back's next place when the frame ends ([`Editors::nav_settle`]), if
+    /// the jump took it to another line or file. The first mark in a frame counts.
+    pub fn nav_mark(&mut self) {
+        if self.nav.pending.is_none() {
+            self.nav.pending = self.spot_here();
+        }
+    }
+
+    /// Forgets this frame's mark: what moved the caret is not a jump (a debugger stop).
+    pub fn nav_cancel(&mut self) {
+        self.nav.pending = None;
+    }
+
+    /// Once a frame, after everything that moves the caret: keeps the mark when the caret
+    /// is now on another line or in another file. A new place drops the Forward places.
+    pub fn nav_settle(&mut self) {
+        let Some(from) = self.nav.pending.take() else {
+            return;
+        };
+        let from = self.fresh(&from);
+        let moved = self
+            .spot_here()
+            .is_none_or(|h| h.path != from.path || h.line != from.line);
+        if moved {
+            self.nav_push(from, true);
+            self.nav.forward.clear();
+        }
+    }
+
+    /// Go back (`back`) or Go forward (§7): to the newest place on that side that is still
+    /// somewhere else. A closed tab's file opens again; a deleted file's places are skipped
+    /// without a word, and one that no longer opens as text with a status. Returns whether
+    /// the caret moved, and the status.
+    pub fn nav_go(&mut self, back: bool) -> (bool, Option<Status>) {
+        self.nav_settle();
+        let here = self.spot_here();
+        let mut status = None;
+        loop {
+            let side = if back {
+                &mut self.nav.back
+            } else {
+                &mut self.nav.forward
+            };
+            let Some(s) = side.pop() else {
+                return (false, status);
+            };
+            if !self.bufs.iter().any(|b| b.path == s.path) {
+                if !s.path.is_file() {
+                    continue;
+                }
+                if let Err(e) = self.open(&s.path) {
+                    let name = file_name(&s.path);
+                    status = Some(Status::error(format!("Skipped a place in {name}. {e}")));
+                    continue;
+                }
+            }
+            let Some((i, at)) = self.place(&s) else {
+                continue;
+            };
+            let line = self.bufs[i].text.rope().char_to_line(at);
+            if here
+                .as_ref()
+                .is_some_and(|h| h.path == s.path && h.line == line)
+            {
+                continue;
+            }
+            if let Some(h) = here {
+                self.nav_push(h, !back);
+            }
+            self.active = Some(i);
+            let b = &mut self.bufs[i];
+            b.view.go_to(&mut b.text, at);
+            return (true, status);
+        }
+    }
+
+    /// Go back's and Go forward's places, oldest first, as the session keeps them.
+    pub fn nav_places(&self) -> (Vec<Place>, Vec<Place>) {
+        let places = |side: &[Spot]| {
+            side.iter()
+                .map(|s| {
+                    let s = self.fresh(s);
+                    Place {
+                        path: s.path,
+                        line: s.line,
+                        col: s.col,
+                    }
+                })
+                .collect()
+        };
+        (places(&self.nav.back), places(&self.nav.forward))
+    }
+
+    /// Go back's and Go forward's places from a session; `([], [])` forgets them all.
+    pub fn set_nav_places(&mut self, back: Vec<Place>, forward: Vec<Place>) {
+        let spots = |side: Vec<Place>| {
+            let mut v: Vec<Spot> = side
+                .into_iter()
+                .map(|p| Spot {
+                    path: p.path,
+                    line: p.line,
+                    col: p.col,
+                    at: None,
+                })
+                .collect();
+            v.drain(..v.len().saturating_sub(NAV_CAP));
+            v
+        };
+        self.nav = NavHistory {
+            back: spots(back),
+            forward: spots(forward),
+            pending: None,
+        };
+    }
+
+    /// Where the active tab's caret is.
+    fn spot_here(&self) -> Option<Spot> {
+        let b = self.bufs.get(self.active?)?;
+        Some(spot_in(b, b.text.selections().primary().head))
+    }
+
+    /// Where `s` is now: its tab and char, through the edits since; `None` when its file
+    /// isn't open.
+    fn place(&self, s: &Spot) -> Option<(usize, usize)> {
+        let i = self.bufs.iter().position(|b| b.path == s.path)?;
+        let doc = &self.bufs[i].text;
+        let rope = doc.rope();
+        if let Some((at, rev)) = s.at
+            && let Some(changes) = doc.changes_since(rev)
+        {
+            let at = changes.fold(at, |p, c| c.map_pos(p, Assoc::Before));
+            return Some((i, at.min(rope.len_chars())));
+        }
+        let lr = code_view::line_range(rope, s.line.min(rope.len_lines() - 1));
+        Some((i, (lr.start + s.col).min(lr.end)))
+    }
+
+    /// `s` with its line and column worked out again from its open tab.
+    fn fresh(&self, s: &Spot) -> Spot {
+        match self.place(s) {
+            Some((i, at)) => spot_in(&self.bufs[i], at),
+            None => s.clone(),
+        }
+    }
+
+    /// Puts `s` on Go back's side (`back`) or Go forward's: in the newest place's stead when
+    /// both are on one line, and the oldest goes past [`NAV_CAP`].
+    fn nav_push(&mut self, s: Spot, back: bool) {
+        let side = if back {
+            &self.nav.back
+        } else {
+            &self.nav.forward
+        };
+        let same_line = side
+            .last()
+            .map(|t| self.fresh(t))
+            .is_some_and(|t| t.path == s.path && t.line == s.line);
+        let side = if back {
+            &mut self.nav.back
+        } else {
+            &mut self.nav.forward
+        };
+        if same_line {
+            side.pop();
+        }
+        side.push(s);
+        if side.len() > NAV_CAP {
+            side.remove(0);
+        }
     }
 
     /// Auto-save (ADR 0007, decision 6): saves each dirty buffer whose last edit is at
@@ -741,6 +954,19 @@ impl Editors {
         if idx >= self.bufs.len() {
             return;
         }
+        // Places in it keep their line and column: a reopened file is a new text.
+        let path = self.bufs[idx].path.clone();
+        let mut nav = std::mem::take(&mut self.nav);
+        let spots = nav
+            .back
+            .iter_mut()
+            .chain(&mut nav.forward)
+            .chain(&mut nav.pending);
+        for s in spots.filter(|s| s.path == path) {
+            *s = self.fresh(s);
+            s.at = None;
+        }
+        self.nav = nav;
         self.bufs.remove(idx);
         self.close_request = None;
         self.active = match self.active {
@@ -765,6 +991,10 @@ impl Editors {
     /// Ctrl is held. [`Editors::track_mru`] makes the one it lands on the most recent once
     /// Ctrl is released (§4.29).
     pub fn mru_switch(&mut self, back: bool) {
+        // Go back returns to where the run started.
+        if self.mru_run.is_none() {
+            self.nav_mark();
+        }
         self.track_mru(true);
         let n = self.mru.len() as isize;
         if n < 2 {
@@ -1081,6 +1311,9 @@ impl Editors {
             });
         self.shown_active = self.active;
         if let Some(i) = activate {
+            if self.active != Some(i) {
+                self.nav_mark();
+            }
             self.active = Some(i);
         }
         close.and_then(|i| self.request_close(i))
@@ -1317,7 +1550,8 @@ impl Editors {
     /// widget laying out only visible lines, current-line band, jump band, and no motion.
     /// Any edit marks the buffer dirty. Returns the caret as 1-based `(line, column)`.
     pub fn code_ui(&mut self, ui: &mut Ui) -> Option<(usize, usize)> {
-        let b = self.bufs.get_mut(self.active?)?;
+        let i = self.active?;
+        let b = self.bufs.get_mut(i)?;
         let before = b.text.revision();
         b.view.options = self.options;
         b.view.show(ui, &mut b.text);
@@ -1325,6 +1559,13 @@ impl Editors {
             b.dirty = true;
             b.edited_at = Some(Instant::now());
         }
+        // A far click or Ctrl+Home/End: Go back returns to where the caret was.
+        if let Some(from) = b.view.nav_from.take()
+            && self.nav.pending.is_none()
+        {
+            self.nav.pending = Some(spot_in(b, from));
+        }
+        let b = &self.bufs[i];
         Some(code_view::caret(&b.text))
     }
 
@@ -1577,6 +1818,19 @@ fn replace_text(b: &mut Buffer, text: &str) {
     b.view.reload(&mut b.text, text);
     b.dirty = false;
     b.disk = DiskState::InSync;
+}
+
+/// Char `at` of `b`'s text (clamped) as a Go back place, tied to the text's revision.
+fn spot_in(b: &Buffer, at: usize) -> Spot {
+    let rope = b.text.rope();
+    let at = at.min(rope.len_chars());
+    let line = rope.char_to_line(at);
+    Spot {
+        path: b.path.clone(),
+        line,
+        col: at - rope.line_to_char(line),
+        at: Some((at, b.text.revision())),
+    }
 }
 
 /// Lines as people count them: a final line break does not start another line.
@@ -2492,6 +2746,320 @@ mod tests {
             "a buffer in conflict with disk is never auto-saved"
         );
         assert_eq!(fs::read(&b).unwrap(), b"b");
+    }
+
+    /// A file of `n` lines, `line 1` to `line n`.
+    fn numbered(n: usize) -> Vec<u8> {
+        (1..=n)
+            .map(|i| format!("line {i}\n"))
+            .collect::<String>()
+            .into_bytes()
+    }
+
+    /// The app's jump: the mark, the jump, the frame's end (§7).
+    fn jump(e: &mut Editors, p: &Path, line: usize) {
+        e.nav_mark();
+        e.jump_to(p, line, 1).unwrap();
+        e.nav_settle();
+    }
+
+    /// Where the caret is: the file's name and the 1-based line.
+    fn at(e: &Editors) -> (String, usize) {
+        let b = &e.bufs[e.active.unwrap()];
+        (file_name(&b.path), code_view::caret(&b.text).0)
+    }
+
+    /// Go back and Go forward (§7, user study item edit-02): a jump leaves a place, back and
+    /// forward walk them, a new jump after going back drops the forward ones, a jump to
+    /// the same line leaves none, and places on one line merge.
+    #[test]
+    fn go_back_and_forward_walk_the_jumps() {
+        let d = TempDir::new("nav");
+        let a = d.file("a.luau", &numbered(100));
+        let b = d.file("b.luau", &numbered(100));
+        let mut e = Editors::new();
+        assert_eq!(e.nav_go(true), (false, None), "nothing to go back to");
+        jump(&mut e, &a, 10);
+        jump(&mut e, &b, 20);
+        jump(&mut e, &a, 30);
+        assert_eq!(e.nav_go(true), (true, None));
+        assert_eq!(at(&e), ("b.luau".into(), 20));
+        assert!(e.nav_go(true).0);
+        assert_eq!(at(&e), ("a.luau".into(), 10));
+        assert_eq!(
+            e.nav_go(true),
+            (false, None),
+            "the first jump came from nowhere"
+        );
+        assert!(e.nav_go(false).0);
+        assert_eq!(at(&e), ("b.luau".into(), 20));
+        assert!(e.nav_go(false).0);
+        assert_eq!(at(&e), ("a.luau".into(), 30));
+        assert!(!e.nav_go(false).0, "the newest place");
+        // Back to b:20, then a new jump: a:30 is no longer forward.
+        e.nav_go(true);
+        jump(&mut e, &a, 50);
+        assert!(!e.nav_go(false).0);
+        assert!(e.nav_go(true).0);
+        assert_eq!(at(&e), ("b.luau".into(), 20));
+        // A jump to the line the caret is on leaves no place.
+        let (back, _) = e.nav_places();
+        jump(&mut e, &b, 20);
+        assert_eq!(e.nav_places().0, back);
+        // Two places on one line in a row (the arrow keys took the caret back there): one.
+        jump(&mut e, &b, 70);
+        let doc = &mut e.bufs[e.active.unwrap()].text;
+        let col3 = doc.rope().line_to_char(19) + 3;
+        doc.set_selections(Selections::single(Selection::caret(col3)));
+        jump(&mut e, &b, 80);
+        let (back, forward) = e.nav_places();
+        let lines: Vec<usize> = back.iter().map(|p| p.line).collect();
+        assert_eq!(lines, [9, 19], "a:10 and b:20, once");
+        assert_eq!(back[1].col, 3, "the newer place on the line");
+        assert!(forward.is_empty());
+    }
+
+    /// The places are capped at 50, the oldest going first; a click far away and
+    /// Ctrl+Tab count as jumps; a debugger stop doesn't.
+    #[test]
+    fn go_back_keeps_fifty_places() {
+        let d = TempDir::new("nav-cap");
+        let a = d.file("a.luau", &numbered(200));
+        let mut e = Editors::new();
+        e.open(&a).unwrap();
+        for i in 0..60 {
+            jump(&mut e, &a, 1 + i * 3);
+        }
+        let (back, _) = e.nav_places();
+        assert_eq!(back.len(), NAV_CAP);
+        // 59 places, from 0-based line 0 in steps of 3: the first 9 went.
+        assert_eq!(back[0].line, 9 * 3);
+        // A mark forgotten before the frame ends leaves nothing.
+        e.nav_mark();
+        e.jump_to(&a, 190, 1).unwrap();
+        e.nav_cancel();
+        e.nav_settle();
+        assert_eq!(e.nav_places().0, back);
+    }
+
+    /// A place follows edits above it while its tab is open; a closed tab's file opens
+    /// again at the place's line; a deleted file's place is skipped without a word, and one
+    /// that no longer opens as text with a status.
+    #[test]
+    fn go_back_follows_edits_and_reopens_closed_files() {
+        let d = TempDir::new("nav-edit");
+        let a = d.file("a.luau", &numbered(100));
+        let b = d.file("b.luau", &numbered(100));
+        let gone = d.file("gone.luau", &numbered(100));
+        let bin = d.file("bin.luau", &numbered(100));
+        let mut e = Editors::new();
+        jump(&mut e, &a, 40);
+        jump(&mut e, &b, 1);
+        // Three lines typed at the top of a.luau: its place moves down with its text.
+        let i = e.find(&a).unwrap();
+        let doc = &mut e.bufs[i].text;
+        let cs = ChangeSet::replace(doc.rope().len_chars(), [(0..0, "x\ny\nz\n")]).unwrap();
+        doc.edit(cs, EditKind::Other, 0.0);
+        assert!(e.nav_go(true).0);
+        assert_eq!(
+            at(&e),
+            ("a.luau".into(), 43),
+            "line 40's text is line 43 now"
+        );
+        e.nav_go(false);
+        // a.luau closes: Go back opens it again, at the line it was at when it closed.
+        let i = e.find(&a).unwrap();
+        e.close(i);
+        assert!(e.nav_go(true).0);
+        assert_eq!(at(&e), ("a.luau".into(), 43));
+        // A place in a deleted file, then one in a file that is no longer text.
+        e.nav_go(false);
+        jump(&mut e, &gone, 5);
+        jump(&mut e, &bin, 7);
+        jump(&mut e, &b, 90);
+        for p in [&gone, &bin] {
+            let i = e.find(p).unwrap();
+            e.close(i);
+        }
+        fs::remove_file(&gone).unwrap();
+        fs::write(&bin, [0xff, 0xfe, 0x00]).unwrap();
+        let (moved, status) = e.nav_go(true);
+        assert!(moved);
+        assert_eq!(
+            at(&e),
+            ("b.luau".into(), 1),
+            "both skipped, to the place before"
+        );
+        let s = status.expect("the unreadable file is named");
+        assert!(s.error);
+        assert!(
+            s.text.starts_with("Skipped a place in bin.luau."),
+            "{}",
+            s.text
+        );
+        assert!(e.find(&gone).is_none() && e.find(&bin).is_none());
+    }
+
+    /// The session keeps the places as lines and columns, and gives them back.
+    #[test]
+    fn go_back_places_round_trip_through_the_session() {
+        let d = TempDir::new("nav-session");
+        let a = d.file("a.luau", &numbered(100));
+        let b = d.file("b.luau", &numbered(100));
+        let mut e = Editors::new();
+        jump(&mut e, &a, 12);
+        jump(&mut e, &b, 34);
+        jump(&mut e, &a, 56);
+        e.nav_go(true);
+        let state = d.0.join("state");
+        let (back, forward) = e.nav_places();
+        let s = crate::session::Session {
+            folder: d.0.clone(),
+            tabs: e.snapshot(),
+            active: e.active,
+            back,
+            forward,
+            ..Default::default()
+        };
+        crate::session::save(&state, &s).unwrap();
+        let s = crate::session::load(&state, &d.0).unwrap();
+        let mut r = Editors::new();
+        for t in &s.tabs {
+            r.restore(t).unwrap();
+        }
+        r.active = s.active;
+        r.set_nav_places(s.back, s.forward);
+        assert_eq!(at(&r), ("b.luau".into(), 34));
+        assert!(r.nav_go(true).0);
+        assert_eq!(at(&r), ("a.luau".into(), 12));
+        r.nav_go(false);
+        assert!(r.nav_go(false).0);
+        assert_eq!(at(&r), ("a.luau".into(), 56));
+    }
+
+    /// A click more than ten lines away and Ctrl+End leave a place, the main view's only;
+    /// PageDown and a near click don't (§7).
+    #[test]
+    fn far_clicks_and_ctrl_end_leave_a_place() {
+        let d = TempDir::new("nav-view");
+        let a = d.file("a.luau", &numbered(300));
+        let mut e = Editors::new();
+        e.open(&a).unwrap();
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let frame = |e: &mut Editors, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 500.0))),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                e.code_ui(ui);
+            });
+            out.textures_delta.clear();
+            e.nav_settle();
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        e.focus_code();
+        frame(&mut e, vec![]);
+        frame(&mut e, vec![]);
+        let ctrl = Modifiers::CTRL.plus(Modifiers::COMMAND);
+        frame(&mut e, vec![key(Key::PageDown, Modifiers::NONE)]);
+        assert!(at(&e).1 > 11, "a page down: {:?}", at(&e));
+        assert!(e.nav_places().0.is_empty(), "PageDown is no jump");
+        frame(&mut e, vec![key(Key::End, ctrl)]);
+        assert_eq!(at(&e).1, 301);
+        let (back, _) = e.nav_places();
+        assert_eq!(back.len(), 1);
+        assert!(back[0].line > 10);
+        // A click near the top of the view, which shows the end: within ten lines.
+        let click = |pos| {
+            [true, false].map(|pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            })
+        };
+        let pos = pos2(300.0, 480.0);
+        frame(&mut e, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut e, click(pos).to_vec());
+        assert!(at(&e).1 > 290, "{:?}", at(&e));
+        assert_eq!(e.nav_places().0.len(), 1, "a near click is no jump");
+        frame(&mut e, vec![key(Key::Home, ctrl)]);
+        assert_eq!(at(&e).1, 1);
+        assert_eq!(e.nav_places().0.len(), 2);
+        // Back from line 1 goes to the end, where Ctrl+Home left from.
+        assert!(e.nav_go(true).0);
+        assert!(at(&e).1 > 290);
+    }
+
+    /// Alt+Left is Go back on Windows and Linux (§7): the keymap takes it before the code
+    /// view, so it no longer moves by word. Ctrl+Left still does, and Shift+Alt+Left still
+    /// selects by word.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn alt_left_is_go_back_and_ctrl_left_moves_by_word() {
+        use crate::commands::{Command, Keymap, When};
+        let d = TempDir::new("nav-keys");
+        let a = d.file("a.luau", b"local alpha = beta\n");
+        let mut e = Editors::new();
+        e.open(&a).unwrap();
+        e.bufs[0]
+            .text
+            .set_selections(Selections::single(Selection::caret(18)));
+        let mut keymap = Keymap::default();
+        let ctx = egui::Context::default();
+        theme::choose(&ctx, false);
+        let mut frame = |e: &mut Editors, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 500.0))),
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut ran = Ok(None);
+            let mut out = ctx.run_ui(input, |ui| {
+                ran = keymap.dispatch(ui.ctx(), When::Editor);
+                e.code_ui(ui);
+            });
+            out.textures_delta.clear();
+            ran
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let sel = |e: &Editors| e.bufs[0].text.selections().primary();
+        e.focus_code();
+        frame(&mut e, vec![]).unwrap();
+        frame(&mut e, vec![]).unwrap();
+        // Ctrl as Windows reports it: the command key too.
+        let ctrl = Modifiers::CTRL.plus(Modifiers::COMMAND);
+        let alt = Modifiers::ALT;
+        let back = frame(&mut e, vec![key(Key::ArrowLeft, alt)]);
+        assert_eq!(back, Ok(Some(Command::NavigateBack)));
+        assert_eq!(sel(&e).head, 18, "the caret didn't move by word");
+        let ran = frame(&mut e, vec![key(Key::ArrowLeft, ctrl)]);
+        assert_eq!(ran, Ok(None));
+        assert_eq!(sel(&e).head, 14, "Ctrl+Left: to the start of `beta`");
+        let ran = frame(
+            &mut e,
+            vec![key(Key::ArrowLeft, alt.plus(Modifiers::SHIFT))],
+        );
+        assert_eq!(ran, Ok(None), "Shift+Alt+Left is not Go back");
+        assert_eq!(sel(&e).anchor, 14);
+        assert!(sel(&e).head < 14, "it selects a word to the left");
     }
 
     /// Runs the tab strip, banner and code view headless in every banner state.

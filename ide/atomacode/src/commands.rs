@@ -46,6 +46,9 @@ pub enum Command {
     ShowSearch,
     GoToFile,
     GoToLine,
+    /// Back to where a jump left from, and forward again (§7).
+    NavigateBack,
+    NavigateForward,
     ToggleAgentPanel,
     ShowProblems,
     RestartLanguageServer,
@@ -221,6 +224,9 @@ pub const MENUS: &[(&str, &[Option<Command>])] = {
         (
             "Go",
             &[
+                Some(NavigateBack),
+                Some(NavigateForward),
+                None,
                 Some(GoToFile),
                 Some(GoToLine),
                 Some(GoToSymbol),
@@ -324,6 +330,18 @@ const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 const CMD_ALT: Modifiers = Modifiers::COMMAND.plus(Modifiers::ALT);
 const NONE: Modifiers = Modifiers::NONE;
 const SHIFT: Modifiers = Modifiers::SHIFT;
+
+/// Go back and Go forward (§7): Alt+Left and Alt+Right, as in VS Code on Windows and
+/// Linux; Ctrl+- and Ctrl+Shift+- on macOS, where Option+Left moves by word.
+#[cfg(not(target_os = "macos"))]
+const BACK_KEYS: &[KeyboardShortcut] = &[key(Modifiers::ALT, Key::ArrowLeft)];
+#[cfg(not(target_os = "macos"))]
+const FORWARD_KEYS: &[KeyboardShortcut] = &[key(Modifiers::ALT, Key::ArrowRight)];
+#[cfg(target_os = "macos")]
+const BACK_KEYS: &[KeyboardShortcut] = &[key(Modifiers::CTRL, Key::Minus)];
+#[cfg(target_os = "macos")]
+const FORWARD_KEYS: &[KeyboardShortcut] =
+    &[key(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::Minus)];
 
 /// The registry (§7). Order is the palette's order for an empty query.
 pub const COMMANDS: &[Entry] = &[
@@ -524,6 +542,18 @@ pub const COMMANDS: &[Entry] = &[
         id: "go_to_line",
         title: "Go to line",
         keys: &[key(CMD, Key::G)],
+    },
+    Entry {
+        command: Command::NavigateBack,
+        id: "navigate_back",
+        title: "Go back",
+        keys: BACK_KEYS,
+    },
+    Entry {
+        command: Command::NavigateForward,
+        id: "navigate_forward",
+        title: "Go forward",
+        keys: FORWARD_KEYS,
     },
     Entry {
         command: Command::ToggleAgentPanel,
@@ -1247,7 +1277,7 @@ impl Keymap {
                 .in_order()
                 .filter(|b| b.keys.len() == 2 && b.keys[0] == first)
             {
-                if applies(b) && ctx.input_mut(|i| i.consume_shortcut(&b.keys[1])) {
+                if applies(b) && ctx.input_mut(|i| take(i, &b.keys[1])) {
                     return Ok(Some(b.command));
                 }
             }
@@ -1263,7 +1293,7 @@ impl Keymap {
         // A chord's first step wins over a single key bound to the same shortcut.
         let mut chord_start = None;
         for b in self.in_order().filter(|b| b.keys.len() == 2) {
-            if applies(b) && ctx.input_mut(|i| i.consume_shortcut(&b.keys[0])) {
+            if applies(b) && ctx.input_mut(|i| take(i, &b.keys[0])) {
                 chord_start = Some(b.keys[0]);
                 break;
             }
@@ -1273,12 +1303,27 @@ impl Keymap {
             return Ok(None);
         }
         for b in self.in_order().filter(|b| b.keys.len() == 1) {
-            if applies(b) && ctx.input_mut(|i| i.consume_shortcut(&b.keys[0])) {
+            if applies(b) && ctx.input_mut(|i| take(i, &b.keys[0])) {
                 return Ok(Some(b.command));
             }
         }
         Ok(None)
     }
+}
+
+/// Consumes this frame's presses of `k`. egui's matching ignores an extra Shift or Alt;
+/// arrow keys match their modifiers exactly, so Shift+Alt+Left is not Alt+Left (§7).
+fn take(i: &mut egui::InputState, k: &KeyboardShortcut) -> bool {
+    use Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    if !matches!(k.logical_key, ArrowLeft | ArrowRight | ArrowUp | ArrowDown) {
+        return i.consume_shortcut(k);
+    }
+    let before = i.events.len();
+    i.events.retain(|e| {
+        !matches!(e, Event::Key { key, modifiers, pressed: true, .. }
+            if *key == k.logical_key && modifiers.matches_exact(k.modifiers))
+    });
+    i.events.len() != before
 }
 
 /// `Ctrl+K Ctrl+C` for display.
@@ -1938,6 +1983,32 @@ mod tests {
         assert!(
             pos(key(CMD_SHIFT, Key::S)) < pos(key(CMD, Key::S)),
             "Save as before Save"
+        );
+    }
+
+    /// Go back and Go forward (§7): Alt+Left and Alt+Right on Windows and Linux, matched
+    /// exactly, so Shift+Alt+Left and Ctrl+Alt+Left are not Go back; first in the Go menu.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn alt_arrows_go_back_and_forward_exactly() {
+        let ctx = egui::Context::default();
+        let mut k = Keymap::default();
+        let alt = Modifiers::ALT;
+        for (m, key, want) in [
+            (alt, Key::ArrowLeft, Some(Command::NavigateBack)),
+            (alt, Key::ArrowRight, Some(Command::NavigateForward)),
+            (alt.plus(Modifiers::SHIFT), Key::ArrowLeft, None),
+            (alt.plus(Modifiers::SHIFT), Key::ArrowRight, None),
+            (alt.plus(Modifiers::COMMAND), Key::ArrowLeft, None),
+            (Modifiers::COMMAND, Key::ArrowLeft, None),
+        ] {
+            let got = dispatch(&ctx, &mut k, When::Editor, vec![press(key, m)]);
+            assert_eq!(got, Ok(want), "{m:?} {key:?}");
+        }
+        let (_, go) = MENUS.iter().find(|(t, _)| *t == "Go").unwrap();
+        assert_eq!(
+            go[..2],
+            [Some(Command::NavigateBack), Some(Command::NavigateForward)]
         );
     }
 
