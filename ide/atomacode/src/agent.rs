@@ -184,6 +184,23 @@ pub enum NotReady {
     Other(String),
 }
 
+/// What an npm `.cmd` shim at `found` runs (the program, or the script node runs), else
+/// `found`. The Claude adapter starts `CLAUDE_CODE_EXECUTABLE` without a shell, and Node on
+/// Windows refuses to start a `.cmd` that way (`spawn EINVAL`).
+fn past_shim(found: PathBuf) -> PathBuf {
+    let is_shim = found
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if !is_shim {
+        return found;
+    }
+    let shim = std::fs::read_to_string(&found)
+        .ok()
+        .zip(found.parent())
+        .and_then(|(text, dir)| proc::parse_npm_shim(&text, dir));
+    shim.map_or(found, |s| s.script)
+}
+
 /// The command that starts `spec`, without a working folder or pipes (the ACP connection adds
 /// those). Claude gets `CLAUDE_CODE_EXECUTABLE` set to the user's own `claude` (ADR 0011
 /// decision 3); every agent loses the host-session variables (decision 6).
@@ -192,7 +209,9 @@ pub fn command(spec: &AgentSpec) -> Result<Command, NotReady> {
         return Err(NotReady::NotInstalled);
     }
     let claude_cli: Option<PathBuf> = if spec.id == "claude" {
-        Some(proc::find("claude").ok_or(NotReady::NoClaudeCli)?)
+        Some(past_shim(
+            proc::find("claude").ok_or(NotReady::NoClaudeCli)?,
+        ))
     } else {
         None
     };
@@ -217,6 +236,32 @@ pub fn command(spec: &AgentSpec) -> Result<Command, NotReady> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_claude_shim_is_looked_through() {
+        let dir = std::env::temp_dir().join(format!("atomacode-shim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("claude.exe");
+        assert_eq!(past_shim(exe.clone()), exe);
+        // npm's shim for a package whose bin is a program, as @anthropic-ai/claude-code's is.
+        let cmd = dir.join("claude.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n",
+        )
+        .unwrap();
+        let want = dir
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("bin")
+            .join("claude.exe");
+        assert_eq!(past_shim(cmd.clone()), want);
+        // Not a shim it can read: left as found.
+        std::fs::write(&cmd, "echo hi\r\n").unwrap();
+        assert_eq!(past_shim(cmd.clone()), cmd);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn table(text: &str) -> toml::Table {
         text.parse().unwrap()
