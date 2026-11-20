@@ -2421,6 +2421,55 @@ pub(crate) mod tests {
         assert!(lsp.look_again().is_empty());
     }
 
+    /// A server installed into a folder that went on `PATH` after Atoma Code started is
+    /// found by a look once that folder is added (`proc::refresh_path`'s setter; user study
+    /// item lang-28).
+    #[test]
+    fn a_look_after_a_path_refresh_finds_a_server_in_a_new_folder() {
+        let root = temp_folder("path-refresh");
+        let bin = root.join("new-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let name = format!("atomacode-fake-server-{}", std::process::id());
+        let program = bin.join(if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.clone()
+        });
+        std::fs::write(&program, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut lsp = Lsp::new(None);
+        lsp.set_settings(LspSettings {
+            servers: vec![ServerSpec {
+                name: "fake".into(),
+                label: "Fake".into(),
+                command: name.clone(),
+                args: vec![],
+                extensions: vec!["fake".into()],
+                comment: None,
+                settings: Value::Null,
+                section: None,
+                ids: vec![],
+                optional: true,
+                waits: false,
+                definitions_missing: false,
+            }],
+            max_lines: 1_000,
+            off: Vec::new(),
+        });
+        lsp.absent.insert("fake".into());
+        assert!(lsp.look_again().is_empty(), "not on PATH yet");
+        let added = crate::proc::add_to_path(vec![bin.clone()]);
+        assert_eq!(added, std::slice::from_ref(&bin));
+        assert_eq!(crate::proc::find(&name), Some(program));
+        assert_eq!(lsp.look_again(), ["Fake"]);
+        assert!(crate::proc::add_to_path(vec![bin]).is_empty(), "added once");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// typescript-language-server's words when it finds no TypeScript it can use (its
     /// lib/cli.mjs, 6.1.0), as it puts them in its answer to `initialize`.
     const NO_TYPESCRIPT: &str = "Request initialize failed with message: Could not find a valid TypeScript installation. Please ensure that the \"typescript\" dependency is installed in the workspace or that a valid `tsserver.path` is specified. Exiting.";

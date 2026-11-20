@@ -387,6 +387,13 @@ pub struct App {
     /// when an install has been running in a terminal, with the last look for its program.
     install_offer: Option<String>,
     install_watch: Option<(Instant, Instant)>,
+    /// A `PATH` refresh running on its own thread (`proc::refresh_path`), and whether Look
+    /// again on the install sheet asked for it, so its result is said.
+    path_refresh: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    looked_by_hand: bool,
+    /// Whether the window had the focus last frame, and when coming back to it last
+    /// refreshed `PATH`.
+    path_focus: (bool, Option<Instant>),
     /// The Settings panel (ADR 0023, §4.36): whether it is open, and its own state.
     show_settings: bool,
     settings_view: crate::settings_ui::View,
@@ -542,6 +549,9 @@ impl App {
             ask_trust: false,
             install_offer: None,
             install_watch: None,
+            path_refresh: None,
+            looked_by_hand: false,
+            path_focus: (true, None),
             show_settings: false,
             settings_view: Default::default(),
             user_table: Default::default(),
@@ -4542,57 +4552,59 @@ impl App {
         let Some(name) = self.install_offer.clone() else {
             return;
         };
-        let known = self.extensions.iter().filter(|e| e.builtin);
-        let program = known.flat_map(|e| &e.programs).find(|p| p.name == name);
-        let (command, help, label, program) = match program {
-            Some(p) => (
-                p.install.clone(),
-                p.install_help.clone(),
-                p.label.clone(),
-                p.command.clone(),
-            ),
-            None => (None, None, name.clone(), name.clone()),
-        };
-        // The tool the command starts with (npm, cargo, go, rustup) must be there to run it.
-        let tool = command.as_deref().and_then(|c| c.split_whitespace().next());
-        let runnable = tool.is_some_and(|t| crate::proc::find(t).is_some());
-        let about = format!(
-            "The {label} language server, {program}, explains functions in this file when you hover them, completes names and reports problems."
-        );
-        let (body, confirm) = match (&command, runnable) {
-            (Some(c), true) => (
-                format!("{about}\n\nAtoma Code types this into a terminal tab:\n\n{c}"),
-                "Run in terminal",
-            ),
-            (Some(c), false) => (
-                format!(
-                    "{about}\n\nIt is installed with:\n\n{c}\n\n{} is not on your PATH. Install it first, then start Atoma Code again.",
-                    tool.unwrap_or_default()
-                ),
-                "OK",
-            ),
-            (None, _) => (
-                help.unwrap_or_else(|| format!("{about}\n\nInstall it and put it on your PATH.")),
-                "OK",
-            ),
-        };
+        let offer = self.install_offer_of(&name);
+        let label = offer.label.clone();
+        let words = install_words(&offer, &|t| crate::proc::find(t).is_some(), &|| {
+            crate::tasks::python_found()
+        });
         let title = format!("Install the {label} language server?");
-        let answer = sheet(
+        let buttons: Vec<(&str, PillKind)> = words
+            .buttons
+            .iter()
+            .enumerate()
+            .map(|(i, (b, _))| {
+                let kind = if i == 0 && words.buttons.len() > 1 {
+                    PillKind::Primary
+                } else {
+                    PillKind::Ghost
+                };
+                (b.as_str(), kind)
+            })
+            .collect();
+        let mut picked = choice_sheet(
             ctx,
             "install-sheet",
             "Language server",
-            &title,
-            &body,
-            (confirm, "Cancel"),
-            true,
+            (&title, &words.body),
+            &buttons,
+            |_| {},
         );
-        let Some(yes) = answer else {
+        // Enter runs the install when it can run; it opens no page.
+        if matches!(words.buttons.first(), Some((_, InstallChoice::Run(_))))
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        {
+            picked = picked.or(Some(0));
+        }
+        let Some(choice) = picked.and_then(|i| words.buttons.into_iter().nth(i)) else {
             return;
+        };
+        let command = match choice.1 {
+            InstallChoice::Open(url) => {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+                return;
+            }
+            InstallChoice::LookAgain => {
+                self.looked_by_hand = true;
+                self.start_path_refresh(ctx);
+                return;
+            }
+            InstallChoice::Cancel => {
+                self.install_offer = None;
+                return;
+            }
+            InstallChoice::Run(command) => command,
         };
         self.install_offer = None;
-        let (Some(command), true, true) = (command, runnable, yes) else {
-            return;
-        };
         self.show_output = true;
         self.tabs.selected = output::TAB_TERMINAL;
         let cwd = self.terminal_dir();
@@ -4612,8 +4624,30 @@ impl App {
         }
     }
 
-    /// While an install runs in a terminal, looks for the missing servers' programs every
-    /// few seconds, and starts the ones that have arrived. Gives up after 20 minutes.
+    /// What the install sheet needs of the known server `name`: AtomaCode's own entry for it.
+    fn install_offer_of(&self, name: &str) -> InstallOffer {
+        let known = self.extensions.iter().filter(|e| e.builtin);
+        match known.flat_map(|e| &e.programs).find(|p| p.name == name) {
+            Some(p) => InstallOffer {
+                name: p.name.clone(),
+                label: p.label.clone(),
+                program: p.command.clone(),
+                command: p.install.clone(),
+                help: p.install_help.clone(),
+            },
+            None => InstallOffer {
+                name: name.to_owned(),
+                label: name.to_owned(),
+                program: name.to_owned(),
+                command: None,
+                help: None,
+            },
+        }
+    }
+
+    /// While an install runs in a terminal, reads `PATH` again and looks for the missing
+    /// servers' programs every few seconds; [`App::poll_path_refresh`] starts the ones that
+    /// have arrived. Gives up after 20 minutes.
     fn watch_install(&mut self, ctx: &egui::Context) {
         const EVERY: Duration = Duration::from_secs(3);
         let Some((since, last)) = self.install_watch else {
@@ -4628,13 +4662,64 @@ impl App {
             return;
         }
         self.install_watch = Some((since, Instant::now()));
+        self.start_path_refresh(ctx);
+    }
+
+    /// Reads the user's `PATH` again on its own thread (`proc::refresh_path`), unless a read
+    /// is already running; [`App::poll_path_refresh`] takes the result.
+    fn start_path_refresh(&mut self, ctx: &egui::Context) {
+        if self.path_refresh.is_none() {
+            self.path_refresh = Some(crate::proc::refresh_path_in_background(Some(ctx.clone())));
+        }
+    }
+
+    /// Each frame: when the window gets the focus back (from an installer, say), reads
+    /// `PATH` again, at most every 30 seconds; and takes in a finished read: the missing
+    /// servers found now start, and a Look again on the install sheet says what it found.
+    fn poll_path_refresh(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        let (was, last) = self.path_focus;
+        let due = last.is_none_or(|t| t.elapsed() > Duration::from_secs(30));
+        if focused && !was && due {
+            self.path_focus.1 = Some(Instant::now());
+            self.start_path_refresh(ctx);
+        }
+        self.path_focus.0 = focused;
+        let Some(rx) = &self.path_refresh else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        }
+        self.path_refresh = None;
+        let by_hand = std::mem::take(&mut self.looked_by_hand);
         let found = self.lsp.look_again();
         if !found.is_empty() {
             self.install_watch = None;
+            let offer = self
+                .install_offer
+                .as_deref()
+                .map(|n| self.install_offer_of(n));
+            if offer.is_some_and(|o| found.contains(&o.label)) {
+                self.install_offer = None;
+            }
             self.set_status(
                 format!("{} is installed: starting it.", found.join(", ")),
                 false,
             );
+            return;
+        }
+        let Some(offer) = self
+            .install_offer
+            .as_deref()
+            .map(|n| self.install_offer_of(n))
+        else {
+            return;
+        };
+        if by_hand {
+            let status = looked_again_words(&offer, &|t| crate::proc::find(t).is_some());
+            self.set_status(status, false);
         }
     }
 
@@ -6375,6 +6460,7 @@ impl eframe::App for App {
         self.trust_sheet_ui(&ctx);
         self.install_sheet_ui(&ctx);
         self.watch_install(&ctx);
+        self.poll_path_refresh(&ctx);
         self.confirm_edit_ui(&ctx);
         self.git_auth_ui(&ctx);
         self.confirm_git_ui(&ctx);
@@ -6581,8 +6667,10 @@ fn choice_sheet(
             ui.label(RichText::new(body).color(theme::TEXT_SECONDARY()));
             extra(ui);
             ui.add_space(20.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
+            // Buttons that don't fit on one row (the install sheet's four) wrap onto another.
+            let row = Layout::right_to_left(Align::Min).with_main_wrap(true);
+            ui.with_layout(row, |ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 for (i, (name, kind)) in buttons.iter().enumerate() {
                     if paint::pill(ui, name, *kind, PillSize::Inline).clicked() {
                         choice = Some(i);
@@ -6594,6 +6682,172 @@ fn choice_sheet(
         choice = choice.or(Some(buttons.len() - 1));
     }
     choice
+}
+
+/// A known language server's entry, as the install sheet (§4.28) reads it.
+struct InstallOffer {
+    name: String,
+    label: String,
+    program: String,
+    command: Option<String>,
+    help: Option<String>,
+}
+
+impl InstallOffer {
+    /// The tool its install command starts with (npm, cargo, go, rustup, dotnet).
+    fn tool(&self) -> Option<&str> {
+        self.command.as_deref()?.split_whitespace().next()
+    }
+
+    /// The name people know it by: the label's part in brackets (`pyright` in
+    /// `Python (pyright)`), else its program.
+    fn short(&self) -> &str {
+        self.label
+            .rsplit_once('(')
+            .and_then(|(_, r)| r.strip_suffix(')'))
+            .unwrap_or(&self.program)
+    }
+}
+
+/// A button of the install sheet.
+#[derive(Debug, PartialEq)]
+enum InstallChoice {
+    /// Types the command into a new terminal tab and watches for the server.
+    Run(String),
+    /// Opens the page in the browser; the sheet stays open.
+    Open(String),
+    /// Reads `PATH` again; the sheet stays open and shows what it finds.
+    LookAgain,
+    Cancel,
+}
+
+/// What the install sheet says, and its buttons: the first is the primary one, the last
+/// is Cancel.
+#[derive(Debug)]
+struct InstallWords {
+    body: String,
+    buttons: Vec<(String, InstallChoice)>,
+}
+
+/// Where to get a missing install tool, in plain words, and that page (user study item
+/// lang-28). `short` is the server's own name.
+fn missing_tool_words(tool: &str, short: &str) -> (String, Option<&'static str>) {
+    match tool {
+        "npm" => (
+            format!(
+                "{short} runs on Node.js. Install Node.js (the LTS version) from \
+                 https://nodejs.org, then click Look again."
+            ),
+            Some("https://nodejs.org"),
+        ),
+        "rustup" | "cargo" => (
+            format!(
+                "{short} is installed with {tool}, which comes with Rust. Install Rust from \
+                 https://rustup.rs, then click Look again."
+            ),
+            Some("https://rustup.rs"),
+        ),
+        "go" => (
+            format!(
+                "{short} is installed with Go. Install Go from https://go.dev/dl, then click \
+                 Look again."
+            ),
+            Some("https://go.dev/dl"),
+        ),
+        "dotnet" => (
+            format!(
+                "{short} is installed with the .NET SDK. Install it from \
+                 https://dotnet.microsoft.com/download, then click Look again."
+            ),
+            Some("https://dotnet.microsoft.com/download"),
+        ),
+        _ => (
+            format!("{tool} is not on your PATH. Install it, then click Look again."),
+            None,
+        ),
+    }
+}
+
+/// The install sheet's words and buttons for `o`. `on_path` tells whether a tool is found;
+/// `python` is the Python a pip command would use, when one is found.
+fn install_words(
+    o: &InstallOffer,
+    on_path: &dyn Fn(&str) -> bool,
+    python: &dyn Fn() -> Option<&'static str>,
+) -> InstallWords {
+    let about = format!(
+        "The {} language server, {}, explains functions in this file when you hover them, \
+         completes names and reports problems.",
+        o.label, o.program
+    );
+    let open = |url: &str| {
+        let host = url.trim_start_matches("https://");
+        let host = host.split('/').next().unwrap_or(host);
+        (format!("Open {host}"), InstallChoice::Open(url.to_owned()))
+    };
+    let look = ("Look again".to_owned(), InstallChoice::LookAgain);
+    let cancel = ("Cancel".to_owned(), InstallChoice::Cancel);
+    match (&o.command, o.tool()) {
+        (Some(c), Some(tool)) if on_path(tool) => InstallWords {
+            body: format!("{about}\n\nAtoma Code types this into a terminal tab:\n\n{c}"),
+            buttons: vec![
+                ("Run in terminal".to_owned(), InstallChoice::Run(c.clone())),
+                cancel,
+            ],
+        },
+        (Some(c), Some(tool)) => {
+            let (get, url) = missing_tool_words(tool, o.short());
+            let mut body = format!(
+                "{about}\n\n{get}\n\nAfter that, Atoma Code types this into a terminal tab:\n\n{c}"
+            );
+            let mut buttons: Vec<(String, InstallChoice)> = url.map(open).into_iter().collect();
+            if o.name == "pyright" && tool == "npm" {
+                // The PyPI wrapper fetches Node.js itself; `[nodejs]` is the way its README
+                // recommends (RobertCraigie/pyright-python).
+                let py = python();
+                let pip = format!(
+                    "{} -m pip install \"pyright[nodejs]\"",
+                    py.unwrap_or("python")
+                );
+                body.push_str(&format!(
+                    "\n\nOr, without Node.js, with Python's pip (it fetches Node.js for \
+                     pyright):\n\n{pip}\n\npip puts pyright-langserver in Python's Scripts \
+                     folder, which must be on your PATH."
+                ));
+                if py.is_some() {
+                    buttons.push(("Install with pip".to_owned(), InstallChoice::Run(pip)));
+                }
+            }
+            buttons.extend([look, cancel]);
+            InstallWords { body, buttons }
+        }
+        _ => {
+            let body = o.help.clone().unwrap_or_else(|| {
+                format!("{about}\n\nInstall it, put it on your PATH, then click Look again.")
+            });
+            let url = body.find("https://").map(|i| {
+                let rest = &body[i..];
+                let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                rest[..end].trim_end_matches(['.', ',', ')', ':'])
+            });
+            let mut buttons: Vec<(String, InstallChoice)> = url.map(open).into_iter().collect();
+            buttons.extend([look, cancel]);
+            InstallWords { body, buttons }
+        }
+    }
+}
+
+/// The status after Look again on the install sheet found no server: what is still missing,
+/// or that the install can run now.
+fn looked_again_words(o: &InstallOffer, on_path: &dyn Fn(&str) -> bool) -> String {
+    match o.tool() {
+        Some(tool) if on_path(tool) => format!(
+            "Found {tool}: Run in terminal installs the {} language server.",
+            o.label
+        ),
+        Some(tool) => format!("Looked again: {tool} is still not on your PATH."),
+        None => format!("Looked again: {} is still not on your PATH.", o.program),
+    }
 }
 
 /// Whether a close request stops to ask about changed files (the quit sheet): when nothing
@@ -7133,6 +7387,196 @@ mod tests {
         );
         drop(first);
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// The install sheet in plain words (§4.28, user study item lang-28): a missing tool says
+    /// where to get it, with its page and Look again; pyright also offers pip, as a button
+    /// only when a Python is found.
+    #[test]
+    fn the_install_sheet_says_where_to_get_a_missing_tool() {
+        let offer = |name: &str, label: &str, program: &str, command: Option<&str>| InstallOffer {
+            name: name.into(),
+            label: label.into(),
+            program: program.into(),
+            command: command.map(String::from),
+            help: None,
+        };
+        let pyright = offer(
+            "pyright",
+            "Python (pyright)",
+            "pyright-langserver",
+            Some("npm install -g pyright"),
+        );
+        let (none, all) = (|_: &str| false, |_: &str| true);
+        let (no_python, python) = (|| None, || Some("py"));
+        let names = |w: &InstallWords| -> Vec<String> {
+            w.buttons.iter().map(|(b, _)| b.clone()).collect()
+        };
+        // npm is there: the command runs in a terminal.
+        let w = install_words(&pyright, &all, &no_python);
+        assert_eq!(names(&w), ["Run in terminal", "Cancel"]);
+        assert_eq!(
+            w.buttons[0].1,
+            InstallChoice::Run("npm install -g pyright".into())
+        );
+        assert!(
+            w.body
+                .ends_with("Atoma Code types this into a terminal tab:\n\nnpm install -g pyright")
+        );
+        // npm is missing: Node.js and where to get it; pip as text only, with no Python.
+        let w = install_words(&pyright, &none, &no_python);
+        assert_eq!(names(&w), ["Open nodejs.org", "Look again", "Cancel"]);
+        assert_eq!(
+            w.buttons[0].1,
+            InstallChoice::Open("https://nodejs.org".into())
+        );
+        assert_eq!(w.buttons[1].1, InstallChoice::LookAgain);
+        for words in [
+            "pyright runs on Node.js. Install Node.js (the LTS version) from https://nodejs.org, \
+             then click Look again.",
+            "After that, Atoma Code types this into a terminal tab:\n\nnpm install -g pyright",
+            "Or, without Node.js, with Python's pip",
+            "python -m pip install \"pyright[nodejs]\"",
+            "pip puts pyright-langserver in Python's Scripts folder, which must be on your PATH.",
+        ] {
+            assert!(w.body.contains(words), "{words}: {}", w.body);
+        }
+        assert!(!w.body.contains("start Atoma Code again"));
+        // With a Python, pip is a button too, with that Python.
+        let w = install_words(&pyright, &none, &python);
+        assert_eq!(
+            names(&w),
+            [
+                "Open nodejs.org",
+                "Install with pip",
+                "Look again",
+                "Cancel"
+            ]
+        );
+        assert_eq!(
+            w.buttons[1].1,
+            InstallChoice::Run("py -m pip install \"pyright[nodejs]\"".into())
+        );
+        // The other tools, each with its page; only pyright has pip.
+        for (name, label, program, command, page, button, words) in [
+            (
+                "typescript",
+                "JavaScript and TypeScript",
+                "typescript-language-server",
+                "npm install -g typescript-language-server typescript@6",
+                "https://nodejs.org",
+                "Open nodejs.org",
+                "typescript-language-server runs on Node.js.",
+            ),
+            (
+                "rust-analyzer",
+                "Rust (rust-analyzer)",
+                "rust-analyzer",
+                "rustup component add rust-analyzer",
+                "https://rustup.rs",
+                "Open rustup.rs",
+                "rust-analyzer is installed with rustup, which comes with Rust. Install Rust \
+                 from https://rustup.rs, then click Look again.",
+            ),
+            (
+                "taplo",
+                "TOML (taplo)",
+                "taplo",
+                "cargo install --features lsp --locked taplo-cli",
+                "https://rustup.rs",
+                "Open rustup.rs",
+                "taplo is installed with cargo, which comes with Rust.",
+            ),
+            (
+                "gopls",
+                "Go (gopls)",
+                "gopls",
+                "go install golang.org/x/tools/gopls@latest",
+                "https://go.dev/dl",
+                "Open go.dev",
+                "gopls is installed with Go. Install Go from https://go.dev/dl, then click Look \
+                 again.",
+            ),
+            (
+                "csharp",
+                "C# (csharp-ls)",
+                "csharp-ls",
+                "dotnet tool install --global csharp-ls",
+                "https://dotnet.microsoft.com/download",
+                "Open dotnet.microsoft.com",
+                "csharp-ls is installed with the .NET SDK. Install it from \
+                 https://dotnet.microsoft.com/download, then click Look again.",
+            ),
+        ] {
+            let w = install_words(&offer(name, label, program, Some(command)), &none, &python);
+            assert_eq!(names(&w), [button, "Look again", "Cancel"], "{name}");
+            assert_eq!(w.buttons[0].1, InstallChoice::Open(page.into()), "{name}");
+            assert!(w.body.contains(words), "{name}: {}", w.body);
+            assert!(!w.body.contains("pip"), "{name}");
+        }
+        // A tool with no known page: Look again only.
+        let w = install_words(
+            &offer("x", "X", "x-ls", Some("brew install x-ls")),
+            &none,
+            &python,
+        );
+        assert_eq!(names(&w), ["Look again", "Cancel"]);
+        assert!(
+            w.body
+                .contains("brew is not on your PATH. Install it, then click Look again.")
+        );
+        // Every known server's sheet, with nothing on PATH: its page and Look again, never a
+        // restart; a server with no one-line install keeps its own sentence.
+        let all_known = crate::ext::builtin();
+        let known = all_known
+            .iter()
+            .find(|e| e.id == "atomacode.language-servers")
+            .unwrap();
+        for p in &known.programs {
+            let o = InstallOffer {
+                name: p.name.clone(),
+                label: p.label.clone(),
+                program: p.command.clone(),
+                command: p.install.clone(),
+                help: p.install_help.clone(),
+            };
+            let w = install_words(&o, &none, &no_python);
+            let b = names(&w);
+            assert!(b[0].starts_with("Open "), "{}: {b:?}", p.name);
+            assert_eq!(b[b.len() - 2..], ["Look again", "Cancel"], "{}", p.name);
+            assert!(!w.body.to_lowercase().contains("start atoma"), "{}", w.body);
+            if let Some(help) = &p.install_help {
+                assert_eq!(&w.body, help);
+            }
+        }
+        let zls = known.programs.iter().find(|p| p.name == "zls").unwrap();
+        let w = install_words(
+            &InstallOffer {
+                name: "zls".into(),
+                label: zls.label.clone(),
+                program: zls.command.clone(),
+                command: None,
+                help: zls.install_help.clone(),
+            },
+            &none,
+            &no_python,
+        );
+        assert_eq!(
+            w.buttons[0],
+            (
+                "Open zigtools.org".into(),
+                InstallChoice::Open("https://zigtools.org/zls/install/".into())
+            )
+        );
+        // What Look again says when the server is still missing.
+        assert_eq!(
+            looked_again_words(&pyright, &none),
+            "Looked again: npm is still not on your PATH."
+        );
+        assert_eq!(
+            looked_again_words(&pyright, &all),
+            "Found npm: Run in terminal installs the Python (pyright) language server."
+        );
     }
 
     /// The worktree's Remove question (§4.35): it counts what isn't applied, offers Apply

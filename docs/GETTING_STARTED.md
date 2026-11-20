@@ -37,7 +37,7 @@ To run a file, the program for its language must be installed on your computer: 
 
 When you type, Atoma Code can suggest names, and when you rest the mouse on a name, it can show what it is. For most languages this comes from a *language server*: a helper program, one per language, that you install once. Luau's comes with Atoma Code.
 
-When a language's helper is missing, the status bar at the bottom says so, for example `Python (pyright) server not installed`. Click it: Atoma Code shows the command that installs it, and **Run in terminal** runs that command for you. Some of these commands need Node.js, from nodejs.org.
+When a language's helper is missing, the status bar at the bottom says so, for example `Python (pyright) server not installed`. Click it: Atoma Code shows the command that installs it, and **Run in terminal** runs that command for you. Some of these commands need Node.js, from nodejs.org: when it is missing, the sheet says so and has a button for the page. Install it, then click **Look again**; there is no need to restart Atoma Code.
 
 Press Ctrl+Space to ask for suggestions at any time. More in [Completion and diagnostics](USER_GUIDE.md#completion-and-diagnostics-in-other-languages).
 

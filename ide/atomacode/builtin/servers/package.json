@@ -13,7 +13,7 @@
         "label": "C and C++ (clangd)",
         "command": "clangd",
         "extensions": { "c": "c", "h": "c", "cpp": "cpp", "cc": "cpp", "cxx": "cpp", "hpp": "cpp", "hh": "cpp", "hxx": "cpp" },
-        "installHelp": "clangd comes with LLVM. Install LLVM for your system, then start AtomaCode again: https://clangd.llvm.org/installation",
+        "installHelp": "clangd comes with LLVM. Install LLVM for your system, then click Look again: https://clangd.llvm.org/installation",
         "runsProjectCode": true
       },
       { "name": "pyright", "label": "Python (pyright)", "command": "pyright-langserver", "args": ["--stdio"], "extensions": { "py": "python", "pyi": "python" }, "install": "npm install -g pyright", "runsProjectCode": true },
@@ -34,8 +34,8 @@
       { "name": "css", "label": "CSS", "command": "vscode-css-language-server", "args": ["--stdio"], "extensions": { "css": "css", "scss": "scss", "less": "less" }, "install": "npm install -g vscode-langservers-extracted", "runsProjectCode": false },
       { "name": "yaml", "label": "YAML", "command": "yaml-language-server", "args": ["--stdio"], "extensions": { "yaml": "yaml", "yml": "yaml" }, "install": "npm install -g yaml-language-server", "runsProjectCode": false },
       { "name": "taplo", "label": "TOML (taplo)", "command": "taplo", "args": ["lsp", "stdio"], "extensions": { "toml": "toml" }, "install": "cargo install --features lsp --locked taplo-cli", "runsProjectCode": false },
-      { "name": "zls", "label": "Zig (zls)", "command": "zls", "extensions": { "zig": "zig" }, "installHelp": "zls is the Zig language server. Download the build that matches your Zig version, put it on your PATH, then start AtomaCode again: https://zigtools.org/zls/install/", "runsProjectCode": true },
-      { "name": "marksman", "label": "Markdown (marksman)", "command": "marksman", "args": ["server"], "extensions": { "md": "markdown" }, "installHelp": "marksman is a language server for Markdown. Download it for your system, put it on your PATH, then start AtomaCode again: https://github.com/artempyanykh/marksman", "runsProjectCode": false },
+      { "name": "zls", "label": "Zig (zls)", "command": "zls", "extensions": { "zig": "zig" }, "installHelp": "zls is the Zig language server. Download the build that matches your Zig version, put it on your PATH, then click Look again: https://zigtools.org/zls/install/", "runsProjectCode": true },
+      { "name": "marksman", "label": "Markdown (marksman)", "command": "marksman", "args": ["server"], "extensions": { "md": "markdown" }, "installHelp": "marksman is a language server for Markdown. Download it for your system, put it on your PATH, then click Look again: https://github.com/artempyanykh/marksman", "runsProjectCode": false },
       { "name": "bash", "label": "Bash", "command": "bash-language-server", "args": ["start"], "extensions": { "sh": "shellscript", "bash": "shellscript" }, "install": "npm install -g bash-language-server", "runsProjectCode": true }
     ]
   }

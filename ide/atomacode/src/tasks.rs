@@ -285,6 +285,14 @@ pub fn python() -> &'static str {
     pick(&["python", "python3", "py"], &|p| crate::proc::find(p)).map_or("python", |(n, _)| n)
 }
 
+/// The Python [`python`] would choose, when one is found that is not a possible stand-in
+/// ([`stand_in`]): one to offer a `pip` command with.
+pub fn python_found() -> Option<&'static str> {
+    pick(&["python", "python3", "py"], &|p| crate::proc::find(p))
+        .filter(|(n, found)| !stand_in(n, found))
+        .map(|(n, _)| n)
+}
+
 /// The first of the command lines `lines` whose program `find` finds and that is not a
 /// possible stand-in ([`stand_in`]), else the first stand-in found, with where it was found.
 /// A Python installed from the Store is in the stand-in's folder too, so a stand-in is the

@@ -5,20 +5,26 @@
 //! - started with no console window, in its own Windows Job Object (killed with AtomaCode,
 //!   even on a crash) or Unix process group, so stopping it stops everything it started;
 //! - on macOS and Linux, given the login shell's environment when AtomaCode was not started
-//!   from a terminal.
+//!   from a terminal;
+//! - looked up on a `PATH` that [`refresh_path`] can extend with the folders an installer
+//!   added since AtomaCode started, so a new program is found without a restart.
 //!
 //! The `unsafe` for Job Objects and process groups lives only in this file.
 
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
-use std::sync::LazyLock;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 /// The login shell's environment, read once (macOS and Linux GUI launches only).
 static LOGIN_ENV: LazyLock<Option<Vec<(OsString, OsString)>>> = LazyLock::new(login_env);
+
+/// The `PATH` once [`refresh_path`] added folders to it; `None` until then.
+static PATH_NOW: RwLock<Option<OsString>> = RwLock::new(None);
 
 /// Starts reading the login shell's environment in the background, so the first program
 /// started later does not wait for it. Call once at startup.
@@ -29,12 +35,248 @@ pub fn warm_up() {
 /// The error [`command`] returns when an npm shim needs `node` and none is found.
 pub const NODE_MISSING: &str = "node was not found on PATH (an npm shim needs it)";
 
-/// The `PATH` programs are looked up on: the login shell's, else AtomaCode's own.
+/// The `PATH` programs are looked up on: the refreshed one ([`refresh_path`]), else the
+/// login shell's, else AtomaCode's own.
 fn path_var() -> Option<OsString> {
+    refreshed_path().or_else(start_path)
+}
+
+/// The `PATH` AtomaCode started with: the login shell's, else its own.
+fn start_path() -> Option<OsString> {
     LOGIN_ENV
         .as_deref()
         .and_then(|e| e.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone()))
         .or_else(|| std::env::var_os("PATH"))
+}
+
+/// The `PATH` with the folders [`refresh_path`] added, once it added any: what a program
+/// started some other way than [`command`] (the terminal's shell) is given.
+pub fn refreshed_path() -> Option<OsString> {
+    PATH_NOW.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Reads the user's `PATH` as it is now, as a program started from scratch would get it (on
+/// Windows from the registry, the machine's folders then the user's; elsewhere from the
+/// login shell), and adds the folders AtomaCode's `PATH` lacks at its end, so a program
+/// installed since AtomaCode started is found, and the programs started from then on get
+/// the same `PATH`. Folders already there keep their order. Blocks for a few milliseconds on
+/// Windows (two `reg query` runs, each given up after 5 s) and for the login shell elsewhere
+/// (given up after 10 s): call it off the UI thread ([`refresh_path_in_background`]).
+/// Returns the folders added; none when nothing can be read.
+pub fn refresh_path() -> Vec<PathBuf> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    add_to_path(user_path_now())
+}
+
+/// [`refresh_path`] on a thread of its own. The folders added come on the channel, and
+/// `ctx`, when given, repaints then.
+pub fn refresh_path_in_background(ctx: Option<egui::Context>) -> Receiver<Vec<PathBuf>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(refresh_path());
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+    });
+    rx
+}
+
+/// Adds those of `folders` that are not on the `PATH` yet to its end (the lock-guarded
+/// setter [`refresh_path`] uses). Returns the folders added.
+pub fn add_to_path(folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut now = PATH_NOW.write().unwrap_or_else(|e| e.into_inner());
+    let current = now.clone().or_else(start_path).unwrap_or_default();
+    let (merged, added) = merge_path(&current, folders);
+    if !added.is_empty() {
+        *now = Some(merged);
+    }
+    added
+}
+
+/// `current` with those of `folders` it lacks added at its end, compared without a trailing
+/// separator and, on Windows, ignoring case; and the folders added. A folder that can't be
+/// written into a `PATH` (one with `"` on Windows, `:` elsewhere) is left out; `current`
+/// itself is kept as it is.
+fn merge_path(current: &OsStr, folders: Vec<PathBuf>) -> (OsString, Vec<PathBuf>) {
+    let key = |p: &Path| {
+        let s = p.to_string_lossy();
+        let t = s.trim_end_matches(['\\', '/']);
+        let t = if t.is_empty() { &*s } else { t };
+        if cfg!(windows) {
+            t.to_lowercase()
+        } else {
+            t.to_owned()
+        }
+    };
+    let mut seen: HashSet<String> = std::env::split_paths(current).map(|p| key(&p)).collect();
+    let added: Vec<PathBuf> = folders
+        .into_iter()
+        .filter(|f| !f.as_os_str().is_empty() && std::env::join_paths([f]).is_ok())
+        .filter(|f| seen.insert(key(f)))
+        .collect();
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let mut merged = current.to_owned();
+    for f in &added {
+        if !merged.is_empty() && !merged.to_string_lossy().ends_with(sep) {
+            merged.push(sep);
+        }
+        if let Ok(one) = std::env::join_paths([f]) {
+            merged.push(one);
+        }
+    }
+    (merged, added)
+}
+
+/// The user's `PATH` folders as Windows would give them to a program started now: the
+/// machine's (`HKLM`), then the user's (`HKCU`), read with `reg query`. A key that can't be
+/// read adds nothing.
+#[cfg(windows)]
+fn user_path_now() -> Vec<PathBuf> {
+    const KEYS: [&str; 2] = [
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        r"HKCU\Environment",
+    ];
+    let reg = std::env::var_os("SystemRoot")
+        .map(|r| Path::new(&r).join("System32").join("reg.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("reg.exe"));
+    let env = |name: &str| std::env::var(name).ok();
+    KEYS.iter()
+        .filter_map(|key| {
+            let mut cmd = Command::new(&reg);
+            cmd.args(["query", key, "/v", "Path"]);
+            let out = capture(cmd, Duration::from_secs(5))?;
+            parse_reg_path(&String::from_utf8_lossy(&out))
+        })
+        .flat_map(|(value, expand)| registry_folders(&value, expand, &env))
+        .collect()
+}
+
+/// The login shell's `PATH` folders as they are now.
+#[cfg(not(windows))]
+fn user_path_now() -> Vec<PathBuf> {
+    read_login_env()
+        .and_then(|env| env.into_iter().find(|(k, _)| k == "PATH"))
+        .map(|(_, v)| std::env::split_paths(&v).collect())
+        .unwrap_or_default()
+}
+
+/// The `Path` value in `reg query <key> /v Path`'s output, and whether it is a
+/// `REG_EXPAND_SZ` (its `%NAME%`s are expanded) rather than a `REG_SZ`. The value's line is
+/// `    Path    REG_EXPAND_SZ    C:\a;%USERPROFILE%\b`, its columns 4 spaces apart.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_path(out: &str) -> Option<(String, bool)> {
+    out.lines().find_map(|line| {
+        let (name, rest) = line.trim().split_once("    ")?;
+        if !name.eq_ignore_ascii_case("path") {
+            return None;
+        }
+        let rest = rest.trim_start();
+        let (kind, value) = rest.split_once("    ").unwrap_or((rest, ""));
+        let expand = match kind {
+            "REG_EXPAND_SZ" => true,
+            "REG_SZ" => false,
+            _ => return None,
+        };
+        Some((value.to_owned(), expand))
+    })
+}
+
+/// The folders of a registry `Path` value: split at `;` outside double quotes, quotes
+/// dropped, each one trimmed, `%NAME%` expanded from `env` when `expand`. Left out: empty
+/// entries, those naming a variable `env` doesn't have (Windows would keep the `%NAME%` as
+/// text, a folder that doesn't exist), and those `reg`'s output garbled (`U+FFFD`: `reg`
+/// writes non-ASCII text in the console's code page, not UTF-8).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn registry_folders(
+    value: &str,
+    expand: bool,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in split_windows_path(value) {
+        let folders = if expand && entry.contains('%') {
+            // A variable's value can hold several folders.
+            match expand_vars(&entry, env) {
+                Some(e) => split_windows_path(&e),
+                None => continue,
+            }
+        } else {
+            vec![entry]
+        };
+        out.extend(
+            folders
+                .into_iter()
+                .filter(|f| !f.contains('\u{FFFD}'))
+                .map(PathBuf::from),
+        );
+    }
+    out
+}
+
+/// A Windows `PATH`'s entries: split at `;` outside double quotes, quotes dropped, each
+/// trimmed, empty ones left out (as `std::env::split_paths` does on Windows, on any system).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_windows_path(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in value.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' if !quoted => out.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|e| e.trim().to_owned())
+        .filter(|e| !e.is_empty())
+        .collect()
+}
+
+/// `s` with each `%NAME%` replaced by `env`'s value for it; `None` when `env` has no value
+/// for one. A `%` with no closing `%`, and `%%`, stay as they are.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn expand_vars(s: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) if j > 0 => {
+                out.push_str(&env(&after[..j])?);
+                rest = &after[j + 1..];
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Runs `cmd` with no window and returns what it wrote on stdout (at most 4 MB), or `None`
+/// when it can't start or is still running after `limit`; it is killed then.
+fn capture(mut cmd: Command, limit: Duration) -> Option<Vec<u8>> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut p = Proc::spawn(cmd).ok()?;
+    let out = p.child().stdout.take()?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = out.take(4 << 20).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let buf = rx.recv_timeout(limit).ok()?;
+    drop(p);
+    Some(buf)
 }
 
 /// Where `program` would be found by [`command`], if anywhere.
@@ -80,6 +322,9 @@ pub fn command(program: &str) -> Result<Command, String> {
     };
     if let Some(env) = env {
         cmd.envs(env.iter().map(|(k, v)| (k, v)));
+    }
+    if let Some(path) = refreshed_path() {
+        cmd.env("PATH", path);
     }
     Ok(cmd)
 }
@@ -334,24 +579,18 @@ fn login_env() -> Option<Vec<(OsString, OsString)>> {
     if cfg!(windows) || io::stdin().is_terminal() || io::stdout().is_terminal() {
         return None;
     }
+    read_login_env()
+}
+
+/// The login shell's environment as it is now (`$SHELL -l -i -c 'env -0'`); `None` when
+/// there is no `$SHELL`, or it fails or takes over 10 s.
+fn read_login_env() -> Option<Vec<(OsString, OsString)>> {
     let shell = std::env::var_os("SHELL")?;
     const MARK: &str = "__ATOMACODE_ENV__";
     let mut cmd = Command::new(shell);
     cmd.args(["-l", "-i", "-c"])
-        .arg(format!("printf '{MARK}'; env -0; printf '{MARK}'"))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
-    let mut p = Proc::spawn(cmd).ok()?;
-    let mut out = p.child().stdout.take()?;
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
-        let _ = tx.send(buf);
-    });
-    let buf = rx.recv_timeout(Duration::from_secs(10)).ok()?;
-    drop(p);
+        .arg(format!("printf '{MARK}'; env -0; printf '{MARK}'"));
+    let buf = capture(cmd, Duration::from_secs(10))?;
     parse_env(&buf, MARK.as_bytes())
 }
 
@@ -619,6 +858,142 @@ mod tests {
         assert_eq!(keys, ["PATH", "HOME", "X"]);
         assert_eq!(env[2].1, "a=b");
         assert!(parse_env(b"no marks", b"__M__").is_none());
+    }
+
+    /// `reg query`'s output as Windows 10 writes it (the folders made up).
+    const REG_USER: &str = "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    \
+        %USERPROFILE%\\.cargo\\bin;C:\\Tools; \"C:\\With;Semi\" ;%NOPE%\\gone;;%APPDATA%\\npm;\
+        %MULTI%\r\n\r\n";
+    const REG_MACHINE: &str = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\\
+        Session Manager\\Environment\r\n    Path    REG_SZ    C:\\Windows\\system32;\
+        %USERPROFILE%\\kept;C:\\Program Files\\nodejs\\\r\n\r\n";
+
+    #[test]
+    fn reads_the_registry_path_and_expands_its_variables() {
+        let env = |name: &str| match name.to_ascii_uppercase().as_str() {
+            "USERPROFILE" => Some(r"C:\Users\u".to_owned()),
+            "APPDATA" => Some(r"C:\Users\u\AppData\Roaming".to_owned()),
+            "MULTI" => Some(r"C:\One;C:\Two".to_owned()),
+            _ => None,
+        };
+        let folders = |out: &str| {
+            let (value, expand) = parse_reg_path(out).unwrap();
+            registry_folders(&value, expand, &env)
+        };
+        // REG_EXPAND_SZ: variables expanded, one that isn't set left out, quotes dropped, a
+        // variable's several folders split, empty entries skipped.
+        assert_eq!(
+            folders(REG_USER),
+            [
+                r"C:\Users\u\.cargo\bin",
+                r"C:\Tools",
+                r"C:\With;Semi",
+                r"C:\Users\u\AppData\Roaming\npm",
+                r"C:\One",
+                r"C:\Two",
+            ]
+            .map(PathBuf::from)
+        );
+        // REG_SZ: taken as written, as Windows does.
+        assert_eq!(
+            folders(REG_MACHINE),
+            [
+                r"C:\Windows\system32",
+                r"%USERPROFILE%\kept",
+                r"C:\Program Files\nodejs\",
+            ]
+            .map(PathBuf::from)
+        );
+        // No such value, another value, an empty one, an unknown type.
+        let missing = "ERROR: The system was unable to find the specified registry key or value.";
+        assert_eq!(parse_reg_path(missing), None);
+        assert_eq!(parse_reg_path("    PATHEXT    REG_SZ    .COM;.EXE"), None);
+        assert_eq!(
+            parse_reg_path("    Path    REG_SZ    \r\n"),
+            Some((String::new(), false))
+        );
+        assert_eq!(parse_reg_path("    Path    REG_BINARY    00ff"), None);
+        // `reg` writes non-ASCII in the console's code page: a folder it garbled is left out.
+        let garbled = "C:\\Users\\Jos\u{FFFD}\\bin;C:\\ok";
+        assert_eq!(
+            registry_folders(garbled, false, &env),
+            [PathBuf::from(r"C:\ok")]
+        );
+    }
+
+    #[test]
+    fn expands_variables_as_windows_does() {
+        let env = |name: &str| (name == "X").then(|| "v".to_owned());
+        assert_eq!(expand_vars("a%X%b%X%", &env).as_deref(), Some("avbv"));
+        assert_eq!(expand_vars("C:\\50%", &env).as_deref(), Some("C:\\50%"));
+        assert_eq!(expand_vars("a%%b", &env).as_deref(), Some("a%%b"));
+        assert_eq!(expand_vars("%X", &env).as_deref(), Some("%X"));
+        assert_eq!(expand_vars("%Y%\\bin", &env), None);
+        assert_eq!(
+            split_windows_path(" a ;\"b;c\";;d"),
+            ["a", "b;c", "d"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn merging_adds_new_folders_once_at_the_end() {
+        let (sep, a, b, c) = if cfg!(windows) {
+            (";", r"C:\A", r"C:\B", r"C:\C")
+        } else {
+            (":", "/a", "/b", "/c")
+        };
+        let current = OsString::from(format!("{a}{sep}{b}"));
+        // `b` again, with a trailing separator (and another case on Windows), is not new.
+        let b_again = if cfg!(windows) { r"c:\b\" } else { "/b/" };
+        let (merged, added) = merge_path(&current, [b_again, c, c, ""].map(PathBuf::from).to_vec());
+        assert_eq!(added, [PathBuf::from(c)]);
+        assert_eq!(merged, OsString::from(format!("{a}{sep}{b}{sep}{c}")));
+        // Nothing new: the PATH is kept as it is, its trailing separator too.
+        let trailing = OsString::from(format!("{a}{sep}"));
+        let (merged, added) = merge_path(&trailing, vec![PathBuf::from(a)]);
+        assert!(added.is_empty());
+        assert_eq!(merged, trailing);
+        let (merged, _) = merge_path(&trailing, vec![PathBuf::from(c)]);
+        assert_eq!(merged, OsString::from(format!("{a}{sep}{c}")));
+        let (merged, _) = merge_path(OsStr::new(""), vec![PathBuf::from(c)]);
+        assert_eq!(merged, OsString::from(c));
+        if cfg!(windows) {
+            // A folder with `;` is quoted; one with `"` can't be on PATH.
+            let (merged, added) = merge_path(
+                OsStr::new(a),
+                [r"C:\With;Semi", "C:\\Bad\"Quote"]
+                    .map(PathBuf::from)
+                    .to_vec(),
+            );
+            assert_eq!(added, [PathBuf::from(r"C:\With;Semi")]);
+            assert_eq!(merged, OsString::from(format!("{a};\"C:\\With;Semi\"")));
+            assert_eq!(
+                std::env::split_paths(&merged).nth(1),
+                Some(PathBuf::from(r"C:\With;Semi"))
+            );
+        }
+    }
+
+    /// The real registry and `reg.exe` (Windows): every folder read is one Windows would put
+    /// on PATH, and a second refresh adds nothing new.
+    #[cfg(windows)]
+    #[test]
+    fn the_registry_path_is_read() {
+        let t = Instant::now();
+        let folders = user_path_now();
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "took {:?}",
+            t.elapsed()
+        );
+        assert!(
+            folders
+                .iter()
+                .any(|f| f.to_string_lossy().to_lowercase().contains("system32")),
+            "the machine's PATH has System32: {folders:?}"
+        );
+        refresh_path();
+        assert!(refresh_path().is_empty(), "nothing new the second time");
     }
 
     /// Whether process `pid` is still running, asked of the OS's own tools.

@@ -266,6 +266,10 @@ impl Terminal {
             ("TERM".to_owned(), "xterm-256color".to_owned()),
             ("COLORTERM".to_owned(), "truecolor".to_owned()),
         ]);
+        // The folders an install put on PATH since Atoma Code started (`proc::refresh_path`).
+        if let Some(path) = crate::proc::refreshed_path() {
+            env.insert("PATH".to_owned(), path.to_string_lossy().into_owned());
+        }
         env.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
         let options = tty::Options {
             shell: Some(tty::Shell::new(shell.program.clone(), shell.args.clone())),
