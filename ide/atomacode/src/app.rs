@@ -387,10 +387,12 @@ pub struct App {
     /// when an install has been running in a terminal, with the last look for its program.
     install_offer: Option<String>,
     install_watch: Option<(Instant, Instant)>,
-    /// A `PATH` refresh running on its own thread (`proc::refresh_path`), and whether Look
-    /// again on the install sheet asked for it, so its result is said.
-    path_refresh: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
-    looked_by_hand: bool,
+    /// The install sheet's name, title and words, worked out when it opens and after each
+    /// look, not each frame (each needs a few `PATH` scans).
+    install_words: Option<(String, String, InstallWords)>,
+    /// Python's Scripts folders, watched while a `pip` install runs.
+    pip_watch: Option<PipWatch>,
+    path_refresh: PathRefresh,
     /// Whether the window had the focus last frame, and when coming back to it last
     /// refreshed `PATH`.
     path_focus: (bool, Option<Instant>),
@@ -549,8 +551,9 @@ impl App {
             ask_trust: false,
             install_offer: None,
             install_watch: None,
-            path_refresh: None,
-            looked_by_hand: false,
+            install_words: None,
+            pip_watch: None,
+            path_refresh: PathRefresh::default(),
             path_focus: (true, None),
             show_settings: false,
             settings_view: Default::default(),
@@ -4550,14 +4553,20 @@ impl App {
     /// The commands are those of AtomaCode's own list; an installed extension's are not used.
     fn install_sheet_ui(&mut self, ctx: &egui::Context) {
         let Some(name) = self.install_offer.clone() else {
+            self.install_words = None;
             return;
         };
-        let offer = self.install_offer_of(&name);
-        let label = offer.label.clone();
-        let words = install_words(&offer, &|t| crate::proc::find(t).is_some(), &|| {
-            crate::tasks::python_found()
-        });
-        let title = format!("Install the {label} language server?");
+        if self.install_words.as_ref().is_none_or(|(n, ..)| *n != name) {
+            let offer = self.install_offer_of(&name);
+            let words = install_words(&offer, &|t| crate::proc::find(t).is_some(), &|| {
+                crate::tasks::python_found()
+            });
+            let title = format!("Install the {} language server?", offer.label);
+            self.install_words = Some((name.clone(), title, words));
+        }
+        let Some((_, title, words)) = &self.install_words else {
+            return;
+        };
         let buttons: Vec<(&str, PillKind)> = words
             .buttons
             .iter()
@@ -4575,7 +4584,7 @@ impl App {
             ctx,
             "install-sheet",
             "Language server",
-            (&title, &words.body),
+            (title, &words.body),
             &buttons,
             |_| {},
         );
@@ -4585,25 +4594,30 @@ impl App {
         {
             picked = picked.or(Some(0));
         }
-        let Some(choice) = picked.and_then(|i| words.buttons.into_iter().nth(i)) else {
+        let Some(choice) = picked
+            .and_then(|i| words.buttons.get(i))
+            .map(|(_, c)| c.clone())
+        else {
             return;
         };
-        let command = match choice.1 {
+        let (command, pip) = match choice {
             InstallChoice::Open(url) => {
                 ctx.open_url(egui::OpenUrl::new_tab(url));
                 return;
             }
             InstallChoice::LookAgain => {
-                self.looked_by_hand = true;
-                self.start_path_refresh(ctx);
+                self.start_path_refresh(ctx, true);
                 return;
             }
             InstallChoice::Cancel => {
                 self.install_offer = None;
                 return;
             }
-            InstallChoice::Run(command) => command,
+            InstallChoice::Run(command) => (command, None),
+            InstallChoice::Pip(python, command) => (command, Some(python)),
         };
+        let offer = self.install_offer_of(&name);
+        let label = offer.label.clone();
         self.install_offer = None;
         self.show_output = true;
         self.tabs.selected = output::TAB_TERMINAL;
@@ -4613,6 +4627,7 @@ impl App {
                 self.terminals.focus();
                 let now = Instant::now();
                 self.install_watch = Some((now, now));
+                self.pip_watch = pip.map(|python| PipWatch::ask(python, offer.program, ctx));
                 self.set_status(
                     format!(
                         "Installing the {label} language server in the terminal. It starts by itself when that is done."
@@ -4645,16 +4660,21 @@ impl App {
         }
     }
 
-    /// While an install runs in a terminal, reads `PATH` again and looks for the missing
-    /// servers' programs every few seconds; [`App::poll_path_refresh`] starts the ones that
-    /// have arrived. Gives up after 20 minutes.
+    /// While an install runs in a terminal, looks for the missing servers' programs every
+    /// few seconds ([`App::finish_look`] starts the ones that have arrived), reading `PATH`
+    /// again first: each time on Windows (two `reg export` runs), at most every 30 seconds
+    /// elsewhere (a login shell each time). Gives up after 20 minutes.
     fn watch_install(&mut self, ctx: &egui::Context) {
         const EVERY: Duration = Duration::from_secs(3);
+        const REFRESH_EVERY: Duration = Duration::from_secs(if cfg!(windows) { 3 } else { 30 });
         let Some((since, last)) = self.install_watch else {
             return;
         };
         if since.elapsed() > Duration::from_secs(20 * 60) {
             self.install_watch = None;
+            if let Some(pip) = self.pip_watch.take() {
+                self.set_status(pip.given_up(), false);
+            }
             return;
         }
         ctx.request_repaint_after(EVERY);
@@ -4662,15 +4682,21 @@ impl App {
             return;
         }
         self.install_watch = Some((since, Instant::now()));
-        self.start_path_refresh(ctx);
+        if self.path_refresh.recent(REFRESH_EVERY) {
+            self.finish_look(false);
+        } else {
+            self.start_path_refresh(ctx, false);
+        }
     }
 
     /// Reads the user's `PATH` again on its own thread (`proc::refresh_path`), unless a read
-    /// is already running; [`App::poll_path_refresh`] takes the result.
-    fn start_path_refresh(&mut self, ctx: &egui::Context) {
-        if self.path_refresh.is_none() {
-            self.path_refresh = Some(crate::proc::refresh_path_in_background(Some(ctx.clone())));
-        }
+    /// is already running; [`App::poll_path_refresh`] takes the result. `by_hand`: Look again
+    /// asked for it, so the result is said.
+    fn start_path_refresh(&mut self, ctx: &egui::Context, by_hand: bool) {
+        let ctx = ctx.clone();
+        self.path_refresh.start(by_hand, move || {
+            crate::proc::refresh_path_in_background(Some(ctx))
+        });
     }
 
     /// Each frame: when the window gets the focus back (from an installer, say), reads
@@ -4682,43 +4708,37 @@ impl App {
         let due = last.is_none_or(|t| t.elapsed() > Duration::from_secs(30));
         if focused && !was && due {
             self.path_focus.1 = Some(Instant::now());
-            self.start_path_refresh(ctx);
+            self.start_path_refresh(ctx, false);
         }
         self.path_focus.0 = focused;
-        let Some(rx) = &self.path_refresh else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+        if let Some(by_hand) = self.path_refresh.finished() {
+            self.finish_look(by_hand);
         }
-        self.path_refresh = None;
-        let by_hand = std::mem::take(&mut self.looked_by_hand);
+    }
+
+    /// Looks for the missing servers' programs (after a `PATH` refresh or not): the ones
+    /// found start, the install sheet closes when its server is one, and its words are
+    /// worked out again. A pip install's Scripts folder goes on `PATH` first once the
+    /// server is in it.
+    fn finish_look(&mut self, by_hand: bool) {
+        self.install_words = None;
+        let outside = self.pip_watch.as_mut().and_then(|w| w.look());
         let found = self.lsp.look_again();
-        if !found.is_empty() {
-            self.install_watch = None;
-            let offer = self
-                .install_offer
-                .as_deref()
-                .map(|n| self.install_offer_of(n));
-            if offer.is_some_and(|o| found.contains(&o.label)) {
-                self.install_offer = None;
-            }
-            self.set_status(
-                format!("{} is installed: starting it.", found.join(", ")),
-                false,
-            );
-            return;
-        }
-        let Some(offer) = self
+        let offer = self
             .install_offer
             .as_deref()
-            .map(|n| self.install_offer_of(n))
-        else {
-            return;
-        };
-        if by_hand {
-            let status = looked_again_words(&offer, &|t| crate::proc::find(t).is_some());
+            .map(|n| self.install_offer_of(n));
+        let next = after_look(offer.as_ref(), &found, by_hand, outside.as_deref(), &|t| {
+            crate::proc::find(t).is_some()
+        });
+        if !found.is_empty() {
+            self.install_watch = None;
+            self.pip_watch = None;
+        }
+        if next.close_sheet {
+            self.install_offer = None;
+        }
+        if let Some(status) = next.status {
             self.set_status(status, false);
         }
     }
@@ -6710,10 +6730,13 @@ impl InstallOffer {
 }
 
 /// A button of the install sheet.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum InstallChoice {
     /// Types the command into a new terminal tab and watches for the server.
     Run(String),
+    /// [`InstallChoice::Run`] for a `pip` command with this Python, whose Scripts folders are
+    /// watched too ([`PipWatch`]).
+    Pip(&'static str, String),
     /// Opens the page in the browser; the sheet stays open.
     Open(String),
     /// Reads `PATH` again; the sheet stays open and shows what it finds.
@@ -6809,13 +6832,21 @@ fn install_words(
                     "{} -m pip install \"pyright[nodejs]\"",
                     py.unwrap_or("python")
                 );
+                // Install with pip asks that Python where pip puts programs, so the server
+                // is found when that folder is not on PATH ([`PipWatch`]).
+                let folder = if py.is_some() {
+                    "Install with pip runs it in a terminal tab. Atoma Code then finds \
+                     pyright-langserver in Python's Scripts folder, on your PATH or not."
+                } else {
+                    "pip puts pyright-langserver in Python's Scripts folder, which must be on \
+                     your PATH."
+                };
                 body.push_str(&format!(
                     "\n\nOr, without Node.js, with Python's pip (it fetches Node.js for \
-                     pyright):\n\n{pip}\n\npip puts pyright-langserver in Python's Scripts \
-                     folder, which must be on your PATH."
+                     pyright):\n\n{pip}\n\n{folder}"
                 ));
-                if py.is_some() {
-                    buttons.push(("Install with pip".to_owned(), InstallChoice::Run(pip)));
+                if let Some(py) = py {
+                    buttons.push(("Install with pip".to_owned(), InstallChoice::Pip(py, pip)));
                 }
             }
             buttons.extend([look, cancel]);
@@ -6847,6 +6878,171 @@ fn looked_again_words(o: &InstallOffer, on_path: &dyn Fn(&str) -> bool) -> Strin
         ),
         Some(tool) => format!("Looked again: {tool} is still not on your PATH."),
         None => format!("Looked again: {} is still not on your PATH.", o.program),
+    }
+}
+
+/// What a finished look ([`App::finish_look`]) does to the install sheet.
+#[derive(Debug, PartialEq)]
+struct AfterLook {
+    /// The sheet's own server was found.
+    close_sheet: bool,
+    status: Option<String>,
+}
+
+/// What a look that found the servers labelled `found` means, with the install sheet open
+/// for `offer` or not: servers found are said (with `outside`, a folder they were found in
+/// that is not on the user's PATH); else only a Look again (`by_hand`) says what is still
+/// missing, or that the install can run now.
+fn after_look(
+    offer: Option<&InstallOffer>,
+    found: &[String],
+    by_hand: bool,
+    outside: Option<&Path>,
+    on_path: &dyn Fn(&str) -> bool,
+) -> AfterLook {
+    if !found.is_empty() {
+        let mut status = format!("{} is installed: starting it.", found.join(", "));
+        if let Some(folder) = outside {
+            status.push_str(&format!(
+                " Its folder, {}, is not on your PATH: add it there, or Atoma Code won't find \
+                 it next time.",
+                folder.display()
+            ));
+        }
+        return AfterLook {
+            close_sheet: offer.is_some_and(|o| found.contains(&o.label)),
+            status: Some(status),
+        };
+    }
+    AfterLook {
+        close_sheet: false,
+        status: offer
+            .filter(|_| by_hand)
+            .map(|o| looked_again_words(o, on_path)),
+    }
+}
+
+/// A `PATH` refresh on its own thread (`proc::refresh_path`): the read running, whether
+/// Look again asked for it (so its result is said), and when the last one started.
+#[derive(Default)]
+struct PathRefresh {
+    running: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    by_hand: bool,
+    started: Option<Instant>,
+}
+
+impl PathRefresh {
+    /// Starts a read with `read`, unless one is running; `by_hand` marks it, or the running
+    /// one, as asked for by Look again.
+    fn start(
+        &mut self,
+        by_hand: bool,
+        read: impl FnOnce() -> std::sync::mpsc::Receiver<Vec<PathBuf>>,
+    ) {
+        self.by_hand |= by_hand;
+        if self.running.is_none() {
+            self.running = Some(read());
+            self.started = Some(Instant::now());
+        }
+    }
+
+    /// Whether a read started less than `every` ago.
+    fn recent(&self, every: Duration) -> bool {
+        self.started.is_some_and(|t| t.elapsed() < every)
+    }
+
+    /// Once the running read has finished (or its thread died): whether Look again asked
+    /// for it. `None` while it runs, or when none does.
+    fn finished(&mut self) -> Option<bool> {
+        let rx = self.running.as_ref()?;
+        if let Err(std::sync::mpsc::TryRecvError::Empty) = rx.try_recv() {
+            return None;
+        }
+        self.running = None;
+        Some(std::mem::take(&mut self.by_hand))
+    }
+}
+
+/// A `pip` install from the install sheet: the server's program, and the folders that
+/// Python's pip puts programs in ([`crate::tasks::python_scripts`], asked on a thread). A
+/// user install's folder is never on PATH by itself, and python.org's installer leaves
+/// both off PATH when "Add python.exe to PATH" is not ticked (the `py` launcher still
+/// runs it).
+struct PipWatch {
+    program: String,
+    asking: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    folders: Vec<PathBuf>,
+    /// The folder the program arrived in, once it was put on `PATH` for it.
+    added: Option<PathBuf>,
+}
+
+impl PipWatch {
+    /// Asks `python` for its Scripts folders on a thread; `ctx` repaints when it answers.
+    fn ask(python: &'static str, program: String, ctx: &egui::Context) -> PipWatch {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::tasks::python_scripts(python));
+            ctx.request_repaint();
+        });
+        PipWatch {
+            program,
+            asking: Some(rx),
+            folders: Vec::new(),
+            added: None,
+        }
+    }
+
+    /// Takes in Python's answer, and puts on `PATH` the first of its folders the program
+    /// is in, unless it is there already. Returns the folder so added, now or before.
+    fn look(&mut self) -> Option<PathBuf> {
+        if let Some(rx) = &self.asking {
+            match rx.try_recv() {
+                Ok(folders) => {
+                    self.folders = folders;
+                    self.asking = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.asking = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if self.added.is_none() {
+            let pathext = std::env::var_os("PATHEXT");
+            let home = self.folders.iter().find(|f| {
+                std::env::join_paths([f]).is_ok_and(|one| {
+                    crate::proc::find_program(&self.program, Some(&one), pathext.as_deref())
+                        .is_some()
+                })
+            });
+            if let Some(f) = home
+                && !crate::proc::add_to_path(vec![f.clone()]).is_empty()
+            {
+                self.added = Some(f.clone());
+            }
+        }
+        self.added.clone()
+    }
+
+    /// The status when the install watch gives up with the program still missing.
+    fn given_up(&self) -> String {
+        let folders: Vec<String> = self
+            .folders
+            .iter()
+            .map(|f| f.display().to_string())
+            .collect();
+        if folders.is_empty() {
+            format!(
+                "Stopped looking for {}: it is not on your PATH.",
+                self.program
+            )
+        } else {
+            format!(
+                "Stopped looking for {}: it is not on your PATH or in {}. The terminal tab \
+                 shows what pip said.",
+                self.program,
+                folders.join(" or ")
+            )
+        }
     }
 }
 
@@ -7455,7 +7651,15 @@ mod tests {
         );
         assert_eq!(
             w.buttons[1].1,
-            InstallChoice::Run("py -m pip install \"pyright[nodejs]\"".into())
+            InstallChoice::Pip("py", "py -m pip install \"pyright[nodejs]\"".into())
+        );
+        assert!(
+            w.body.ends_with(
+                "Install with pip runs it in a terminal tab. Atoma Code then finds \
+                 pyright-langserver in Python's Scripts folder, on your PATH or not."
+            ),
+            "{}",
+            w.body
         );
         // The other tools, each with its page; only pyright has pip.
         for (name, label, program, command, page, button, words) in [
@@ -7577,6 +7781,133 @@ mod tests {
             looked_again_words(&pyright, &all),
             "Found npm: Run in terminal installs the Python (pyright) language server."
         );
+    }
+
+    /// Look again and the install watch (§4.28, user study item lang-28): a finished `PATH`
+    /// read is taken once; the sheet says what is missing only when Look again asked,
+    /// switches to Run in terminal once the tool is found, and closes when its own server is
+    /// found, in a pip Scripts folder that is not on PATH too.
+    #[test]
+    fn look_again_closes_the_sheet_only_when_its_server_is_found() {
+        use std::sync::mpsc::channel;
+        // The refresh: nothing running, running, finished (once), its thread gone.
+        let mut refresh = PathRefresh::default();
+        assert_eq!(refresh.finished(), None);
+        assert!(!refresh.recent(Duration::from_secs(30)));
+        let (tx, rx) = channel();
+        refresh.start(false, || rx);
+        refresh.start(true, || panic!("one read at a time"));
+        assert!(refresh.recent(Duration::from_secs(30)));
+        assert_eq!(refresh.finished(), None, "still running");
+        tx.send(Vec::new()).unwrap();
+        assert_eq!(refresh.finished(), Some(true), "Look again asked meanwhile");
+        assert_eq!(refresh.finished(), None, "taken once");
+        let (tx, rx) = channel::<Vec<PathBuf>>();
+        refresh.start(false, || rx);
+        drop(tx);
+        assert_eq!(refresh.finished(), Some(false));
+
+        // A made-up tool and server, in folders that are not on PATH yet.
+        let root = std::env::temp_dir().join(format!("atomacode-look-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = |dir: &Path, name: &str| {
+            std::fs::create_dir_all(dir).unwrap();
+            let file = dir.join(if cfg!(windows) {
+                format!("{name}.exe")
+            } else {
+                name.to_owned()
+            });
+            std::fs::write(&file, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        let id = std::process::id();
+        let (tool, server) = (
+            format!("atomacode-look-tool-{id}"),
+            format!("atomacode-look-ls-{id}"),
+        );
+        let offer = InstallOffer {
+            name: "fake".into(),
+            label: "Fake (fake-ls)".into(),
+            program: server.clone(),
+            command: Some(format!("{tool} install fake-ls")),
+            help: None,
+        };
+        let on_path = |t: &str| crate::proc::find(t).is_some();
+        let look = |found: &[String], by_hand, outside: Option<&Path>| {
+            after_look(Some(&offer), found, by_hand, outside, &on_path)
+        };
+        // Nothing yet: Look again says the tool is missing; the watch and the focus don't.
+        assert_eq!(
+            look(&[], true, None),
+            AfterLook {
+                close_sheet: false,
+                status: Some(format!("Looked again: {tool} is still not on your PATH.")),
+            }
+        );
+        assert_eq!(look(&[], false, None).status, None);
+        assert_eq!(
+            after_look(None, &[], true, None, &on_path),
+            AfterLook {
+                close_sheet: false,
+                status: None
+            }
+        );
+        // The tool arrives: the sheet offers to run the install.
+        let tool_dir = root.join("tool");
+        exe(&tool_dir, &tool);
+        assert!(!crate::proc::add_to_path(vec![tool_dir]).is_empty());
+        assert_eq!(
+            look(&[], true, None).status,
+            Some(format!(
+                "Found {tool}: Run in terminal installs the Fake (fake-ls) language server."
+            ))
+        );
+        let words = install_words(&offer, &on_path, &|| None);
+        assert_eq!(words.buttons[0].0, "Run in terminal");
+        // The server arrives in a pip Scripts folder that is not on PATH: it goes on PATH,
+        // the sheet closes and the status says to add the folder.
+        let (none, scripts) = (root.join("Scripts"), root.join("user").join("Scripts"));
+        let (tx, rx) = channel();
+        let mut pip = PipWatch {
+            program: server.clone(),
+            asking: Some(rx),
+            folders: Vec::new(),
+            added: None,
+        };
+        assert_eq!(pip.look(), None, "Python hasn't answered");
+        tx.send(vec![none, scripts.clone()]).unwrap();
+        assert_eq!(pip.look(), None, "not installed yet");
+        assert!(pip.given_up().contains(&scripts.display().to_string()));
+        exe(&scripts, &server);
+        assert!(!on_path(&server));
+        assert_eq!(pip.look().as_deref(), Some(scripts.as_path()));
+        assert!(on_path(&server), "found by every look from now on");
+        assert_eq!(pip.look().as_deref(), Some(scripts.as_path()), "kept");
+        let found = ["Fake (fake-ls)".to_owned()];
+        assert_eq!(
+            look(&found, false, Some(&scripts)),
+            AfterLook {
+                close_sheet: true,
+                status: Some(format!(
+                    "Fake (fake-ls) is installed: starting it. Its folder, {}, is not on your \
+                     PATH: add it there, or Atoma Code won't find it next time.",
+                    scripts.display()
+                )),
+            }
+        );
+        // Another server found: said, and this sheet stays open.
+        assert_eq!(
+            look(&["Other".to_owned()], true, None),
+            AfterLook {
+                close_sheet: false,
+                status: Some("Other is installed: starting it.".into()),
+            }
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The worktree's Remove question (§4.35): it counts what isn't applied, offers Apply

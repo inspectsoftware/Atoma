@@ -293,6 +293,32 @@ pub fn python_found() -> Option<&'static str> {
         .map(|(n, _)| n)
 }
 
+/// The folders `python -m pip install` puts a package's programs in, asked of that Python:
+/// its own `Scripts` (or `bin`) folder, and the one of a user install (pip's choice when it
+/// can't write to the first, which is never on PATH by itself). Blocks up to 10 s: call it
+/// off the UI thread. Empty when the Python can't be run.
+pub fn python_scripts(python: &str) -> Vec<PathBuf> {
+    // `-I`: nothing from the working folder or PYTHON* variables; `-X utf8`: the folders
+    // come out in UTF-8 whatever the code page.
+    const ASK: &str = "import os,sysconfig as s;u=getattr(s,'get_preferred_scheme',None);\
+                       print(s.get_path('scripts'));\
+                       print(s.get_path('scripts',u('user') if u else os.name+'_user'))";
+    let Ok(mut cmd) = crate::proc::command(python) else {
+        return Vec::new();
+    };
+    cmd.args(["-I", "-X", "utf8", "-c", ASK]);
+    crate::proc::capture(cmd, std::time::Duration::from_secs(10))
+        .map(|out| {
+            String::from_utf8_lossy(&out)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The first of the command lines `lines` whose program `find` finds and that is not a
 /// possible stand-in ([`stand_in`]), else the first stand-in found, with where it was found.
 /// A Python installed from the Store is in the stand-in's folder too, so a stand-in is the

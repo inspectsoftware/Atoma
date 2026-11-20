@@ -57,12 +57,13 @@ pub fn refreshed_path() -> Option<OsString> {
 
 /// Reads the user's `PATH` as it is now, as a program started from scratch would get it (on
 /// Windows from the registry, the machine's folders then the user's; elsewhere from the
-/// login shell), and adds the folders AtomaCode's `PATH` lacks at its end, so a program
-/// installed since AtomaCode started is found, and the programs started from then on get
-/// the same `PATH`. Folders already there keep their order. Blocks for a few milliseconds on
-/// Windows (two `reg query` runs, each given up after 5 s) and for the login shell elsewhere
-/// (given up after 10 s): call it off the UI thread ([`refresh_path_in_background`]).
-/// Returns the folders added; none when nothing can be read.
+/// login shell, only after a launch from the desktop), and adds the folders AtomaCode's
+/// `PATH` lacks at its end, so a program installed since AtomaCode started is found, and the
+/// programs started from then on get the same `PATH`. Folders already there keep their
+/// order. Blocks for some tens of milliseconds on Windows (two `reg export` runs, each given
+/// up after 5 s) and for the login shell elsewhere (given up after 10 s): call it off the UI
+/// thread ([`refresh_path_in_background`]). Returns the folders added; none when nothing can
+/// be read.
 pub fn refresh_path() -> Vec<PathBuf> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -128,66 +129,186 @@ fn merge_path(current: &OsStr, folders: Vec<PathBuf>) -> (OsString, Vec<PathBuf>
     (merged, added)
 }
 
+/// The registry keys Windows builds a new program's environment from: the machine's, then
+/// the user's.
+#[cfg(windows)]
+const ENV_KEYS: [&str; 2] = [
+    r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    r"HKCU\Environment",
+];
+
 /// The user's `PATH` folders as Windows would give them to a program started now: the
-/// machine's (`HKLM`), then the user's (`HKCU`), read with `reg query`. A key that can't be
+/// machine's (`HKLM`), then the user's (`HKCU`), read with `reg export`. A key that can't be
 /// read adds nothing.
 #[cfg(windows)]
 fn user_path_now() -> Vec<PathBuf> {
-    const KEYS: [&str; 2] = [
-        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-        r"HKCU\Environment",
-    ];
-    let reg = std::env::var_os("SystemRoot")
-        .map(|r| Path::new(&r).join("System32").join("reg.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("reg.exe"));
-    let env = |name: &str| std::env::var(name).ok();
-    KEYS.iter()
-        .filter_map(|key| {
-            let mut cmd = Command::new(&reg);
-            cmd.args(["query", key, "/v", "Path"]);
-            let out = capture(cmd, Duration::from_secs(5))?;
-            parse_reg_path(&String::from_utf8_lossy(&out))
-        })
-        .flat_map(|(value, expand)| registry_folders(&value, expand, &env))
-        .collect()
+    let [machine, user] = ENV_KEYS.map(reg_export);
+    path_from_registry(&machine, &user, &|name| std::env::var(name).ok())
 }
 
-/// The login shell's `PATH` folders as they are now.
+/// The login shell's `PATH` folders as they are now, after a launch from the desktop only
+/// (when [`LOGIN_ENV`] was read). After a launch from a terminal AtomaCode already has the
+/// user's `PATH`, and an interactive shell started then could take over that terminal.
 #[cfg(not(windows))]
 fn user_path_now() -> Vec<PathBuf> {
+    if LOGIN_ENV.is_none() {
+        return Vec::new();
+    }
     read_login_env()
         .and_then(|env| env.into_iter().find(|(k, _)| k == "PATH"))
         .map(|(_, v)| std::env::split_paths(&v).collect())
         .unwrap_or_default()
 }
 
-/// The `Path` value in `reg query <key> /v Path`'s output, and whether it is a
-/// `REG_EXPAND_SZ` (its `%NAME%`s are expanded) rather than a `REG_SZ`. The value's line is
-/// `    Path    REG_EXPAND_SZ    C:\a;%USERPROFILE%\b`, its columns 4 spaces apart.
+/// A text value of a registry key: its name, its text, and whether it is a `REG_EXPAND_SZ`
+/// (its `%NAME%`s are expanded) rather than a `REG_SZ`.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn parse_reg_path(out: &str) -> Option<(String, bool)> {
-    out.lines().find_map(|line| {
-        let (name, rest) = line.trim().split_once("    ")?;
-        if !name.eq_ignore_ascii_case("path") {
-            return None;
+#[derive(Debug, PartialEq)]
+struct RegValue {
+    name: String,
+    value: String,
+    expand: bool,
+}
+
+/// The text values of registry key `key`, from `reg export`: a file in UTF-16, so a folder
+/// in a non-ASCII user name comes through exactly (`reg query` writes in the console's code
+/// page). The file goes to the temp folder and is deleted at once. Nothing when `reg` fails
+/// or takes over 5 s.
+#[cfg(windows)]
+fn reg_export(key: &str) -> Vec<RegValue> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let reg = std::env::var_os("SystemRoot")
+        .map(|r| Path::new(&r).join("System32").join("reg.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("reg.exe"));
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let file = std::env::temp_dir().join(format!("atomacode-env-{}-{n}.reg", std::process::id()));
+    let mut cmd = Command::new(reg);
+    cmd.arg("export").arg(key).arg(&file).arg("/y");
+    let ran = capture(cmd, Duration::from_secs(5)).is_some();
+    let bytes = std::fs::read(&file);
+    let _ = std::fs::remove_file(&file);
+    match bytes {
+        Ok(b) if ran => utf16_text(&b).map_or_else(Vec::new, |t| parse_reg_export(&t)),
+        _ => Vec::new(),
+    }
+}
+
+/// UTF-16LE bytes (after a byte-order mark or not) as text; `None` when they aren't.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn utf16_text(bytes: &[u8]) -> Option<String> {
+    let bytes = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
+    let (pairs, odd) = bytes.as_chunks::<2>();
+    if !odd.is_empty() {
+        return None;
+    }
+    let units: Vec<u16> = pairs.iter().map(|&p| u16::from_le_bytes(p)).collect();
+    String::from_utf16(&units).ok()
+}
+
+/// The `REG_SZ` and `REG_EXPAND_SZ` values in a `.reg` file's text (`reg export`'s, version
+/// 5): `"Name"="text"` with `\\` and `\"` escaped, and `"Name"=hex(2):43,00,...` (the text's
+/// UTF-16LE bytes, ending in a 0, wrapped onto lines that end in `\`). Other types, and lines
+/// that don't read as one of these, are left out.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_export(text: &str) -> Vec<RegValue> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for raw in text.lines() {
+        if line.is_empty() {
+            line.push_str(raw);
+        } else {
+            line.push_str(raw.trim_start());
         }
-        let rest = rest.trim_start();
-        let (kind, value) = rest.split_once("    ").unwrap_or((rest, ""));
-        let expand = match kind {
-            "REG_EXPAND_SZ" => true,
-            "REG_SZ" => false,
-            _ => return None,
-        };
-        Some((value.to_owned(), expand))
+        if line.ends_with('\\') && line.contains("=hex") {
+            line.pop();
+            continue;
+        }
+        out.extend(parse_reg_line(&line));
+        line.clear();
+    }
+    out
+}
+
+/// One `"Name"=...` line of a `.reg` file ([`parse_reg_export`]).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_reg_line(line: &str) -> Option<RegValue> {
+    // A quoted string's text, and what follows it.
+    fn quoted(s: &str) -> Option<(String, &str)> {
+        let body = s.strip_prefix('"')?;
+        let mut text = String::new();
+        let mut chars = body.char_indices();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '\\' => text.push(chars.next()?.1),
+                '"' => return Some((text, &body[i + 1..])),
+                c => text.push(c),
+            }
+        }
+        None
+    }
+    let (name, rest) = quoted(line)?;
+    let rest = rest.strip_prefix('=')?;
+    if rest.starts_with('"') {
+        let (value, after) = quoted(rest)?;
+        return after.trim().is_empty().then_some(RegValue {
+            name,
+            value,
+            expand: false,
+        });
+    }
+    let bytes = rest
+        .strip_prefix("hex(2):")?
+        .split(',')
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(|b| u8::from_str_radix(b, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    let value = utf16_text(&bytes)?;
+    Some(RegValue {
+        name,
+        value: value.trim_end_matches('\0').to_owned(),
+        expand: true,
     })
+}
+
+/// The `PATH` folders of the machine's `Path` value, then the user's ([`registry_folders`]).
+/// A `%NAME%` is expanded from the user's variables first, then from `process` (AtomaCode's
+/// own environment, which holds the session's `USERNAME`, `APPDATA` and the like), then from
+/// the machine's (whose `USERNAME` is `SYSTEM`). So a variable an installer has just set,
+/// such as nvm-windows' `NVM_HOME` or pnpm's `PNPM_HOME`, is expanded too. A variable's own
+/// value is expanded from `process`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn path_from_registry(
+    machine: &[RegValue],
+    user: &[RegValue],
+    process: &dyn Fn(&str) -> Option<String>,
+) -> Vec<PathBuf> {
+    let named = |values: &[RegValue], name: &str| -> Option<String> {
+        let v = values.iter().find(|v| v.name.eq_ignore_ascii_case(name))?;
+        if v.expand {
+            expand_vars(&v.value, process)
+        } else {
+            Some(v.value.clone())
+        }
+    };
+    let env = |name: &str| {
+        named(user, name)
+            .or_else(|| process(name))
+            .or_else(|| named(machine, name))
+    };
+    [machine, user]
+        .into_iter()
+        .filter_map(|values| values.iter().find(|v| v.name.eq_ignore_ascii_case("path")))
+        .flat_map(|v| registry_folders(&v.value, v.expand, &env))
+        .collect()
 }
 
 /// The folders of a registry `Path` value: split at `;` outside double quotes, quotes
 /// dropped, each one trimmed, `%NAME%` expanded from `env` when `expand`. Left out: empty
-/// entries, those naming a variable `env` doesn't have (Windows would keep the `%NAME%` as
-/// text, a folder that doesn't exist), and those `reg`'s output garbled (`U+FFFD`: `reg`
-/// writes non-ASCII text in the console's code page, not UTF-8).
+/// entries, and those naming a variable `env` doesn't have (Windows would keep the `%NAME%`
+/// as text, a folder that doesn't exist).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn registry_folders(
     value: &str,
@@ -196,21 +317,14 @@ fn registry_folders(
 ) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in split_windows_path(value) {
-        let folders = if expand && entry.contains('%') {
+        if expand && entry.contains('%') {
             // A variable's value can hold several folders.
-            match expand_vars(&entry, env) {
-                Some(e) => split_windows_path(&e),
-                None => continue,
+            if let Some(e) = expand_vars(&entry, env) {
+                out.extend(split_windows_path(&e).into_iter().map(PathBuf::from));
             }
         } else {
-            vec![entry]
-        };
-        out.extend(
-            folders
-                .into_iter()
-                .filter(|f| !f.contains('\u{FFFD}'))
-                .map(PathBuf::from),
-        );
+            out.push(PathBuf::from(entry));
+        }
     }
     out
 }
@@ -261,8 +375,10 @@ fn expand_vars(s: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<String> 
 }
 
 /// Runs `cmd` with no window and returns what it wrote on stdout (at most 4 MB), or `None`
-/// when it can't start or is still running after `limit`; it is killed then.
-fn capture(mut cmd: Command, limit: Duration) -> Option<Vec<u8>> {
+/// when it can't start or is still running after `limit`; it is killed then. Once its
+/// output ends it gets a second to exit (so a file it writes is complete) before it is
+/// killed.
+pub(crate) fn capture(mut cmd: Command, limit: Duration) -> Option<Vec<u8>> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -275,7 +391,7 @@ fn capture(mut cmd: Command, limit: Duration) -> Option<Vec<u8>> {
         let _ = tx.send(buf);
     });
     let buf = rx.recv_timeout(limit).ok()?;
-    drop(p);
+    p.stop(Duration::from_secs(1));
     Some(buf)
 }
 
@@ -860,64 +976,118 @@ mod tests {
         assert!(parse_env(b"no marks", b"__M__").is_none());
     }
 
-    /// `reg query`'s output as Windows 10 writes it (the folders made up).
-    const REG_USER: &str = "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    \
-        %USERPROFILE%\\.cargo\\bin;C:\\Tools; \"C:\\With;Semi\" ;%NOPE%\\gone;;%APPDATA%\\npm;\
-        %MULTI%\r\n\r\n";
-    const REG_MACHINE: &str = "\r\nHKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\\
-        Session Manager\\Environment\r\n    Path    REG_SZ    C:\\Windows\\system32;\
-        %USERPROFILE%\\kept;C:\\Program Files\\nodejs\\\r\n\r\n";
+    /// `text` as `reg export` writes a `REG_EXPAND_SZ`: `hex(2):` and its UTF-16LE bytes with
+    /// a closing 0, wrapped every 12 bytes onto a line that starts with two spaces.
+    fn hex2(text: &str) -> String {
+        let bytes: Vec<String> = text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let lines: Vec<String> = bytes.chunks(12).map(|c| c.join(",")).collect();
+        format!("hex(2):{}", lines.join(",\\\r\n  "))
+    }
+
+    #[test]
+    fn reads_reg_exports_file_exactly() {
+        // As Windows 10 writes it (version 5, UTF-16LE with a byte-order mark), by hand.
+        let text = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Environment]\r\n\
+            \"Jos\"=hex(2):4a,00,6f,00,73,00,e9,00,00,00\r\n\
+            \"Wrapped\"=hex(2):43,00,3a,00,\\\r\n  5c,00,00,00\r\n\
+            \"OneDrive\"=\"C:\\\\Users\\\\u\\\\One \\\"Drive\\\"\"\r\n\
+            \"Empty\"=hex(2):00,00\r\n\
+            \"Count\"=dword:00000001\r\n\
+            \"Lines\"=hex(7):41,00,00,00,00,00\r\n\r\n";
+        let file: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        let value = |name: &str, value: &str, expand| RegValue {
+            name: name.into(),
+            value: value.into(),
+            expand,
+        };
+        assert_eq!(
+            parse_reg_export(&utf16_text(&file).unwrap()),
+            [
+                value("Jos", "José", true),
+                value("Wrapped", "C:\\", true),
+                value("OneDrive", r#"C:\Users\u\One "Drive""#, false),
+                value("Empty", "", true),
+            ]
+        );
+        assert_eq!(utf16_text(&[0x41]), None, "an odd byte");
+        // A long value, wrapped as `reg` wraps it, comes back as it was.
+        let long =
+            r"%NVM_HOME%;C:\Users\Müller\AppData\Local\Programs\Python\Python313\Scripts\;日本";
+        let line = format!("\"Path\"={}\r\n", hex2(long));
+        assert!(line.contains("\\\r\n  "));
+        assert_eq!(parse_reg_export(&line), [value("Path", long, true)]);
+    }
 
     #[test]
     fn reads_the_registry_path_and_expands_its_variables() {
-        let env = |name: &str| match name.to_ascii_uppercase().as_str() {
+        let value = |name: &str, value: &str, expand| RegValue {
+            name: name.into(),
+            value: value.into(),
+            expand,
+        };
+        let process = |name: &str| match name.to_ascii_uppercase().as_str() {
             "USERPROFILE" => Some(r"C:\Users\u".to_owned()),
             "APPDATA" => Some(r"C:\Users\u\AppData\Roaming".to_owned()),
             "MULTI" => Some(r"C:\One;C:\Two".to_owned()),
+            "USERNAME" => Some("u".to_owned()),
             _ => None,
         };
-        let folders = |out: &str| {
-            let (value, expand) = parse_reg_path(out).unwrap();
-            registry_folders(&value, expand, &env)
-        };
-        // REG_EXPAND_SZ: variables expanded, one that isn't set left out, quotes dropped, a
-        // variable's several folders split, empty entries skipped.
+        let machine = [
+            // REG_SZ: taken as written, as Windows does.
+            value(
+                "Path",
+                r"C:\Windows\system32;%USERPROFILE%\kept;C:\Program Files\nodejs\",
+                false,
+            ),
+            value("USERNAME", "SYSTEM", false),
+            value("JAVA_HOME", r"C:\Java", false),
+        ];
+        let user = [
+            // Variables the same installs set (nvm-windows), one expanded itself.
+            value("NVM_HOME", r"%APPDATA%\nvm", true),
+            value("NVM_SYMLINK", r"C:\nvm4w\nodejs", false),
+            value(
+                "PATH",
+                "%NVM_HOME%;%nvm_symlink%;%JAVA_HOME%\\bin;%USERPROFILE%\\.cargo\\bin;\
+                 C:\\Users\\José\\bin; \"C:\\With;Semi\" ;%NOPE%\\gone;;%MULTI%;\
+                 C:\\Users\\%USERNAME%\\x",
+                true,
+            ),
+        ];
+        // The machine's first; the user's variables expanded from the user's, then the
+        // process's (the session's USERNAME, not the machine's SYSTEM), then the machine's;
+        // one that isn't set left out, quotes dropped, a variable's several folders split,
+        // empty entries skipped.
         assert_eq!(
-            folders(REG_USER),
-            [
-                r"C:\Users\u\.cargo\bin",
-                r"C:\Tools",
-                r"C:\With;Semi",
-                r"C:\Users\u\AppData\Roaming\npm",
-                r"C:\One",
-                r"C:\Two",
-            ]
-            .map(PathBuf::from)
-        );
-        // REG_SZ: taken as written, as Windows does.
-        assert_eq!(
-            folders(REG_MACHINE),
+            path_from_registry(&machine, &user, &process),
             [
                 r"C:\Windows\system32",
                 r"%USERPROFILE%\kept",
                 r"C:\Program Files\nodejs\",
+                r"C:\Users\u\AppData\Roaming\nvm",
+                r"C:\nvm4w\nodejs",
+                r"C:\Java\bin",
+                r"C:\Users\u\.cargo\bin",
+                r"C:\Users\José\bin",
+                r"C:\With;Semi",
+                r"C:\One",
+                r"C:\Two",
+                r"C:\Users\u\x",
             ]
             .map(PathBuf::from)
         );
-        // No such value, another value, an empty one, an unknown type.
-        let missing = "ERROR: The system was unable to find the specified registry key or value.";
-        assert_eq!(parse_reg_path(missing), None);
-        assert_eq!(parse_reg_path("    PATHEXT    REG_SZ    .COM;.EXE"), None);
+        // No Path value in a key: nothing from it.
         assert_eq!(
-            parse_reg_path("    Path    REG_SZ    \r\n"),
-            Some((String::new(), false))
-        );
-        assert_eq!(parse_reg_path("    Path    REG_BINARY    00ff"), None);
-        // `reg` writes non-ASCII in the console's code page: a folder it garbled is left out.
-        let garbled = "C:\\Users\\Jos\u{FFFD}\\bin;C:\\ok";
-        assert_eq!(
-            registry_folders(garbled, false, &env),
-            [PathBuf::from(r"C:\ok")]
+            path_from_registry(&[], &user[..2], &process),
+            Vec::<PathBuf>::new()
         );
     }
 
@@ -994,6 +1164,15 @@ mod tests {
         );
         refresh_path();
         assert!(refresh_path().is_empty(), "nothing new the second time");
+        let left = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with(&format!("atomacode-env-{}-", std::process::id()))
+            })
+            .count();
+        assert_eq!(left, 0, "reg export's files are deleted");
     }
 
     /// Whether process `pid` is still running, asked of the OS's own tools.

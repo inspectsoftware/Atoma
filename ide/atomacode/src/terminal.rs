@@ -188,6 +188,16 @@ impl Dimensions for Size {
     }
 }
 
+/// Whether the environment variable `key` is `PATH`: in any case on Windows, where `Path`
+/// and `PATH` are one variable.
+fn is_path_key(key: &str) -> bool {
+    if cfg!(windows) {
+        key.eq_ignore_ascii_case("PATH")
+    } else {
+        key == "PATH"
+    }
+}
+
 fn window_size(s: Size, cell: (f32, f32)) -> WindowSize {
     WindowSize {
         num_lines: s.rows as u16,
@@ -266,8 +276,12 @@ impl Terminal {
             ("TERM".to_owned(), "xterm-256color".to_owned()),
             ("COLORTERM".to_owned(), "truecolor".to_owned()),
         ]);
-        // The folders an install put on PATH since Atoma Code started (`proc::refresh_path`).
-        if let Some(path) = crate::proc::refreshed_path() {
+        // The folders an install put on PATH since Atoma Code started (`proc::refresh_path`),
+        // unless the task sets PATH itself (as `Path` too, on Windows: two spellings would
+        // both reach the shell, and which one wins would depend on the map's order).
+        if let Some(path) = crate::proc::refreshed_path()
+            && !extra.keys().any(|k| is_path_key(k))
+        {
             env.insert("PATH".to_owned(), path.to_string_lossy().into_owned());
         }
         env.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -1298,6 +1312,15 @@ pub fn key_bytes(key: Key, m: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use alacritty_terminal::vte::ansi::Processor;
+
+    /// A task's own `Path` keeps the refreshed `PATH` out of its terminal (one spelling only).
+    #[test]
+    fn a_tasks_own_path_is_the_one_kept() {
+        assert!(is_path_key("PATH"));
+        assert_eq!(is_path_key("Path"), cfg!(windows));
+        assert_eq!(is_path_key("path"), cfg!(windows));
+        assert!(!is_path_key("PATHEXT"));
+    }
 
     /// A terminal grid with no shell, fed bytes directly.
     fn grid(cols: usize, rows: usize, bytes: &[u8]) -> Term<Listener> {
