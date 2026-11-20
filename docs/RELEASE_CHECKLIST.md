@@ -165,7 +165,7 @@ Run it with Claude, Codex, Gemini and one custom ACP command, each logged in.
   - **Use AtomaCode's colours** goes back; uninstalling the theme's extension while it is in use goes back too.
 - [ ] Known language servers (ADR 0020 decision 4). None was run during development, so this is their first real test:
   - with `rust-analyzer` installed (`rustup component add rust-analyzer`), open a `.rs` file in a Cargo project: a `rust-analyzer` chip appears, then diagnostics and completion;
-  - without it (or with only rustup's stub), the same file shows no error and no chip;
+  - without it, or with only rustup's proxy (`rust-analyzer` on `PATH` but the component missing), the same file shows `Rust (rust-analyzer) server not installed`; its sheet offers `rustup component add rust-analyzer`, and after **Run in terminal** the server starts by itself when the install is done (the chip becomes the server's own);
   - `[lsp.rust-analyzer]` with `enabled = false` in the settings: the server does not start;
   - one more server of your choice, for example `typescript-language-server` on a `.ts` file.
 - [ ] Format through a language server (ADR 0021 decision 3), with `rust-analyzer` running: **Format document** on a badly spaced `.rs` file formats it, and one Ctrl+Z brings the old text back. No real server answered this request during development.

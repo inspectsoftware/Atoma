@@ -3,7 +3,7 @@
 //! for the server. Documents sync incrementally in UTF-16 from the edit journal, through a
 //! shadow rope of the text the server knows. Diagnostics are pushed.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -492,6 +492,33 @@ pub enum LspEvent {
     },
     /// A status-bar message; `true` for an error.
     Status(String, bool),
+    /// A known server that was installed in name only answered `initialize`: its label.
+    Arrived(String),
+}
+
+/// Why a known server that exited before it answered `initialize` is left off (user study
+/// item lang-10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeftOff {
+    /// It is there in name only: rustup's proxy said its component is missing. Named as
+    /// missing for its files, so the status bar offers its install.
+    NotInstalled,
+    /// Anything else (a bad config, say): a `couldn't start` chip for its files.
+    CouldntStart,
+}
+
+/// How many of a server's last stderr lines are kept, to say why it couldn't start.
+const STDERR_TAIL: usize = 10;
+
+/// Whether a line a known server wrote on stderr is rustup's proxy saying the program's
+/// component is not installed for the toolchain. rustup 1.29.3 says `error: Unknown binary
+/// 'rust-analyzer.exe' in official toolchain 'stable-x86_64-pc-windows-msvc'.` (measured
+/// here); older versions said `'rust-analyzer' is not installed for the toolchain '...'.`
+/// and `To install, run \`rustup component add rust-analyzer\`` (rustup's test suite).
+fn rustup_says_not_installed(line: &str) -> bool {
+    line.contains("rustup component add")
+        || line.contains("Unknown binary")
+        || line.contains("is not installed for the toolchain")
 }
 
 /// An open document as the server knows it.
@@ -534,10 +561,15 @@ struct Server {
     said_sourcemap: bool,
     /// It answered `initialize` at least once.
     ever_ready: bool,
-    /// A known server that turned out unusable: left off, with no chip.
-    quiet: bool,
-    /// The last line it wrote on stderr since it was started: why it couldn't start.
-    last_stderr: Option<String>,
+    /// A known server that exited before it answered `initialize`: left off, with no
+    /// restarts and no server chip, until a look tries it again ([`Lsp::look_again`]). It
+    /// stays set while that try starts, and goes once `initialize` is answered.
+    left_off: Option<LeftOff>,
+    /// A look asked for it to be tried again: [`Lsp::poll`] starts it.
+    retry: bool,
+    /// The last lines it wrote on stderr since it was started (at most [`STDERR_TAIL`]),
+    /// without empty ones: why it couldn't start.
+    stderr_tail: VecDeque<String>,
     /// Why it stopped (its fix when one is known), for its chip's tooltip.
     last_failure: Option<String>,
 }
@@ -563,8 +595,9 @@ impl Server {
             diagnostics: BTreeMap::new(),
             said_sourcemap: false,
             ever_ready: false,
-            quiet: false,
-            last_stderr: None,
+            left_off: None,
+            retry: false,
+            stderr_tail: VecDeque::new(),
             last_failure: None,
         }
     }
@@ -589,6 +622,11 @@ impl Server {
         out.push(self.log(Level::Error, log));
         out.push(LspEvent::Status(status, true));
         self.last_failure = Some(failure);
+    }
+
+    /// The last line it wrote on stderr since it was started.
+    fn last_stderr(&self) -> Option<String> {
+        self.stderr_tail.back().cloned()
     }
 
     fn log(&self, level: Level, text: impl Into<String>) -> LspEvent {
@@ -628,7 +666,7 @@ impl Server {
         self.docs.clear();
         self.watchers.clear();
         self.progress.clear();
-        self.last_stderr = None;
+        self.stderr_tail.clear();
         self.last_failure = None;
         match connect(&self.spec, &self.root) {
             Ok(c) => self.conn = Some(c),
@@ -812,6 +850,10 @@ impl Server {
                     self.initialized = true;
                     self.ever_ready = true;
                     self.state = ServerState::Ready;
+                    // Tried again after an install, and there now.
+                    if self.left_off.take() == Some(LeftOff::NotInstalled) {
+                        out.push(LspEvent::Arrived(self.spec.label.clone()));
+                    }
                 }
             }
             // A request from the server: always answered in this frame.
@@ -1106,7 +1148,10 @@ impl Server {
         }
         for line in stderr {
             if !line.trim().is_empty() {
-                self.last_stderr = Some(line.trim().to_owned());
+                if self.stderr_tail.len() == STDERR_TAIL {
+                    self.stderr_tail.pop_front();
+                }
+                self.stderr_tail.push_back(line.trim().to_owned());
             }
             out.push(self.log(Level::Info, line));
         }
@@ -1129,19 +1174,51 @@ impl Server {
             std::thread::spawn(move || c.stop(Duration::from_secs(1)));
         }
         self.diagnostics.clear();
-        // A known server (ADR 0020 decision 4) that never answered `initialize` is installed
-        // in name only: a rustup proxy without its component, say. One row in its channel,
-        // then it is left off, with no restarts and no chip. When it said why on stderr,
-        // its last line is shown in the status bar too.
+        // A known server (ADR 0020 decision 4, amended 2026-11-20) that never answered
+        // `initialize` is left off, with no restarts and no server chip, until a look tries
+        // it again. rustup's proxy saying its component is missing makes it not installed:
+        // named as missing, so the status bar offers its install. Anything else gets a
+        // `couldn't start` chip, its last stderr lines kept in its channel at Warn, and its
+        // last line in the status bar. A try that fails the same way says it only at Info.
         if self.spec.optional && !self.ever_ready {
             self.state = ServerState::Stopped;
-            self.quiet = true;
-            let label = &self.spec.label;
+            let kind = if self
+                .stderr_tail
+                .iter()
+                .any(|l| rustup_says_not_installed(l))
+            {
+                LeftOff::NotInstalled
+            } else {
+                LeftOff::CouldntStart
+            };
+            let again = self.left_off.replace(kind) == Some(kind);
+            let label = self.spec.label.clone();
+            if again {
+                out.push(self.log(
+                    Level::Info,
+                    format!("{label} exited before it started again ({status})."),
+                ));
+                return;
+            }
+            let why = match kind {
+                LeftOff::NotInstalled => "it is not installed",
+                LeftOff::CouldntStart => "so it is left off",
+            };
+            let said = if self.stderr_tail.is_empty() {
+                ""
+            } else {
+                " It said:"
+            };
             out.push(self.log(
                 Level::Warn,
-                format!("{label} exited before it started ({status}), so it is left off."),
+                format!("{label} exited before it started ({status}): {why}.{said}"),
             ));
-            if let Some(line) = self.last_stderr.clone() {
+            for line in &self.stderr_tail {
+                out.push(self.log(Level::Warn, line.clone()));
+            }
+            if kind == LeftOff::CouldntStart
+                && let Some(line) = self.last_stderr()
+            {
                 self.failed_to_start(&line, out);
             }
             return;
@@ -1158,10 +1235,9 @@ impl Server {
                 format!("{label} language server exited ({status}). It stays off after {MAX_CRASHES} crashes in a minute."),
             ));
             let said = self
-                .last_stderr
-                .as_ref()
+                .last_stderr()
                 .map_or_else(String::new, |l| format!(" It said: {l}"));
-            self.last_failure = self.last_stderr.clone();
+            self.last_failure = self.last_stderr();
             out.push(LspEvent::Status(
                 format!("{label} language server stopped. See Output › {label}.{said}"),
                 true,
@@ -1474,6 +1550,11 @@ impl Lsp {
     /// Takes in what every server sent.
     pub fn poll(&mut self, out: &mut Vec<LspEvent>) {
         for s in &mut self.servers {
+            // A left-off server a look asked to try again.
+            if std::mem::take(&mut s.retry) && s.conn.is_none() {
+                s.state = ServerState::Starting;
+                s.start(&mut self.connect, out);
+            }
             s.poll(&mut self.connect, out);
         }
     }
@@ -1517,10 +1598,29 @@ impl Lsp {
     }
 
     /// The known server for `path` that was looked for and is not installed (ADR 0020
-    /// decision 4): the status bar says so by its label and offers its install.
+    /// decision 4): the status bar says so by its label and offers its install. That is
+    /// one whose program is not on `PATH`, or one there in name only (a rustup proxy
+    /// without its component), until it answers `initialize`.
     pub fn missing(&self, path: &Path) -> Option<&ServerSpec> {
         let spec = &self.settings.servers[self.spec_for(path)?];
-        (spec.optional && self.absent.contains(&spec.name)).then_some(spec)
+        let in_name_only = || {
+            self.servers
+                .iter()
+                .any(|s| s.spec.name == spec.name && s.left_off == Some(LeftOff::NotInstalled))
+        };
+        (spec.optional && (self.absent.contains(&spec.name) || in_name_only())).then_some(spec)
+    }
+
+    /// The known server for `path` that exited before it answered `initialize` for another
+    /// reason than not being installed, and the last line it wrote on stderr: the status
+    /// bar says it couldn't start, and a click shows its Output channel.
+    pub fn couldnt_start(&self, path: &Path) -> Option<(&ServerSpec, Option<String>)> {
+        let spec = &self.settings.servers[self.spec_for(path)?];
+        let s = self
+            .servers
+            .iter()
+            .find(|s| s.spec.name == spec.name && s.left_off == Some(LeftOff::CouldntStart))?;
+        Some((spec, s.last_stderr()))
     }
 
     /// The server for `path` that waits for the folder to be trusted (ADR 0007, amended
@@ -1538,8 +1638,15 @@ impl Lsp {
     }
 
     /// Looks again for the known servers that were missing, after an install. Returns the
-    /// labels of those found now; their files get their server at the next sync.
+    /// labels of those found now; their files get their server at the next sync. The ones
+    /// left off after they exited before `initialize` are tried again at the next poll
+    /// (and are not in the list: [`LspEvent::Arrived`] says when one starts).
     pub fn look_again(&mut self) -> Vec<String> {
+        for s in &mut self.servers {
+            if s.left_off.is_some() && s.conn.is_none() {
+                s.retry = true;
+            }
+        }
         let found: Vec<&ServerSpec> = self
             .settings
             .servers
@@ -1559,7 +1666,7 @@ impl Lsp {
     pub fn chips(&self) -> Vec<Chip> {
         self.servers
             .iter()
-            .filter(|s| !s.quiet)
+            .filter(|s| s.left_off.is_none())
             .map(|s| Chip {
                 label: s.spec.label.clone(),
                 state: s.state.clone(),
@@ -2344,9 +2451,9 @@ pub(crate) mod tests {
     }
 
     /// A known server (ADR 0020 decision 4) is left alone when it isn't installed, and
-    /// left off quietly when it exits before it starts.
+    /// left off with no server chip when it exits before it starts.
     #[test]
-    fn a_known_server_that_is_missing_or_unusable_stays_quiet() {
+    fn a_known_server_that_is_missing_or_exits_at_once_gets_no_server_chip() {
         let root = temp_folder("optional");
         let (e, _) = open(&root, "C.luau", "x\n");
         let starts: Arc<Mutex<usize>> = Arc::default();
@@ -2394,10 +2501,13 @@ pub(crate) mod tests {
         assert_eq!(lsp.missing(&root.join("notes.txt")), None);
         assert!(lsp.look_again().is_empty());
         assert_eq!(lsp.missing(&file).map(|s| s.name.as_str()), Some("known"));
-        // Installed in name only (`cargo` is on PATH here): it starts once, says so in its
-        // channel, and gets no chip, no error and no restart.
+        // On PATH (`cargo` is, here), but it exits at once and says nothing: it starts once,
+        // says so in its channel, gets no server chip, no error and no restart, and is
+        // named as one that couldn't start, for its files.
         lsp.set_settings(known("cargo"));
-        let out = pump(&mut lsp, &e, |l| l.servers.iter().any(|s| s.quiet));
+        let out = pump(&mut lsp, &e, |l| {
+            l.servers.iter().any(|s| s.left_off.is_some())
+        });
         assert!(lsp.chips().is_empty());
         assert!(out.iter().any(|ev| matches!(
             ev,
@@ -2407,6 +2517,9 @@ pub(crate) mod tests {
         let more = pump(&mut lsp, &e, |_| true);
         assert!(more.is_empty(), "{more:?}");
         assert_eq!(*starts.lock().unwrap(), 1);
+        let (spec, last) = lsp.couldnt_start(&file).expect("couldn't start");
+        assert_eq!((spec.name.as_str(), last), ("known", None));
+        assert_eq!(lsp.couldnt_start(&root.join("notes.txt")), None);
         // After an install the program is there: a look finds it, and it is missing no more.
         // (`cargo` stands in for a server that has just been installed.)
         assert_eq!(
@@ -2419,6 +2532,217 @@ pub(crate) mod tests {
         assert_eq!(lsp.look_again(), ["Known"], "by its label");
         assert_eq!(lsp.missing(&file), None);
         assert!(lsp.look_again().is_empty());
+    }
+
+    /// rustup's proxy for rust-analyzer with its component missing (user study item
+    /// lang-10): the server is named as not installed, so the status bar offers its
+    /// install, and a look tries it again until it starts. Another reason to exit is a
+    /// `couldn't start`; a server that is turned off gets neither.
+    #[test]
+    fn a_rustup_proxy_without_its_component_is_not_installed() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        /// What rustup 1.29.3's proxy wrote here for `rust-analyzer --version`, with the
+        /// component missing (measured, 2026-11-20).
+        const RUSTUP_1_29: &str = "error: Unknown binary 'rust-analyzer.exe' in official toolchain 'stable-x86_64-pc-windows-msvc'.";
+        let root = temp_folder("rustup-proxy");
+        let (e, file) = open(&root, "main.rs", "fn main() {}\n");
+        let spec = ServerSpec {
+            name: "rust-analyzer".into(),
+            label: "Rust (rust-analyzer)".into(),
+            // On PATH here, standing in for the proxy.
+            command: "cargo".into(),
+            args: vec![],
+            extensions: vec!["rs".into()],
+            comment: None,
+            settings: Value::Null,
+            section: None,
+            ids: vec![],
+            optional: true,
+            waits: false,
+            definitions_missing: false,
+        };
+        let settings = LspSettings {
+            servers: vec![spec],
+            max_lines: 1_000,
+            off: Vec::new(),
+        };
+        // Older rustups' words, the default toolchain's and a nightly's, as rustup's test
+        // suite has them (tests/suite/cli_misc.rs, `run_rls_when_not_installed*`, with
+        // rust-analyzer for rls; not run here); then each line alone.
+        let variants: [&[&str]; 5] = [
+            &[RUSTUP_1_29],
+            &[
+                "error: 'rust-analyzer.exe' is not installed for the toolchain 'stable-x86_64-pc-windows-msvc'.",
+                "To install, run `rustup component add rust-analyzer`",
+            ],
+            &[
+                "error: 'rust-analyzer.exe' is not installed for the toolchain 'nightly-x86_64-pc-windows-msvc'.",
+                "To install, run `rustup component add --toolchain nightly-x86_64-pc-windows-msvc rust-analyzer`",
+            ],
+            &["error: 'rust-analyzer' is not installed for the toolchain 'stable'."],
+            &[
+                "info: syncing",
+                "To install, run `rustup component add rust-analyzer`",
+            ],
+        ];
+        for lines in variants {
+            let words: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+            let starts: Arc<Mutex<usize>> = Arc::default();
+            let installed = Arc::new(AtomicBool::new(false));
+            let (n, there) = (starts.clone(), installed.clone());
+            let mut lsp = Lsp::new(None);
+            lsp.connect = Box::new(move |_, _| {
+                *n.lock().unwrap() += 1;
+                if there.load(Ordering::SeqCst) {
+                    let (server_r, client_w) = std::io::pipe().unwrap();
+                    let (client_r, server_w) = std::io::pipe().unwrap();
+                    fake_server(server_r, server_w, Arc::default(), false, 2);
+                    return Ok(Connection::over(client_r, client_w, None));
+                }
+                // Writes rustup's words on stderr and exits.
+                let (_, client_w) = std::io::pipe().unwrap();
+                let (client_r, _) = std::io::pipe().unwrap();
+                let mut c = Connection::over(client_r, client_w, None);
+                let (tx, rx) = std::sync::mpsc::channel();
+                for l in &words {
+                    tx.send(l.clone()).unwrap();
+                }
+                c.stderr = rx;
+                Ok(c)
+            });
+            lsp.set_settings(settings.clone());
+            lsp.set_folder(Some(root.clone()));
+            let out = pump(&mut lsp, &e, |l| {
+                l.servers.iter().any(|s| s.left_off.is_some())
+            });
+            let missing = lsp.missing(&file).map(|s| s.name.as_str());
+            assert_eq!(missing, Some("rust-analyzer"), "{lines:?}");
+            assert!(lsp.couldnt_start(&file).is_none(), "{lines:?}");
+            assert!(lsp.chips().is_empty(), "no server chip");
+            // Said in its channel, its words kept at Warn; no error in the status bar.
+            assert!(out.iter().any(|ev| matches!(
+                ev,
+                LspEvent::Log { level: Level::Warn, text, .. } if text.contains("it is not installed")
+            )));
+            let last = *lines.last().unwrap();
+            assert!(out.iter().any(|ev| matches!(
+                ev,
+                LspEvent::Log { level: Level::Warn, text, .. } if text == last
+            )));
+            assert!(
+                !out.iter().any(|ev| matches!(ev, LspEvent::Status(..))),
+                "{out:?}"
+            );
+            // No restarts by itself.
+            assert!(pump(&mut lsp, &e, |_| true).is_empty());
+            assert_eq!(*starts.lock().unwrap(), 1);
+            // A look tries it again (not as found: it hasn't started yet); still not
+            // installed, it says so once more at Info only, and stays missing.
+            assert!(lsp.look_again().is_empty());
+            let out = pump(&mut lsp, &e, |_| *starts.lock().unwrap() == 2);
+            let out2 = pump(&mut lsp, &e, |l| {
+                l.servers.iter().all(|s| s.conn.is_none() && !s.retry)
+            });
+            let out: Vec<LspEvent> = out.into_iter().chain(out2).collect();
+            assert!(
+                !out.iter().any(|ev| matches!(
+                    ev,
+                    LspEvent::Log {
+                        level: Level::Warn,
+                        ..
+                    } | LspEvent::Status(..)
+                )),
+                "{out:?}"
+            );
+            assert!(out.iter().any(|ev| matches!(
+                ev,
+                LspEvent::Log { level: Level::Info, text, .. } if text.contains("again")
+            )));
+            assert_eq!(
+                lsp.missing(&file).map(|s| s.name.as_str()),
+                Some("rust-analyzer")
+            );
+            // Installed now: the next look starts it, it is missing no more, it has its
+            // chip, and the app is told it arrived.
+            installed.store(true, Ordering::SeqCst);
+            lsp.look_again();
+            let out = pump(&mut lsp, &e, |l| {
+                l.chips()
+                    .first()
+                    .is_some_and(|c| c.state == ServerState::Ready)
+            });
+            assert!(
+                out.iter()
+                    .any(|ev| *ev == LspEvent::Arrived("Rust (rust-analyzer)".into())),
+                "{out:?}"
+            );
+            assert_eq!(lsp.missing(&file), None);
+            assert!(lsp.couldnt_start(&file).is_none());
+            assert_eq!(*starts.lock().unwrap(), 3);
+            lsp.shutdown();
+        }
+
+        // Other words on stderr (a bad config, say): couldn't start, with its last line in
+        // the status bar and its lines kept at Warn; never offered as an install.
+        let mut lsp = Lsp::new(None);
+        let starts: Arc<Mutex<usize>> = Arc::default();
+        let n = starts.clone();
+        lsp.connect = Box::new(move |_, _| {
+            *n.lock().unwrap() += 1;
+            let (_, client_w) = std::io::pipe().unwrap();
+            let (client_r, _) = std::io::pipe().unwrap();
+            let mut c = Connection::over(client_r, client_w, None);
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send("Failed to load workspaces".to_owned()).unwrap();
+            tx.send("error: invalid config: unknown field `cargo.foo`".to_owned())
+                .unwrap();
+            c.stderr = rx;
+            Ok(c)
+        });
+        lsp.set_settings(settings.clone());
+        lsp.set_folder(Some(root.clone()));
+        let out = pump(&mut lsp, &e, |l| {
+            l.servers.iter().any(|s| s.left_off.is_some())
+        });
+        assert_eq!(lsp.missing(&file), None, "no install offer");
+        let (spec, last) = lsp.couldnt_start(&file).expect("couldn't start");
+        assert_eq!(spec.label, "Rust (rust-analyzer)");
+        assert_eq!(
+            last.as_deref(),
+            Some("error: invalid config: unknown field `cargo.foo`")
+        );
+        assert!(lsp.chips().is_empty());
+        for want in [
+            "Failed to load workspaces",
+            "error: invalid config: unknown field `cargo.foo`",
+        ] {
+            assert!(out.iter().any(|ev| matches!(
+                ev,
+                LspEvent::Log { level: Level::Warn, text, .. } if text == want
+            )));
+        }
+        assert!(out.iter().any(|ev| matches!(
+            ev,
+            LspEvent::Status(t, true) if t.ends_with("unknown field `cargo.foo`")
+        )));
+        // A look tries it again too.
+        lsp.look_again();
+        pump(&mut lsp, &e, |_| *starts.lock().unwrap() == 2);
+        lsp.shutdown();
+
+        // Turned off (`enabled = false` leaves it out of the servers): nothing at all.
+        lsp.set_settings(LspSettings {
+            servers: Vec::new(),
+            max_lines: 1_000,
+            off: vec!["rust-analyzer".into()],
+        });
+        let out = pump(&mut lsp, &e, |_| true);
+        assert!(out.is_empty(), "{out:?}");
+        assert_eq!(lsp.missing(&file), None);
+        assert!(lsp.couldnt_start(&file).is_none());
+        assert!(lsp.chips().is_empty());
+        assert!(!rustup_says_not_installed("error: invalid config"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A server installed into a folder that went on `PATH` after Atoma Code started is
@@ -2531,7 +2855,9 @@ pub(crate) mod tests {
         });
         lsp.set_settings(settings("cargo"));
         lsp.set_folder(Some(root.clone()));
-        let out = pump(&mut lsp, &e, |l| l.servers.iter().any(|s| s.quiet));
+        let out = pump(&mut lsp, &e, |l| {
+            l.servers.iter().any(|s| s.left_off.is_some())
+        });
         // The status bar gives only the fix, its command first, so a status cut at the
         // default window size (about 65 characters) still shows the command; the channel
         // gives the server's words too.

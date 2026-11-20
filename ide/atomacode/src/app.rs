@@ -1016,6 +1016,24 @@ impl App {
                     text,
                 } => self.program_log(&server, level, text),
                 LspEvent::Status(text, error) => self.set_status(text, error),
+                // A server that was there in name only started after an install: as if a
+                // look had found it, so the install watch stops and its sheet closes.
+                LspEvent::Arrived(label) => {
+                    let offer = self
+                        .install_offer
+                        .as_deref()
+                        .map(|n| self.install_offer_of(n));
+                    let next = after_look(offer.as_ref(), &[label], false, None, &|_| true);
+                    self.install_watch = None;
+                    self.pip_watch = None;
+                    self.install_words = None;
+                    if next.close_sheet {
+                        self.install_offer = None;
+                    }
+                    if let Some(status) = next.status {
+                        self.set_status(status, false);
+                    }
+                }
             }
         }
     }
@@ -4036,13 +4054,41 @@ impl App {
                             }
                         }
                     } else {
-                        self.show_output = true;
-                        self.tabs.selected = output::TAB_OUTPUT;
-                        if let Some(i) = self.program_logs.iter().position(|o| o.name == chip.label)
-                        {
-                            self.channel = i + 2;
-                        }
+                        self.show_channel(&chip.label);
                     }
+                }
+            }
+            // A known server that exited before it started, not for want of an install (a
+            // bad config, say; user study item lang-10): said for the file on screen, with
+            // its last words in its Output channel one click away.
+            let couldnt = self
+                .editors
+                .active_path()
+                .and_then(|p| self.lsp.couldnt_start(p))
+                .map(|(s, last)| (s.label.clone(), last));
+            if let Some((label, last)) = couldnt {
+                let style = ChipStyle {
+                    fill: theme::WARN_WASH(),
+                    border: theme::WARN_LINE(),
+                    text: theme::WARN(),
+                    hover_fill: Some(theme::BG_RAISED()),
+                };
+                let glyph = ChipGlyph::Dot(theme::WARN());
+                let text = format!("{label} couldn't start");
+                let tip = match last {
+                    Some(l) => format!(
+                        "It exited before it started. It said: {l}\nClick to show its Output."
+                    ),
+                    None => {
+                        "It exited before it started, and said nothing.\nClick to show its Output."
+                            .to_owned()
+                    }
+                };
+                if paint::chip(ui, 18.0, style, glyph, &text, Sense::click(), None)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    self.show_channel(&label);
                 }
             }
             // A known server that is not installed, for the file on screen (ADR 0020
@@ -4636,6 +4682,15 @@ impl App {
                 );
             }
             Err(e) => self.set_status(e, true),
+        }
+    }
+
+    /// Shows the Output channel of the program named `label` (a language server's label).
+    fn show_channel(&mut self, label: &str) {
+        self.show_output = true;
+        self.tabs.selected = output::TAB_OUTPUT;
+        if let Some(i) = self.program_logs.iter().position(|o| o.name == label) {
+            self.channel = i + 2;
         }
     }
 
