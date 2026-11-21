@@ -1063,18 +1063,39 @@ impl Intel {
             return false;
         }
         // The file's own indentation, so a server with no style file keeps it.
-        let unit = crate::editing::indent_unit(b.text.rope());
+        let rope = b.text.rope();
+        let unit = crate::editing::indent_unit(rope);
+        let last = rope.len_chars().checked_sub(1).map(|i| rope.char(i));
         let params = json!({
             "textDocument": {"uri": path_to_uri(&b.path)},
             "options": {
                 "tabSize": if unit == "\t" { 4 } else { unit.len() },
                 "insertSpaces": unit != "\t",
+                // Kept: the HTML, CSS and JSON servers drop a final line break without it.
+                "insertFinalNewline": matches!(last, Some('\n' | '\r')),
             },
         });
         self.format_asked = lsp
             .request(b, "textDocument/formatting", params)
             .map(|id| (id, b.path.clone(), b.text.revision()));
         self.format_asked.is_some()
+    }
+
+    /// The server's formatting of `path` is asked and not answered yet.
+    pub fn format_waiting(&self, path: &Path) -> bool {
+        self.format_asked
+            .as_ref()
+            .is_some_and(|(_, p, _)| p == path)
+    }
+
+    /// The asked formatting is no longer wanted (format on save stopped waiting for it). Its
+    /// server, for the status bar, when one was asked.
+    pub fn cancel_format(&mut self, lsp: &mut Lsp) -> Option<String> {
+        let (id, _, _) = self.format_asked.take()?;
+        lsp.cancel(&id);
+        let names = lsp.names();
+        let label = names.into_iter().find(|(name, _)| name == id.server());
+        Some(label.map_or_else(|| id.server().to_owned(), |(_, l)| l))
     }
 
     /// Ctrl+.: asks for the code actions at the caret; the menu opens with the answer.
@@ -3253,6 +3274,82 @@ mod tests {
             matches!(&events[0], IntelEvent::Status(t, false) if t.starts_with("F.luau changed")),
         );
         assert_eq!(e.bufs[0].text.text(), "local  x = 1\nlocal y = 2\n");
+    }
+
+    /// The real HTML, CSS and JSON servers format only with `provideFormatter` (user study
+    /// item lang-05). `ATOMACODE_LANGSERVERS_BIN` is the folder holding
+    /// vscode-langservers-extracted's programs (`npm install --prefix <dir>
+    /// vscode-langservers-extracted` puts them in `<dir>/node_modules/.bin`):
+    /// `cargo test -p atomacode real_html_css_json -- --ignored`
+    #[test]
+    #[ignore]
+    fn real_html_css_json_servers_format_with_provide_formatter() {
+        let bin = PathBuf::from(std::env::var("ATOMACODE_LANGSERVERS_BIN").unwrap());
+        let ctx = egui::Context::default();
+        let all = crate::ext::builtin();
+        let list = all
+            .iter()
+            .find(|e| e.id == "atomacode.language-servers")
+            .unwrap();
+        let cases = [
+            ("html", "a.html", "<div><p>hi</p></div>\n"),
+            ("css", "a.css", "a{color:red}\n"),
+            ("json", "a.json", "{\"a\":1}\n"),
+        ];
+        for (name, file, text) in cases {
+            for with_option in [false, true] {
+                let p = list.programs.iter().find(|p| p.name == name).unwrap();
+                let id = file.rsplit('.').next().unwrap().to_owned();
+                let mut spec =
+                    crate::lsp::ServerSpec::of_extension(list, p, vec![(id.clone(), id)], true);
+                let exe = format!(
+                    "{}{}",
+                    spec.command,
+                    if cfg!(windows) { ".cmd" } else { "" }
+                );
+                spec.command = bin.join(exe).display().to_string();
+                spec.optional = false;
+                if !with_option {
+                    spec.init_options = Value::Null;
+                }
+                let root = temp_folder(&format!("real-{name}-{with_option}"));
+                let (mut e, _) = open(&root, file, text);
+                let mut lsp = Lsp::new(None);
+                lsp.set_settings(crate::lsp::LspSettings {
+                    servers: vec![spec],
+                    max_lines: 1_000,
+                    off: Vec::new(),
+                });
+                lsp.set_folder(Some(root.clone()));
+                let mut intel = Intel::default();
+                until(|| {
+                    frame(&ctx, &mut intel, &mut lsp, &mut e);
+                    lsp.capabilities(&e.bufs[0].path).is_some()
+                });
+                let asked = intel.format(&mut lsp, &e);
+                assert_eq!(asked, with_option, "{name}: formatting offered");
+                if asked {
+                    let mut events = Vec::new();
+                    until(|| {
+                        events.extend(frame(&ctx, &mut intel, &mut lsp, &mut e));
+                        !intel.format_waiting(&e.bufs[0].path)
+                    });
+                    for ev in events {
+                        if let IntelEvent::Edit { files, .. } = ev {
+                            assert!(apply_edits(&mut e, &files).is_empty());
+                        }
+                    }
+                    let after = e.bufs[0].text.text();
+                    eprintln!("{name}: {text:?} -> {after:?}");
+                    assert_ne!(after, text, "{name}: formatted");
+                    assert!(
+                        after.ends_with('\n'),
+                        "{name}: the final line break is kept"
+                    );
+                }
+                lsp.shutdown();
+            }
+        }
     }
 
     #[test]

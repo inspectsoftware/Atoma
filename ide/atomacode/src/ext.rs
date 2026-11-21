@@ -385,6 +385,8 @@ pub struct Program {
     /// A server's `workspace/configuration` answer and the section it is given for.
     pub settings: serde_json::Value,
     pub section: Option<String>,
+    /// A server's `initializationOptions`, sent in its `initialize` request; null sends none.
+    pub init_options: serde_json::Value,
     /// How to get the program when it is missing: a command line for a terminal, and a
     /// sentence for when there is no such command. AtomaCode offers them only for its own
     /// list of known servers (ADR 0020 decision 4): an installed extension's are not used.
@@ -788,6 +790,7 @@ struct RawProgram {
     extensions: std::collections::BTreeMap<String, String>,
     settings: serde_json::Value,
     settings_section: Option<String>,
+    initialization_options: serde_json::Value,
     install: Option<String>,
     install_help: Option<String>,
     runs_project_code: Option<bool>,
@@ -1161,6 +1164,7 @@ fn program(kind: ProgramKind, raw: RawProgram) -> Result<Program, String> {
         languages: raw.languages,
         settings: raw.settings,
         section: raw.settings_section,
+        init_options: raw.initialization_options,
         install: raw.install.filter(|c| !c.trim().is_empty()),
         install_help: raw.install_help.filter(|c| !c.trim().is_empty()),
         runs_project_code: raw.runs_project_code.unwrap_or(false),

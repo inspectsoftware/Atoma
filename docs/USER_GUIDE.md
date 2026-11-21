@@ -88,6 +88,7 @@ command = "vscode-json-language-server"
 args = ["--stdio"]
 extensions = ["json"]
 comment = "//"          # the line comment Ctrl+/ uses for these files
+initialization_options = { provideFormatter = true }   # sent when it starts; this one formats only with it
 ```
 
 **Very long lines** (a minified file, a one-line log, a hex dump) open, scroll and edit like any other. On a line over 10,000 characters every character takes the width of one: a tab is one space wide, Chinese, Japanese or Korean text and emoji are drawn shrunk to that width, and an accent written as a separate character leaves a gap after its letter. With wrap on, such a line breaks after a fixed number of characters, not between words. A line over 20,000 bytes is shown without colours.
@@ -178,7 +179,8 @@ Atoma Code knows 13 common language servers and starts one when you open a file 
 - To use another server, or other arguments, add `[lsp.<name>]` to the settings, as shown above. It replaces the known server of that name.
 - To turn a known server off: `[lsp.rust-analyzer]` with `enabled = false`.
 - An extension can also name a language server or a formatter. Atoma Code runs such a program only after you choose **Allow** under that extension in the Extensions view, where its whole command line is shown.
-- **Format document** (Edit menu) uses the language server's own formatting when no formatter is named for the file: for example rustfmt through `rust-analyzer`, or gofmt through `gopls`.
+- **Format document** (Edit menu) uses the language server's own formatting when no formatter is named for the file: for example rustfmt through `rust-analyzer`, gofmt through `gopls`, or the JSON, HTML and CSS servers' own.
+- **Format on save** (Settings, Saving; `[format] on_save = true`) formats the file before each Ctrl+S: with StyLua for Luau, the formatter an extension names, or else the file's language server. Ctrl+S then saves once the server's changes are in. A server that takes longer than 1.5 seconds doesn't hold the save up: the file is saved as it is, and the status bar says `Saved without formatting: {server} didn't answer in time.` If you type while it waits, the file is saved as it is on screen, unformatted. Auto-save and Save all never format.
 
 Problems with an extension are listed in **Output › Atoma Code**. An extension marked `Has code that Atoma Code doesn't run` still gives its languages and grammars.
 

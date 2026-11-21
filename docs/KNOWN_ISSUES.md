@@ -90,10 +90,12 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
     - The word list doesn't change while it is open: a word typed elsewhere meanwhile waits for the next time it opens.
   - A known server gets no settings of its own. A server that needs configuration is set up under `[lsp.<name>]`, which replaces the built-in entry of that name.
   - **Format document** uses a named formatter first (StyLua for Luau, or an extension's), then the file's language server (ADR 0021 decision 3). There is no built-in formatter list.
-    - Format on save runs a named formatter only, not the language server.
+    - Format on save through the language server waits at most 1.5 s for its answer, then saves unformatted. A slower server (a large file, a server still indexing) never formats on save; Format document still waits for it.
+    - When the server answers format on save with an error, the file is saved unformatted and the status bar shows only the save, not the server's error.
+    - The agent window's Save formats through the server like Ctrl+S; a disk conflict found when that waiting save writes (rare: it is checked before the format too) opens its sheet in the main window.
     - There is no "format selection".
     - If you type while the server works, its answer is dropped and the status bar says to format again.
-    - Only the fake test server has answered this request during development; no real language server is on the development machine.
+    - Real servers checked: the JSON, HTML and CSS servers of vscode-langservers-extracted 4.10.0, in an ignored test (`intel::real_html_css_json_servers_format_with_provide_formatter`) [measured, 2026-11-21]. The rest have answered only as the fake test server; rust-analyzer and gopls are not on the development machine.
   - An entry's `languages` reach only simple file endings: a language known only by a whole file name or a compound ending (`.d.ts`) gets no server from them.
   - The programs of an extension are allowed all together, in the Extensions view. Nothing asks at the moment a file opens.
   - A missing known server is looked for again only after the settings or the extensions change, a folder opens, **Restart language server**, an install started from its chip, **Look again** on its sheet, or the window getting the focus back (at most every 30 seconds).
@@ -392,7 +394,7 @@ Each entry gives the issue, where it is in the code, and when it would be worth 
 - **luau-lsp 1.70.1 renames locals, not table fields** [measured]: renaming `add` in `Util.add` answers `Unable to find symbol to rename`, shown as `Couldn't rename add: …`.
 - **Code-action edits:** file create, rename and delete operations are skipped (`intel.rs`, `shortcut:`), and `workspace/applyEdit` is not supported. The client advertises neither, so servers shouldn't send them.
 - **Go to symbol in folder asks the active file's server.** With no file of that language open, it lists nothing. One answer keeps at most 1,000 symbols.
-- **StyLua runs on the UI thread,** stopped after 5 s. Format on save applies to Ctrl+S, not to auto-saves. `[format]` runs a program, so a folder's settings file gets it only once the folder is trusted.
+- **StyLua runs on the UI thread,** stopped after 5 s. Format on save applies to Ctrl+S, not to auto-saves or Save all. `[format]` runs a program, so a folder's settings file gets it only once the folder is trusted.
 - **The 100k-line benchmark with a server attached doesn't cover diagnostics arriving while typing:** the run lasts under a second, and luau-lsp takes about 1.2 s per recheck at that size.
 - **A file that gains a lone CR while open** keeps its server. luau-lsp counts lines differently there (research 0008 §2.10), so its diagnostics can be a line off until the file is reopened. Files that have one when opened get no server.
 - **Problem columns count UTF-16 units as chars** when jumping (`problems.rs`, `shortcut:` on `jump_of`): off by one per astral char before the problem on its line. Squiggles are exact.

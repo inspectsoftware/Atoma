@@ -29,9 +29,9 @@
         "install": "npm install -g typescript-language-server typescript@6",
         "runsProjectCode": true
       },
-      { "name": "json", "label": "JSON", "command": "vscode-json-language-server", "args": ["--stdio"], "extensions": { "json": "json", "jsonc": "jsonc" }, "install": "npm install -g vscode-langservers-extracted", "runsProjectCode": false },
-      { "name": "html", "label": "HTML", "command": "vscode-html-language-server", "args": ["--stdio"], "extensions": { "html": "html", "htm": "html" }, "install": "npm install -g vscode-langservers-extracted", "runsProjectCode": false },
-      { "name": "css", "label": "CSS", "command": "vscode-css-language-server", "args": ["--stdio"], "extensions": { "css": "css", "scss": "scss", "less": "less" }, "install": "npm install -g vscode-langservers-extracted", "runsProjectCode": false },
+      { "name": "json", "label": "JSON", "command": "vscode-json-language-server", "args": ["--stdio"], "extensions": { "json": "json", "jsonc": "jsonc" }, "initializationOptions": { "provideFormatter": true }, "install": "npm install -g vscode-langservers-extracted", "runsProjectCode": false },
+      { "name": "html", "label": "HTML", "command": "vscode-html-language-server", "args": ["--stdio"], "extensions": { "html": "html", "htm": "html" }, "initializationOptions": { "provideFormatter": true }, "install": "npm install -g vscode-langservers-extracted", "runsProjectCode": false },
+      { "name": "css", "label": "CSS", "command": "vscode-css-language-server", "args": ["--stdio"], "extensions": { "css": "css", "scss": "scss", "less": "less" }, "initializationOptions": { "provideFormatter": true }, "install": "npm install -g vscode-langservers-extracted", "runsProjectCode": false },
       { "name": "yaml", "label": "YAML", "command": "yaml-language-server", "args": ["--stdio"], "extensions": { "yaml": "yaml", "yml": "yaml" }, "install": "npm install -g yaml-language-server", "runsProjectCode": false },
       { "name": "taplo", "label": "TOML (taplo)", "command": "taplo", "args": ["lsp", "stdio"], "extensions": { "toml": "toml" }, "install": "cargo install --features lsp --locked taplo-cli", "runsProjectCode": false },
       { "name": "zls", "label": "Zig (zls)", "command": "zls", "extensions": { "zig": "zig" }, "installHelp": "zls is the Zig language server. Download the build that matches your Zig version, put it on your PATH, then click Look again: https://zigtools.org/zls/install/", "runsProjectCode": true },

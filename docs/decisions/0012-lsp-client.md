@@ -26,7 +26,8 @@
      - `command` and `args`;
      - `extensions`, the file extensions it serves;
      - `settings`, the object returned through `workspace/configuration`;
-     - `settings_section`, the section name it is returned for.
+     - `settings_section`, the section name it is returned for;
+     - `initialization_options`, a table sent as `initialize`'s `initializationOptions` (added 2026-11-21, user study item lang-05; ADR 0021 decision 3, amended 2026-11-21).
    - The built-in `luau` entry serves `.luau` and `.lua`. Any other language works the same way from settings, behind the trust gate of ADR 0007.
    - This moves the "language registry in settings" from M12 into M6. M12 keeps semantic-token highlighting for other languages.
    - **Syntax highlighting stays Luau-only in v1:** the lexer is AtomaCode's own (ADR 0006).
@@ -119,7 +120,7 @@
     - luau-lsp has no formatter [V].
     - `stylua` is found on `PATH` (proc.rs), not bundled. `[format] stylua` can point at another path.
     - **Format document** (Shift+Alt+F) sends the buffer to `stylua -` on stdin, from the file's folder so its `stylua.toml` applies. The output goes in through `diff::change_set` as one undo step.
-    - **`[format] on_save`** (off by default) formats before saving.
+    - **`[format] on_save`** (off by default) formats before saving. (Since 2026-11-21 it also formats through the file's language server when no formatter is named for it: ADR 0021 decision 3, amended 2026-11-21.)
     - Without `stylua`, the command says `StyLua isn't installed. Install it, then try again.`
 
 ## Build order inside M6

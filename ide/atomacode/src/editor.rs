@@ -782,6 +782,17 @@ impl Editors {
     /// status is `Couldn't save {name}: {os error}`.
     pub fn save_active(&mut self) -> Option<Result<Status, Conflict>> {
         let i = self.active?;
+        self.save_checked(i)
+    }
+
+    /// [`Editors::save_active`] for the open file `path`, active or not: Ctrl+S's save that
+    /// waited for the language server's formatting (user study item lang-05).
+    pub fn save_path(&mut self, path: &Path) -> Option<Result<Status, Conflict>> {
+        let i = self.find(path)?;
+        self.save_checked(i)
+    }
+
+    fn save_checked(&mut self, i: usize) -> Option<Result<Status, Conflict>> {
         if !self.bufs[i].dirty {
             return None;
         }

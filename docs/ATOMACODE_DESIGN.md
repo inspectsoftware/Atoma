@@ -1323,7 +1323,8 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 - A menu at the caret in the completion popup's frame, listing the actions' titles; preferred ones come first, with a mint dot.
 - A light-bulb glyph (a 6px warn dot) in the gutter on the caret line shows that a quick fix or a preferred action exists. It is asked for 300 ms after the caret stops. Other actions (luau-lsp's Sort and Extract, offered on every line) show only in the Ctrl+. menu.
 - An action that comes without its edit is resolved (`codeAction/resolve`) when picked.
-- **Format document (Shift+Alt+F)** runs StyLua (ADR 0012 decision 10); its states are in the table below.
+- **Format document (Shift+Alt+F)** runs StyLua (ADR 0012 decision 10), an extension's formatter, or else the file's language server (ADR 0021 decision 3); its states are in the table below.
+- **Format on save (2026-11-21, user study item lang-05).** With `[format] on_save`, Ctrl+S formats the same way first. Through the language server the save waits for the answer, with no indicator, and saves once its edits are in. After 1.5 s without one it saves what is on screen and the status says `Saved without formatting: {label} didn't answer in time.` (information, 3 s). Typing during the wait saves at once, unformatted, with no status of its own. Auto-save and Save all never format.
 
 **Language server chip** (status bar, after the link chip).
 - 18px, bg.raised, 1px line.strong. The server's name (`Luau`) in 12px text.secondary.
@@ -1368,6 +1369,8 @@ Ctrl+G, with a file active. The palette modal with one field and no rows.
 | Downloading definitions | Status: `Downloading Roblox type definitions…`, then `Downloaded Roblox type definitions. Luau restarted.` The chip: `Downloading Roblox types…` with the dotted ring, not clickable | On success the chip goes. On failure: `Couldn't download {file}: {curl's message}` in error colour, and the chip stays in error colours as `Roblox types download failed · Retry`, the message first in its tooltip, until clicked again. Nothing retries by itself |
 | StyLua missing | Status: `StyLua isn't installed. Install it, then try again.` | Error colour, 4 s |
 | Formatting failed | Status: `StyLua couldn't format {file}: {first line of its stderr}` | Error colour, 4 s; the buffer is unchanged |
+| No formatter and no server that formats | Status: `There is no formatter for {file}.` | Error colour, 4 s |
+| Format on save, the server too slow (2026-11-21) | Status: `Saved without formatting: {label} didn't answer in time.` | Information, 3 s; saved as it is |
 
 ### 4.29 Editing (M7)
 

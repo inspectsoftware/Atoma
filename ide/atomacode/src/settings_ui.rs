@@ -309,7 +309,8 @@ const ROWS: &[Row] = &[
         2,
         "format.on_save",
         "Format on save",
-        "Save formats the file first, when it has a formatter.",
+        "Ctrl+S formats the file first: StyLua for Luau, the formatter an extension names, or \
+         the file's language server.",
         Kind::Toggle(false),
     ),
     row(

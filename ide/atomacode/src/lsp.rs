@@ -58,6 +58,9 @@ pub struct ServerSpec {
     /// What `workspace/configuration` returns for [`ServerSpec::section`].
     pub settings: Value,
     pub section: Option<String>,
+    /// `initializationOptions` of its `initialize` request, when not null: the HTML, CSS
+    /// and JSON servers format only with `{"provideFormatter": true}` there.
+    pub init_options: Value,
     /// The LSP language id of each extension, where it isn't the server's name: an
     /// extension's server (ADR 0020) may serve several languages.
     pub ids: Vec<(String, String)>,
@@ -91,6 +94,7 @@ impl ServerSpec {
             comment: None,
             settings: p.settings.clone(),
             section: p.section.clone(),
+            init_options: p.init_options.clone(),
             ids: files,
             optional: e.builtin,
             waits: p.runs_project_code && !trusted,
@@ -235,6 +239,7 @@ struct Entry {
     comment: Option<String>,
     settings: Option<toml::Table>,
     settings_section: Option<String>,
+    initialization_options: Option<toml::Table>,
     definitions: Option<String>,
     docs: Option<String>,
 }
@@ -301,6 +306,7 @@ pub fn from_settings(
             comment: e.comment,
             settings: to_json(e.settings),
             section: e.settings_section,
+            init_options: to_json(e.initialization_options),
             ids: Vec::new(),
             optional: false,
             waits: false,
@@ -356,6 +362,7 @@ fn luau(e: Entry, state: Option<&Path>) -> ServerSpec {
         comment: e.comment,
         settings: to_json(e.settings),
         section: Some(e.settings_section.unwrap_or_else(|| "luau-lsp".into())),
+        init_options: to_json(e.initialization_options),
         ids: Vec::new(),
         optional: false,
         waits: false,
@@ -684,7 +691,7 @@ impl Server {
             .root
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let params = json!({
+        let mut params = json!({
             "processId": std::process::id(),
             "clientInfo": {"name": "AtomaCode", "version": env!("CARGO_PKG_VERSION")},
             "rootUri": root,
@@ -757,6 +764,9 @@ impl Server {
                 }
             }
         });
+        if !self.spec.init_options.is_null() {
+            params["initializationOptions"] = self.spec.init_options.clone();
+        }
         self.request("initialize", params);
     }
 
@@ -1293,6 +1303,13 @@ fn start_fix(name: &str, reason: &str) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReqId(String, i64);
 
+impl ReqId {
+    /// The settings name of the server it was sent to.
+    pub fn server(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A server as the status bar shows it (design §4.28).
 pub struct Chip {
     pub label: String,
@@ -1769,6 +1786,8 @@ pub(crate) mod tests {
         /// Answers to the server's own requests, by method.
         answers: HashMap<String, Value>,
         watched: Vec<Value>,
+        /// The `initializationOptions` of the last `initialize`.
+        pub(crate) init_options: Option<Value>,
     }
 
     /// Applies one LSP content change to `text`: lines end at LF, CRLF or CR (LSP 3.17), and
@@ -1835,6 +1854,7 @@ pub(crate) mod tests {
                 }
                 match method.as_str() {
                     "initialize" => {
+                        s.init_options = msg["params"].get("initializationOptions").cloned();
                         out(
                             &mut write,
                             json!({"jsonrpc": "2.0", "id": msg["id"], "result": {
@@ -2183,6 +2203,7 @@ pub(crate) mod tests {
                 optional: false,
                 waits: false,
                 definitions_missing: false,
+                init_options: Value::Null,
             }],
             max_lines: 1_000,
             off: Vec::new(),
@@ -2450,6 +2471,62 @@ pub(crate) mod tests {
         assert_eq!(names, ["json"]);
     }
 
+    /// The HTML, CSS and JSON servers offer formatting only when `initialize` asks for it
+    /// with `provideFormatter` (user study item lang-05; Helix's languages.toml sets the
+    /// same): AtomaCode's list says so and the server is told; `[lsp.<name>]
+    /// initialization_options` does the same for the user's own; a server with none gets none.
+    #[test]
+    fn a_server_gets_its_initialization_options() {
+        let all = crate::ext::builtin();
+        let list = all
+            .iter()
+            .find(|e| e.id == "atomacode.language-servers")
+            .unwrap();
+        let program = |name: &str| list.programs.iter().find(|p| p.name == name).unwrap();
+        for name in ["html", "css", "json"] {
+            let want = json!({"provideFormatter": true});
+            assert_eq!(program(name).init_options, want, "{name}");
+        }
+        assert!(program("yaml").init_options.is_null());
+        let t: toml::Table = toml::from_str(
+            "[mine]\ncommand = 'x'\nextensions = ['x']\n\
+             [mine.initialization_options]\nprovideFormatter = true\n",
+        )
+        .unwrap();
+        let (s, problems) = from_settings(Some(&t), None);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mine = s.servers.iter().find(|x| x.name == "mine").unwrap();
+        assert_eq!(mine.init_options, json!({"provideFormatter": true}));
+        assert!(s.servers[0].init_options.is_null(), "luau has none");
+
+        let root = temp_folder("init-options");
+        let (e, _) = open(&root, "index.html", "<p>hi</p>\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        let mut html = ServerSpec::of_extension(
+            list,
+            program("html"),
+            vec![("html".into(), "html".into())],
+            true,
+        );
+        // Started even though vscode-html-language-server isn't installed: the fake answers.
+        html.optional = false;
+        lsp.set_settings(LspSettings {
+            servers: vec![html],
+            max_lines: 1_000,
+            off: Vec::new(),
+        });
+        pump(&mut lsp, &e, |_| !seen.lock().unwrap().texts.is_empty());
+        let sent = seen.lock().unwrap().init_options.clone();
+        assert_eq!(sent, Some(json!({"provideFormatter": true})));
+        lsp.shutdown();
+        // The fake's own spec has none: no key at all.
+        let (e, _) = open(&root, "A.luau", "x\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        pump(&mut lsp, &e, |_| !seen.lock().unwrap().texts.is_empty());
+        assert_eq!(seen.lock().unwrap().init_options, None);
+        lsp.shutdown();
+    }
+
     /// A known server (ADR 0020 decision 4) is left alone when it isn't installed, and
     /// left off with no server chip when it exits before it starts.
     #[test]
@@ -2480,6 +2557,7 @@ pub(crate) mod tests {
                 optional: true,
                 waits: false,
                 definitions_missing: false,
+                init_options: Value::Null,
             }],
             max_lines: 1_000,
             off: Vec::new(),
@@ -2560,6 +2638,7 @@ pub(crate) mod tests {
             optional: true,
             waits: false,
             definitions_missing: false,
+            init_options: Value::Null,
         };
         let settings = LspSettings {
             servers: vec![spec],
@@ -2780,6 +2859,7 @@ pub(crate) mod tests {
                 optional: true,
                 waits: false,
                 definitions_missing: false,
+                init_options: Value::Null,
             }],
             max_lines: 1_000,
             off: Vec::new(),

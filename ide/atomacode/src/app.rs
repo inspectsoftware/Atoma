@@ -157,6 +157,54 @@ struct PendingEdit {
     then: Option<lsp_types::Command>,
 }
 
+/// How long Ctrl+S waits for the language server's formatting before it saves unformatted.
+const FORMAT_WAIT: Duration = Duration::from_millis(1500);
+
+/// A Ctrl+S waiting for the file's language server to format it (`[format] on_save`, user
+/// study item lang-05): the file, its revision when the server was asked, and the deadline.
+struct FormatSave {
+    path: PathBuf,
+    revision: u64,
+    until: Instant,
+}
+
+impl FormatSave {
+    /// Each frame, after the answers are in: whether to save now. The server answered (its
+    /// edits are applied by then), the text changed (typing cancels the format) or the file
+    /// was closed, or the wait is over.
+    fn due(&self, intel: &Intel, editors: &Editors, now: Instant) -> bool {
+        let b = editors.bufs.iter().find(|b| b.path == self.path);
+        !intel.format_waiting(&self.path)
+            || b.map(|b| b.text.revision()) != Some(self.revision)
+            || now >= self.until
+    }
+
+    /// Saves the file as Ctrl+S does; a format still asked is cancelled. The save's result,
+    /// and the status-bar words when the server hadn't answered and the text was unchanged.
+    fn save(
+        self,
+        intel: &mut Intel,
+        lsp: &mut Lsp,
+        editors: &mut Editors,
+    ) -> (
+        Option<Result<Status, crate::editor::Conflict>>,
+        Option<String>,
+    ) {
+        let b = editors.bufs.iter().find(|b| b.path == self.path);
+        let unchanged = b.is_some_and(|b| b.text.revision() == self.revision);
+        let server = if intel.format_waiting(&self.path) {
+            intel.cancel_format(lsp)
+        } else {
+            None
+        };
+        let saved = editors.save_path(&self.path);
+        let note = server
+            .filter(|_| unchanged && matches!(saved, Some(Ok(_))))
+            .map(|s| format!("Saved without formatting: {s} didn't answer in time."));
+        (saved, note)
+    }
+}
+
 /// The test run whose results are shown (ADR 0021 decision 6).
 struct TestRun {
     /// Its task's name, to pick its output out of the runner's readings.
@@ -219,6 +267,8 @@ pub struct App {
     lsp_problems: Vec<String>,
     /// A rename or code action waiting for its confirmation.
     confirm_edit: Option<PendingEdit>,
+    /// A Ctrl+S waiting for the language server's formatting.
+    format_save: Option<FormatSave>,
     /// The Terminal tab's terminals (ADR 0013).
     terminals: crate::terminal::Terminals,
     /// Whether the window had focus last frame (git refreshes when it comes back).
@@ -452,6 +502,7 @@ impl App {
             tabs: BottomTabs::default(),
             lsp_problems: Vec::new(),
             confirm_edit: None,
+            format_save: None,
             terminals: Default::default(),
             was_focused: true,
             git_auth: None,
@@ -1171,6 +1222,36 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Each frame after the answers are in: a Ctrl+S that waits for the language server's
+    /// formatting saves once it is due ([`FormatSave::due`]).
+    fn tick_format_save(&mut self, ctx: &egui::Context) {
+        let Some(w) = &self.format_save else {
+            return;
+        };
+        let now = Instant::now();
+        if w.due(&self.intel, &self.editors, now) {
+            self.finish_format_save();
+        } else {
+            ctx.request_repaint_after(w.until - now);
+        }
+    }
+
+    /// Saves the file a format on save waits for, now ([`FormatSave::save`]).
+    fn finish_format_save(&mut self) {
+        let Some(w) = self.format_save.take() else {
+            return;
+        };
+        let (saved, note) = w.save(&mut self.intel, &mut self.lsp, &mut self.editors);
+        match saved {
+            Some(Ok(s)) => self.post(s),
+            Some(Err(c)) => self.ask_conflict(vec![c], Then::Save),
+            None => {}
+        }
+        if let Some(note) = note {
+            self.set_status(note, false);
         }
     }
 
@@ -3345,18 +3426,38 @@ impl App {
             }
             Command::OpenFolder => self.pick_folder(ctx),
             Command::Save => {
-                // Only a file that has a formatter: StyLua for Luau, or an extension's.
                 let active = self.editors.active.and_then(|i| self.editors.bufs.get(i));
-                let formats =
-                    active.is_some_and(|b| b.dirty && self.formatter_for(&b.path).is_some());
-                if self.format.on_save && formats {
+                let Some((path, revision, dirty)) =
+                    active.map(|b| (b.path.clone(), b.text.revision(), b.dirty))
+                else {
+                    return;
+                };
+                if let Some(w) = &self.format_save {
+                    // A second Ctrl+S while the server formats this file: its save is coming.
+                    if w.path == path {
+                        return;
+                    }
+                    // Another file's waiting save happens now, unformatted.
+                    self.finish_format_save();
+                }
+                if self.format.on_save && dirty {
                     // A file that changed on disk is asked about before the formatter touches
                     // it. Without a format, `save_active` makes the same check itself.
                     if let Some(c) = self.editors.active_conflict() {
                         return self.ask_conflict(vec![c], Then::Save);
                     }
-                    // A failed format only reports; the save still happens.
-                    self.format_active();
+                    if self.formatter_for(&path).is_some() {
+                        // A failed format only reports; the save still happens.
+                        self.format_active();
+                    } else if self.intel.format(&mut self.lsp, &self.editors) {
+                        // The file's language server: the save waits for its edits.
+                        self.format_save = Some(FormatSave {
+                            path,
+                            revision,
+                            until: Instant::now() + FORMAT_WAIT,
+                        });
+                        return;
+                    }
                 }
                 match self.editors.save_active() {
                     Some(Ok(s)) => self.post(s),
@@ -6502,6 +6603,7 @@ impl eframe::App for App {
         }
         let ev = self.intel.frame(&ctx, &mut self.lsp, &mut self.editors);
         self.intel_events(ev);
+        self.tick_format_save(&ctx);
         if let Some(b) = self
             .editors
             .active
@@ -8212,6 +8314,94 @@ mod tests {
         // Overwrite resolved it: the run's save then writes.
         assert!(matches!(after, Ok(Some(s)) if !s.error));
         assert_eq!(written, "# mine\nprint(1)\n");
+    }
+
+    /// Format on save through the file's language server (user study item lang-05): Ctrl+S
+    /// saves once the server's edits are in; a server that doesn't answer in time, or typing
+    /// during the wait, saves what is on screen and cancels the format.
+    #[test]
+    fn format_on_save_waits_for_the_language_server() {
+        use crate::lsp::tests::{fake_lsp, open, temp_folder};
+        let ctx = egui::Context::default();
+        let root = temp_folder("format-save");
+        let (mut e, p) = open(&root, "F.luau", "local  x = 1\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        let mut intel = Intel::default();
+        // One frame as the app runs it: answers, then the edits applied.
+        let frame = |intel: &mut Intel, lsp: &mut Lsp, e: &mut Editors| {
+            let mut ev = Vec::new();
+            lsp.poll(&mut ev);
+            lsp.sync(e, &mut ev);
+            let mut out = Vec::new();
+            let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+                out = intel.frame(ui.ctx(), lsp, e)
+            });
+            full.textures_delta.clear();
+            for ev in out {
+                if let IntelEvent::Edit { files, .. } = ev {
+                    assert!(crate::intel::apply_edits(e, &files).is_empty());
+                }
+            }
+        };
+        let end = Instant::now() + Duration::from_secs(10);
+        while seen.lock().unwrap().texts.is_empty() {
+            frame(&mut intel, &mut lsp, &mut e);
+            assert!(Instant::now() < end, "the server didn't start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ask = |intel: &mut Intel, lsp: &mut Lsp, e: &mut Editors, wait: Duration| {
+            e.bufs[0].dirty = true;
+            assert!(intel.format(lsp, e));
+            FormatSave {
+                path: p.clone(),
+                revision: e.bufs[0].text.revision(),
+                until: Instant::now() + wait,
+            }
+        };
+        let disk = || std::fs::read_to_string(&p).unwrap();
+
+        // The server answers: its edits are applied, then saved.
+        let w = ask(&mut intel, &mut lsp, &mut e, Duration::from_secs(10));
+        assert!(!w.due(&intel, &e, Instant::now()), "it waits");
+        while !w.due(&intel, &e, Instant::now()) {
+            frame(&mut intel, &mut lsp, &mut e);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (saved, note) = w.save(&mut intel, &mut lsp, &mut e);
+        assert!(matches!(&saved, Some(Ok(s)) if !s.error), "{saved:?}");
+        assert_eq!(note, None);
+        assert_eq!(disk(), "-- 4 false\nlocal x = 1\n");
+
+        // No answer in time (a wait of zero, asked before the answer is read): saved as it
+        // is, the format cancelled, and the status bar names the server.
+        e.replace_text(0, "local  y = 2\n");
+        let w = ask(&mut intel, &mut lsp, &mut e, Duration::ZERO);
+        assert!(w.due(&intel, &e, Instant::now()));
+        let (saved, note) = w.save(&mut intel, &mut lsp, &mut e);
+        assert!(matches!(saved, Some(Ok(_))));
+        assert_eq!(
+            note.as_deref(),
+            Some("Saved without formatting: Fake didn't answer in time.")
+        );
+        assert_eq!(disk(), "local  y = 2\n");
+        assert!(!intel.format_waiting(&p), "cancelled");
+        // Its late answer changes nothing.
+        for _ in 0..20 {
+            frame(&mut intel, &mut lsp, &mut e);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(e.bufs[0].text.text(), "local  y = 2\n");
+
+        // Typing during the wait: what is on screen is saved, unformatted, with no note.
+        let w = ask(&mut intel, &mut lsp, &mut e, Duration::from_secs(10));
+        e.replace_text(0, "local  y = 3\n");
+        assert!(w.due(&intel, &e, Instant::now()));
+        let (saved, note) = w.save(&mut intel, &mut lsp, &mut e);
+        assert!(matches!(saved, Some(Ok(_))));
+        assert_eq!(note, None);
+        assert_eq!(disk(), "local  y = 3\n");
+        assert!(!intel.format_waiting(&p));
+        lsp.shutdown();
     }
 
     #[test]

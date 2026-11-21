@@ -56,6 +56,7 @@
      - `extensions`: file endings, each with the language id the server is told in `didOpen`. This works without any language extension.
      - An entry needs at least one of the two.
    - **A language server** also has a `name` (its Output channel and its `[lsp.<name>]` key), and may have `settings` with a `settingsSection`, as `[lsp.<name>]` does (ADR 0012).
+     - **Amended 2026-11-21 (user study item lang-05):** it may also have `initializationOptions`, any JSON value, sent as the `initialize` request's `initializationOptions` (`[lsp.<name>] initialization_options` for the user's own). The built-in list gives `html`, `css` and `json` `{"provideFormatter": true}`: those servers format only with it (ADR 0021 decision 3, amended 2026-11-21).
    - **A formatter** reads the text on stdin and writes the result to stdout, as StyLua does (ADR 0012 decision 10).
    - **A command is a program found on `PATH`, or an absolute path.** A command with `/` or `\` that is not absolute is refused, so a program inside the extension's folder is never run. An extension points at tools the user installed; it cannot bring its own executable. This is the rule agents and StyLua already follow.
    - **The user allows an installed extension's programs before any of them runs.**

@@ -46,7 +46,7 @@ pub const SETTINGS_TEMPLATE: &str = "\
 # watcher_exclude = \"**/node_modules/**, **/target/**\" # changes there aren't followed
 
 # [format]
-# on_save = false            # StyLua before each Ctrl+S on .lua and .luau files
+# on_save = false            # Ctrl+S formats first: StyLua, the file's formatter, or its language server
 # stylua = \"stylua\"          # the StyLua program: a name on PATH or a path
 
 # [discord]                  # your Discord profile shows what you work on (Settings, Discord)
