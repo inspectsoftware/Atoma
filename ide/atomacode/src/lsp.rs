@@ -1991,6 +1991,17 @@ pub(crate) mod tests {
                             }}}),
                         );
                     }
+                    // A file that says `as is` needs no change: `null`, as some servers answer.
+                    "textDocument/formatting"
+                        if s.texts
+                            .get(msg["params"]["textDocument"]["uri"].as_str().unwrap_or(""))
+                            .is_some_and(|t| t.contains("as is")) =>
+                    {
+                        out(
+                            &mut write,
+                            json!({"jsonrpc": "2.0", "id": msg["id"], "result": null}),
+                        );
+                    }
                     // A first line naming the options it was given, and line 0's chars 5..7
                     // made one space.
                     "textDocument/formatting" => {
@@ -2473,7 +2484,7 @@ pub(crate) mod tests {
 
     /// The HTML, CSS and JSON servers offer formatting only when `initialize` asks for it
     /// with `provideFormatter` (user study item lang-05; Helix's languages.toml sets the
-    /// same): AtomaCode's list says so and the server is told; `[lsp.<name>]
+    /// same): Atoma Code's list says so and the server is told; `[lsp.<name>]
     /// initialization_options` does the same for the user's own; a server with none gets none.
     #[test]
     fn a_server_gets_its_initialization_options() {

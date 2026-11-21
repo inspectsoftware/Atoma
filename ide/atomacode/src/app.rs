@@ -179,17 +179,11 @@ impl FormatSave {
             || now >= self.until
     }
 
-    /// Saves the file as Ctrl+S does; a format still asked is cancelled. The save's result,
-    /// and the status-bar words when the server hadn't answered and the text was unchanged.
-    fn save(
-        self,
-        intel: &mut Intel,
-        lsp: &mut Lsp,
-        editors: &mut Editors,
-    ) -> (
-        Option<Result<Status, crate::editor::Conflict>>,
-        Option<String>,
-    ) {
+    /// Saves the file as Ctrl+S does; a format still asked is cancelled. When the server
+    /// hadn't answered and the text was unchanged, a save that worked says so: `Saved
+    /// without formatting: {server} didn't answer in time.`, or the save's own note (the disk
+    /// couldn't be checked) with that sentence after it. A failed save keeps its error.
+    fn save(self, intel: &mut Intel, lsp: &mut Lsp, editors: &mut Editors) -> Saved {
         let b = editors.bufs.iter().find(|b| b.path == self.path);
         let unchanged = b.is_some_and(|b| b.text.revision() == self.revision);
         let server = if intel.format_waiting(&self.path) {
@@ -197,12 +191,85 @@ impl FormatSave {
         } else {
             None
         };
-        let saved = editors.save_path(&self.path);
-        let note = server
-            .filter(|_| unchanged && matches!(saved, Some(Ok(_))))
-            .map(|s| format!("Saved without formatting: {s} didn't answer in time."));
-        (saved, note)
+        let mut saved = editors.save_path(&self.path);
+        if let (Some(server), true, Some(Ok(s))) = (server, unchanged, &mut saved)
+            && !s.error
+        {
+            s.text = if s.text == format!("Saved {}", file_name(&self.path)) {
+                format!("Saved without formatting: {server} didn't answer in time.")
+            } else {
+                format!("{}. Not formatted: {server} didn't answer in time.", s.text)
+            };
+        }
+        saved
     }
+}
+
+/// A save's result: `None` when there was nothing to save, else its status or the conflict
+/// to ask about.
+type Saved = Option<Result<Status, crate::editor::Conflict>>;
+
+/// What [`ctrl_s`] did with the active file, or leaves to the app.
+#[derive(Debug)]
+enum CtrlS {
+    /// No file, or its save already waits for its language server.
+    Nothing,
+    /// It changed on disk: asked about before anything formats it.
+    Conflict(crate::editor::Conflict),
+    /// Its own formatter runs (the app's `format_active`), then the save.
+    Formatter,
+    /// Its language server was asked: the save waits for it ([`FormatSave`]).
+    Waits,
+    /// Saved now, unformatted.
+    Saved(Saved),
+}
+
+/// Ctrl+S on the active file (user study item lang-05). A save still waiting for another
+/// file's server happens first, unformatted: its result comes back first. With
+/// `[format] on_save` on and a format to run (`own`: the file has a formatter of its own;
+/// else a ready server that formats it), the disk is checked before the format: a file
+/// with nothing to format is read once, by the save.
+fn ctrl_s(
+    waiting: &mut Option<FormatSave>,
+    intel: &mut Intel,
+    lsp: &mut Lsp,
+    editors: &mut Editors,
+    on_save: bool,
+    own: bool,
+) -> (Option<Saved>, CtrlS) {
+    let active = editors.active.and_then(|i| editors.bufs.get(i));
+    let Some((path, revision, dirty)) =
+        active.map(|b| (b.path.clone(), b.text.revision(), b.dirty))
+    else {
+        return (None, CtrlS::Nothing);
+    };
+    let earlier = match waiting.take() {
+        // A second Ctrl+S while the server formats this file: its save is coming.
+        Some(w) if w.path == path => {
+            *waiting = Some(w);
+            return (None, CtrlS::Nothing);
+        }
+        Some(w) => Some(w.save(intel, lsp, editors)),
+        None => None,
+    };
+    let server = !own && Intel::formats(lsp, &path);
+    if on_save && dirty && (own || server) {
+        if let Some(c) = editors.active_conflict() {
+            return (earlier, CtrlS::Conflict(c));
+        }
+        if own {
+            return (earlier, CtrlS::Formatter);
+        }
+        if intel.format(lsp, editors) {
+            *waiting = Some(FormatSave {
+                path,
+                revision,
+                until: Instant::now() + FORMAT_WAIT,
+            });
+            return (earlier, CtrlS::Waits);
+        }
+    }
+    (earlier, CtrlS::Saved(editors.save_active()))
 }
 
 /// The test run whose results are shown (ADR 0021 decision 6).
@@ -1244,14 +1311,16 @@ impl App {
         let Some(w) = self.format_save.take() else {
             return;
         };
-        let (saved, note) = w.save(&mut self.intel, &mut self.lsp, &mut self.editors);
+        let saved = w.save(&mut self.intel, &mut self.lsp, &mut self.editors);
+        self.report_save(saved);
+    }
+
+    /// Ctrl+S's save result: the status, or the conflict sheet.
+    fn report_save(&mut self, saved: Saved) {
         match saved {
             Some(Ok(s)) => self.post(s),
             Some(Err(c)) => self.ask_conflict(vec![c], Then::Save),
             None => {}
-        }
-        if let Some(note) = note {
-            self.set_status(note, false);
         }
     }
 
@@ -3426,43 +3495,29 @@ impl App {
             }
             Command::OpenFolder => self.pick_folder(ctx),
             Command::Save => {
-                let active = self.editors.active.and_then(|i| self.editors.bufs.get(i));
-                let Some((path, revision, dirty)) =
-                    active.map(|b| (b.path.clone(), b.text.revision(), b.dirty))
-                else {
-                    return;
-                };
-                if let Some(w) = &self.format_save {
-                    // A second Ctrl+S while the server formats this file: its save is coming.
-                    if w.path == path {
-                        return;
-                    }
-                    // Another file's waiting save happens now, unformatted.
-                    self.finish_format_save();
+                let own =
+                    (self.editors.active_path()).is_some_and(|p| self.formatter_for(p).is_some());
+                let (earlier, step) = ctrl_s(
+                    &mut self.format_save,
+                    &mut self.intel,
+                    &mut self.lsp,
+                    &mut self.editors,
+                    self.format.on_save,
+                    own,
+                );
+                if let Some(saved) = earlier {
+                    self.report_save(saved);
                 }
-                if self.format.on_save && dirty {
-                    // A file that changed on disk is asked about before the formatter touches
-                    // it. Without a format, `save_active` makes the same check itself.
-                    if let Some(c) = self.editors.active_conflict() {
-                        return self.ask_conflict(vec![c], Then::Save);
-                    }
-                    if self.formatter_for(&path).is_some() {
+                match step {
+                    CtrlS::Nothing | CtrlS::Waits => {}
+                    CtrlS::Conflict(c) => self.ask_conflict(vec![c], Then::Save),
+                    CtrlS::Formatter => {
                         // A failed format only reports; the save still happens.
                         self.format_active();
-                    } else if self.intel.format(&mut self.lsp, &self.editors) {
-                        // The file's language server: the save waits for its edits.
-                        self.format_save = Some(FormatSave {
-                            path,
-                            revision,
-                            until: Instant::now() + FORMAT_WAIT,
-                        });
-                        return;
+                        let saved = self.editors.save_active();
+                        self.report_save(saved);
                     }
-                }
-                match self.editors.save_active() {
-                    Some(Ok(s)) => self.post(s),
-                    Some(Err(c)) => self.ask_conflict(vec![c], Then::Save),
-                    None => {}
+                    CtrlS::Saved(saved) => self.report_save(saved),
                 }
             }
             Command::SaveAll => {
@@ -8359,6 +8414,10 @@ mod tests {
             }
         };
         let disk = || std::fs::read_to_string(&p).unwrap();
+        let ok = |saved: &Saved| match saved {
+            Some(Ok(s)) if !s.error => s.text.clone(),
+            other => panic!("{other:?}"),
+        };
 
         // The server answers: its edits are applied, then saved.
         let w = ask(&mut intel, &mut lsp, &mut e, Duration::from_secs(10));
@@ -8367,9 +8426,8 @@ mod tests {
             frame(&mut intel, &mut lsp, &mut e);
             std::thread::sleep(Duration::from_millis(5));
         }
-        let (saved, note) = w.save(&mut intel, &mut lsp, &mut e);
-        assert!(matches!(&saved, Some(Ok(s)) if !s.error), "{saved:?}");
-        assert_eq!(note, None);
+        let saved = w.save(&mut intel, &mut lsp, &mut e);
+        assert_eq!(ok(&saved), "Saved F.luau");
         assert_eq!(disk(), "-- 4 false\nlocal x = 1\n");
 
         // No answer in time (a wait of zero, asked before the answer is read): saved as it
@@ -8377,11 +8435,10 @@ mod tests {
         e.replace_text(0, "local  y = 2\n");
         let w = ask(&mut intel, &mut lsp, &mut e, Duration::ZERO);
         assert!(w.due(&intel, &e, Instant::now()));
-        let (saved, note) = w.save(&mut intel, &mut lsp, &mut e);
-        assert!(matches!(saved, Some(Ok(_))));
+        let saved = w.save(&mut intel, &mut lsp, &mut e);
         assert_eq!(
-            note.as_deref(),
-            Some("Saved without formatting: Fake didn't answer in time.")
+            ok(&saved),
+            "Saved without formatting: Fake didn't answer in time."
         );
         assert_eq!(disk(), "local  y = 2\n");
         assert!(!intel.format_waiting(&p), "cancelled");
@@ -8392,16 +8449,151 @@ mod tests {
         }
         assert_eq!(e.bufs[0].text.text(), "local  y = 2\n");
 
+        // No answer in time and the write fails (a read-only file): the error stays, not a
+        // word that it was saved.
+        e.replace_text(0, "local  y = 4\n");
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&p, perms.clone()).unwrap();
+        let w = ask(&mut intel, &mut lsp, &mut e, Duration::ZERO);
+        let saved = w.save(&mut intel, &mut lsp, &mut e);
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&p, perms).unwrap();
+        assert!(
+            matches!(&saved, Some(Ok(s)) if s.error
+                && s.text.starts_with("Couldn't save F.luau: ")
+                && !s.text.contains("answer")),
+            "{saved:?}"
+        );
+        assert_eq!(disk(), "local  y = 2\n");
+        assert!(e.bufs[0].dirty);
+        e.bufs[0].save_error = None;
+
         // Typing during the wait: what is on screen is saved, unformatted, with no note.
         let w = ask(&mut intel, &mut lsp, &mut e, Duration::from_secs(10));
         e.replace_text(0, "local  y = 3\n");
         assert!(w.due(&intel, &e, Instant::now()));
-        let (saved, note) = w.save(&mut intel, &mut lsp, &mut e);
-        assert!(matches!(saved, Some(Ok(_))));
-        assert_eq!(note, None);
+        let saved = w.save(&mut intel, &mut lsp, &mut e);
+        assert_eq!(ok(&saved), "Saved F.luau");
         assert_eq!(disk(), "local  y = 3\n");
         assert!(!intel.format_waiting(&p));
         lsp.shutdown();
+    }
+
+    /// Ctrl+S's steps with format on save (user study item lang-05, [`ctrl_s`]): a server
+    /// not ready yet saves at once; the disk check comes before the server is asked; a
+    /// second Ctrl+S on the waiting file does nothing; Ctrl+S on another file saves the
+    /// waiting one first; a `null` answer saves the text as it is; with format on save off,
+    /// or nothing to format it with, the file is saved at once.
+    #[test]
+    fn ctrl_s_with_format_on_save() {
+        use crate::lsp::tests::{fake_lsp, open, temp_folder};
+        let ctx = egui::Context::default();
+        let root = temp_folder("ctrl-s");
+        let (mut e, p) = open(&root, "F.luau", "local  x = 1\n");
+        let (mut lsp, seen, _) = fake_lsp(&root, false, 2);
+        let mut intel = Intel::default();
+        let mut waiting = None;
+        let frame = |intel: &mut Intel, lsp: &mut Lsp, e: &mut Editors| {
+            let mut ev = Vec::new();
+            lsp.poll(&mut ev);
+            lsp.sync(e, &mut ev);
+            let mut out = Vec::new();
+            let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+                out = intel.frame(ui.ctx(), lsp, e)
+            });
+            full.textures_delta.clear();
+            for ev in out {
+                if let IntelEvent::Edit { files, .. } = ev {
+                    assert!(crate::intel::apply_edits(e, &files).is_empty());
+                }
+            }
+        };
+        let disk = |p: &Path| std::fs::read_to_string(p).unwrap();
+        let saved_ok = |r: &(Option<Saved>, CtrlS), earlier: bool| {
+            assert_eq!(r.0.is_some(), earlier, "{r:?}");
+            matches!(&r.1, CtrlS::Saved(Some(Ok(s))) if !s.error)
+        };
+
+        // The server isn't ready yet: saved at once, unformatted.
+        e.replace_text(0, "local  x = 2\n");
+        let r = ctrl_s(&mut waiting, &mut intel, &mut lsp, &mut e, true, false);
+        assert!(saved_ok(&r, false), "{r:?}");
+        assert_eq!(disk(&p), "local  x = 2\n");
+        let end = Instant::now() + Duration::from_secs(10);
+        while seen.lock().unwrap().texts.is_empty() {
+            frame(&mut intel, &mut lsp, &mut e);
+            assert!(Instant::now() < end, "the server didn't start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Format on save off: saved at once, nothing asked.
+        e.replace_text(0, "local  x = 3\n");
+        let r = ctrl_s(&mut waiting, &mut intel, &mut lsp, &mut e, false, false);
+        assert!(saved_ok(&r, false), "{r:?}");
+        assert!(!intel.format_waiting(&p));
+
+        // Changed on disk: the conflict comes back before the server is asked.
+        e.replace_text(0, "local  x = 4\n");
+        std::fs::write(&p, "other\n").unwrap();
+        let r = ctrl_s(&mut waiting, &mut intel, &mut lsp, &mut e, true, false);
+        assert!(matches!(r, (None, CtrlS::Conflict(_))), "{r:?}");
+        assert!(!intel.format_waiting(&p) && waiting.is_none());
+        assert_eq!(disk(&p), "other\n");
+        e.resolve(&p);
+
+        // Asked: the save waits; a second Ctrl+S on it does nothing.
+        let r = ctrl_s(&mut waiting, &mut intel, &mut lsp, &mut e, true, false);
+        assert!(matches!(r, (None, CtrlS::Waits)), "{r:?}");
+        assert!(intel.format_waiting(&p));
+        let r = ctrl_s(&mut waiting, &mut intel, &mut lsp, &mut e, true, false);
+        assert!(matches!(r, (None, CtrlS::Nothing)), "{r:?}");
+        assert!(waiting.as_ref().is_some_and(|w| w.path == p));
+        assert_eq!(disk(&p), "other\n", "nothing written yet");
+
+        // Ctrl+S on another file (a .txt nothing formats) while F waits: F is saved first,
+        // unformatted, with the server's note, then the other file at once.
+        let q = root.join("notes.txt");
+        std::fs::write(&q, "a\n").unwrap();
+        e.open(&q).unwrap();
+        let qi = e.bufs.iter().position(|b| b.path == q).unwrap();
+        e.replace_text(qi, "b\n");
+        let r = ctrl_s(&mut waiting, &mut intel, &mut lsp, &mut e, true, false);
+        assert!(saved_ok(&r, true), "{r:?}");
+        assert!(
+            matches!(&r.0, Some(Some(Ok(s))) if s.text == "Saved without formatting: Fake didn't answer in time."),
+            "{r:?}"
+        );
+        assert!(waiting.is_none() && !intel.format_waiting(&p));
+        assert_eq!(disk(&p), "local  x = 4\n");
+        assert_eq!(disk(&q), "b\n");
+
+        // A `null` answer: no edit, saved as it is.
+        e.open(&p).unwrap();
+        e.replace_text(0, "local  x = 5 -- as is\n");
+        let r = ctrl_s(&mut waiting, &mut intel, &mut lsp, &mut e, true, false);
+        assert!(matches!(r, (None, CtrlS::Waits)), "{r:?}");
+        let end = Instant::now() + Duration::from_secs(10);
+        while !waiting.as_ref().unwrap().due(&intel, &e, Instant::now()) {
+            frame(&mut intel, &mut lsp, &mut e);
+            assert!(Instant::now() < end, "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let saved = waiting.take().unwrap().save(&mut intel, &mut lsp, &mut e);
+        assert!(
+            matches!(&saved, Some(Ok(s)) if s.text == "Saved F.luau"),
+            "{saved:?}"
+        );
+        assert_eq!(disk(&p), "local  x = 5 -- as is\n");
+
+        // Its own formatter: left to the app, after the disk check.
+        e.replace_text(0, "local  x = 6\n");
+        let r = ctrl_s(&mut waiting, &mut intel, &mut lsp, &mut e, true, true);
+        assert!(matches!(r, (None, CtrlS::Formatter)), "{r:?}");
+        assert!(!intel.format_waiting(&p));
+        lsp.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

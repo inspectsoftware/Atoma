@@ -1055,11 +1055,7 @@ impl Intel {
         let Some(b) = Self::active(editors) else {
             return false;
         };
-        let offered = lsp
-            .capabilities(&b.path)
-            .and_then(|c| c.document_formatting_provider.as_ref())
-            .is_some_and(|p| !matches!(p, OneOf::Left(false)));
-        if !offered {
+        if !Self::formats(lsp, &b.path) {
             return false;
         }
         // The file's own indentation, so a server with no style file keeps it.
@@ -1079,6 +1075,13 @@ impl Intel {
             .request(b, "textDocument/formatting", params)
             .map(|id| (id, b.path.clone(), b.text.revision()));
         self.format_asked.is_some()
+    }
+
+    /// `path`'s ready language server offers formatting: [`Intel::format`] would ask it.
+    pub fn formats(lsp: &Lsp, path: &Path) -> bool {
+        lsp.capabilities(path)
+            .and_then(|c| c.document_formatting_provider.as_ref())
+            .is_some_and(|p| !matches!(p, OneOf::Left(false)))
     }
 
     /// The server's formatting of `path` is asked and not answered yet.
