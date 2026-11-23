@@ -45,12 +45,18 @@ if (-not $iscc) { Stop-Build 'Inno Setup 6 (ISCC.exe) was not found' 'install it
 
 # The static C runtime: the installed exe then needs no vc_redist and no DLLs beside it.
 $targetDir = Join-Path $root 'target\installer'
-$oldFlags = $env:RUSTFLAGS
-$env:RUSTFLAGS = '-C target-feature=+crt-static'
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$rustFlags = @(
+    '-Ctarget-feature=+crt-static',
+    "--remap-path-prefix=$env:USERPROFILE=~",
+    "--remap-path-prefix=$cargoHome=cargo"
+)
+$oldFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$env:CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [char]0x1f
 try {
     Invoke-Native 'cargo' @('build', '--release', '-p', 'atomacode', '--target-dir', $targetDir, '--manifest-path', "$root\Cargo.toml") 'run the cargo build yourself to see why'
 } finally {
-    $env:RUSTFLAGS = $oldFlags
+    $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
 }
 $bin = Join-Path $targetDir 'release'
 $exe = Join-Path $bin 'atomacode.exe'
@@ -68,7 +74,7 @@ function Invoke-Sign([string]$File) {
 }
 $imports = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe))
 if ($imports -match '(?i)(vcruntime140|msvcp140)[_0-9]*\.dll') {
-    Stop-Build "$exe imports $($Matches[0])" 'the static C runtime did not take effect; check RUSTFLAGS and .cargo\config.toml'
+    Stop-Build "$exe imports $($Matches[0])" 'the static C runtime did not take effect; check CARGO_ENCODED_RUSTFLAGS and .cargo\config.toml'
 }
 
 # The bundled luau-lsp (ADR 0012 decision 9): the pinned release, checked by SHA-256 before

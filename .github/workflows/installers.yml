@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # A newer push to the same pull request replaces the older run; main and tags build every commit.
 concurrency:
@@ -22,9 +22,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Signing (ADR 0019) runs only when the owner has added these secrets.
-  HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
-  HAS_MACOS_CERT: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+  # Signing (ADR 0019) runs only on pushes, and only when the owner has added these secrets.
+  HAS_WINDOWS_CERT: ${{ github.event_name == 'push' && secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+  HAS_MACOS_CERT: ${{ github.event_name == 'push' && secrets.MACOS_CERT_P12_BASE64 != '' }}
 
 jobs:
   installer:
@@ -53,10 +53,17 @@ jobs:
           cargo clippy -p atomacode --all-targets -- -D warnings
       - name: Test
         run: cargo test -p atomacode
+      - name: Third-party notices are current
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\third-party-notices.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- installer/third-party
 
       # The certificates go to the runner's temp folder for this job only (ADR 0019).
       - name: Signing certificate (Windows)
-        if: runner.os == 'Windows' && env.HAS_WINDOWS_CERT == 'true'
+        if: github.event_name == 'push' && runner.os == 'Windows' && env.HAS_WINDOWS_CERT == 'true'
         shell: pwsh
         env:
           PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
@@ -67,7 +74,7 @@ jobs:
           "WINDOWS_SIGN_PFX=$pfx" >> $env:GITHUB_ENV
           "WINDOWS_SIGN_PASSWORD=$env:PFX_PASSWORD" >> $env:GITHUB_ENV
       - name: Signing identity (macOS)
-        if: runner.os == 'macOS' && env.HAS_MACOS_CERT == 'true'
+        if: github.event_name == 'push' && runner.os == 'macOS' && env.HAS_MACOS_CERT == 'true'
         env:
           P12: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -186,11 +193,22 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-      - if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: atomacode-*
+          path: dist
+          merge-multiple: true
+      - shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        # The three jobs race to create the release; whichever loses finds it made.
+          GH_REPO: ${{ github.repository }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Atoma Code ${GITHUB_REF_NAME#v}" --notes "See docs/STATUS.md." || true
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Atoma Code ${GITHUB_REF_NAME#v}" --notes "See docs/STATUS.md."
           gh release upload "$GITHUB_REF_NAME" dist/* --clobber

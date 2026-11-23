@@ -1,6 +1,10 @@
-# AtomaAISuite is a separate product with its own git repo.
-/AtomaAISuite/
-
 /target/
 # Installers from scripts/build-installer.*
 /dist/
+
+/.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.ppm

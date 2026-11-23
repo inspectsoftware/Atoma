@@ -56,6 +56,7 @@ Darwin)
     mkdir -p "$app/MacOS" "$app/Resources/third-party"
     cp "$bin" "$app/MacOS/atomacode"
     cp "$luau_lsp" "$app/MacOS/luau-lsp"
+    cp "$root/LICENSE" "$app/Resources/LICENSE"
     cp "$root"/installer/third-party/*.txt "$app/Resources/third-party/"
     # The chrome mark: each size and its @2x from the PNGs in assets/.
     mkdir -p "$iconset"
@@ -115,6 +116,7 @@ Linux)
     # Not in /usr/bin, so it never shadows a luau-lsp the user installed themselves.
     install -Dm755 "$luau_lsp" "$pkg/usr/lib/atomacode/luau-lsp"
     install -d "$pkg/usr/share/doc/atomacode/third-party"
+    install -m644 "$root/LICENSE" "$pkg/usr/share/doc/atomacode/LICENSE"
     install -m644 "$root"/installer/third-party/*.txt "$pkg/usr/share/doc/atomacode/third-party/"
     for s in 16 32 48 64 128 256 512; do
         install -Dm644 "$assets/mark-$s.png" "$pkg/usr/share/icons/hicolor/${s}x${s}/apps/atomacode.png"

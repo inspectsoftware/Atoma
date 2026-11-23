@@ -6,6 +6,9 @@ resolver = "2"
 edition = "2024"
 version = "0.1.0"
 license = "MIT"
+repository = "https://github.com/inspectsoftware/Atoma"
+rust-version = "1.95"
+publish = false
 
 # egui and wgpu are slow without optimization; our own code stays quick to build.
 [profile.dev.package."*"]

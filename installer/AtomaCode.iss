@@ -29,6 +29,9 @@ AppId={{147B768C-AF25-47EE-839A-95DBCD17FF36}
 AppName=Atoma Code
 AppVersion={#AppVersion}
 AppPublisher=inspectsoftware
+AppPublisherURL=https://github.com/inspectsoftware/Atoma
+AppSupportURL=https://github.com/inspectsoftware/Atoma
+AppUpdatesURL=https://github.com/inspectsoftware/Atoma
 VersionInfoVersion={#AppVersion}
 DefaultDirName={autopf}\AtomaCode
 DisableProgramGroupPage=yes
@@ -57,6 +60,7 @@ Source: "{#Bin}\atomacode.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#LuauLsp}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Console}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Console}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "{#Notices}\*.txt"; DestDir: "{app}\third-party"; Flags: ignoreversion
 Source: "..\ide\atomacode\assets\mark.ico"; DestDir: "{app}"; DestName: "atomacode.ico"; Flags: ignoreversion
 
