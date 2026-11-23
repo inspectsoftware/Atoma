@@ -4,13 +4,13 @@
 - Trigger: spike S3 of the approved AtomaCode v1 roadmap. M12 gets DAP debugging only if this spike finds a workable adapter path. The IDE side of DAP is small (research 0005, Part A §3). The open question is who acts as the debug adapter for Luau code that runs inside rustudio.
 - Scope: (1) prior art: existing Luau or Roblox debug adapters, Roblox Studio's own debugger API, Luau upstream; (2) what rustudio's Luau VM exposes for debugging and how rustudio runs scripts; (3) the work to add a minimal adapter inside rustudio, and the shape of the connection; (4) a go / no-go for DAP in v1.
 - Method:
-  - rustudio's source at `<rustudio>` was read directly and read-only. That includes its vendored `luau0-src` (Luau 745, patched by rustudio) and `mlua-sys` 0.13.0, plus the `mlua` 0.12.2 source from the local cargo registry.
+  - rustudio's source (a local checkout of the rustudio repository) was read directly and read-only. That includes its vendored `luau0-src` (Luau 745, patched by rustudio) and `mlua-sys` 0.13.0, plus the `mlua` 0.12.2 source from the local cargo registry.
   - Prior art (section 4) was gathered by a research subagent in this session. The claims this doc leans on were re-fetched and confirmed.
   - All web sources were fetched on 2026-11-12 through a summarising fetch tool, so re-check exact identifiers in them before coding against them.
 - Markers: **[V]** verified (read from the cited source this session). **[U]** unverified (memory, inference or a secondary source). **[H]** hypothesis or estimate (nothing measured).
 - Status: research only. No code was changed in either repository. Every recommendation is a proposal; the ones that touch rustudio's architecture, `unsafe` code or vendored dependencies need the owner's approval (AGENTS.md).
 
-Paths below without a prefix are relative to `<rustudio>`.
+Paths below without a prefix are relative to the root of the rustudio checkout.
 
 ---
 
@@ -378,7 +378,7 @@ Why not a no-go [V for the facts, H for the judgment]:
 ## Sources
 
 Local, read this session [V]:
-- `<rustudio>\Cargo.toml` (lines 40, 72-82), `Cargo.lock` (mlua 0.12.2, mlua-sys 0.13.0, luau0-src 0.23.0+luau745).
+- rustudio's `Cargo.toml` (lines 40, 72-82), `Cargo.lock` (mlua 0.12.2, mlua-sys 0.13.0, luau0-src 0.23.0+luau745).
 - `vendor/mlua-sys/src/luau/lua.rs` (lines 40, 269-277, 515-641); `vendor/mlua-sys/src/luau/compat.rs` (lines 306-325).
 - `vendor/luau0-src/luau/VM/src/ldebug.cpp` (16-30, 79-124, 242, 418-479, 514-594); `lvmexecute.cpp` (91-103, 160-217, 296, 316-331, 1306-1324, 3375-3392, 3991-3997); `ldo.cpp` (551-610, 743-832, 872-878, 925-947); `lcorolib.cpp` (20-178); `lstate.cpp` (133); `luau/Compiler/include/luacode.h` (30-33); `luau/Compiler/include/Luau/Compiler.h` (36-39); `luau/Compiler/src/Compiler.cpp` (572-591).
 - `~/.cargo/registry/src/.../mlua-0.12.2/src/thread.rs` (417-480), `state.rs` (803-877, 1053), `state/extra.rs` (241-260), `function.rs` (555).

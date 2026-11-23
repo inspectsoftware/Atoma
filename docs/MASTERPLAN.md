@@ -5,7 +5,6 @@
 **Programming Language:** Atom  
 **Integrated Development Environment:** AtomaCode  
 **Primary Implementation Language:** Rust  
-**Primary AI Engineering Assistant:** Claude Opus 5.5  
 **Project Classification:** Compiler Infrastructure / Programming Language / Virtual Machine / Developer Tooling  
 **Development Philosophy:** Performance-first, correctness-first, modular, benchmark-driven.
 
@@ -891,11 +890,11 @@ Exit criteria: External developers can reliably build and maintain projects usin
 
 ---
 
-# 14. Opus 5.5 Engineering Protocol
+# 14. Engineering protocol for contributors and AI agents
 
-Claude Opus 5.5 will act as a primary AI engineering collaborator throughout development.
+AI agents may act as engineering collaborators throughout development.
 
-It should assist with research, architecture, implementation, debugging, optimization, code review and documentation.
+They assist with research, architecture, implementation, debugging, optimization, code review and documentation.
 
 However, the project owner retains final architectural authority.
 

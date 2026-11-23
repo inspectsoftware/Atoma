@@ -1,4 +1,4 @@
-# v1 release checklist (owner)
+# v1 release checklist (maintainer)
 
 These steps finish "v1 done" (`docs/ROADMAP.md`) and need the owner: accounts, certificates, real agents, a screen reader, or two weeks. Everything else in M13 is built (`docs/STATUS.md`, M13a–d). Tick each item and note what you saw.
 
@@ -6,7 +6,7 @@ These steps finish "v1 done" (`docs/ROADMAP.md`) and need the owner: accounts, c
 
 ## 1. Unblock CI
 
-- [ ] Fix GitHub billing, so Actions runs again.
+- [ ] Get GitHub Actions running again. Since 2026-11-13 every run has failed within seconds on an account billing limit, not on a build error.
 - [ ] Re-run `Installers` on the latest `main`. All three jobs are green: tests, fmt, clippy, real luau-lsp tests, and installing, smoke-testing (including `--mcp-stdio`) and uninstalling each installer.
 - [ ] (Waits: Windows only for now.) Download the macOS `.dmg` and the Linux `.deb`. None has been built since `e20bdc4`.
 
@@ -188,6 +188,7 @@ Keyboard paths, read from the code but not yet run:
 
 ## 6. Release
 
+- [ ] Right after the repository goes public, turn on private vulnerability reporting, the channel `SECURITY.md` names: `gh api -X PUT repos/inspectsoftware/Atoma/private-vulnerability-reporting`. It can't be turned on while the repository is private. `gh api repos/inspectsoftware/Atoma/private-vulnerability-reporting` then answers `{"enabled":true}`.
 - [ ] Go through `docs/KNOWN_ISSUES.md`. Mark each entry "accepted for v1", or have it fixed.
 - [ ] Soak the release candidate for 14 days with no P0 bug.
 - [ ] Tag `v1.0.0`. CI attaches the signed installers to the release.

@@ -1,6 +1,6 @@
 # Atoma Code user guide
 
-Atoma Code is an editor for the Luau files of a rustudio project, with AI agents built in. This guide covers what to install first, how to set it up, and where its settings live.
+Atoma Code is a code editor with AI agents built in. It colours, completes, runs and tests code in many languages, debugs Python and native programs, and has extra support for Luau and for projects of rustudio (a Rust rewrite of Roblox Studio by the same author, not public yet). This guide covers what to install first, how to set it up, and where its settings live.
 
 New to Atoma Code? Start with [Getting started](GETTING_STARTED.md). Both pages are built into Atoma Code: **Help › Getting started** and **Help › User guide** open them in place of the code, with their headings listed on the left; a link to the other page opens it there, and a link to the web opens in your browser. Esc or the × closes the page; so does opening a file or a folder, or switching to another tab.
 
@@ -8,12 +8,14 @@ New to Atoma Code? Start with [Getting started](GETTING_STARTED.md). Both pages 
 
 | You need | For | How to get it |
 |---|---|---|
-| Windows 10 (19044 or later), macOS 11 or later, or Ubuntu 22.04 or later | Atoma Code itself | The installer from the release page |
+| Windows 10 (19044 or later), x64 | Atoma Code itself | No release has been published yet: build it from source, as the [README](https://github.com/inspectsoftware/Atoma#build-from-source) shows |
 | Git 2.25 or later on `PATH` | Source control, checkpoints, worktrees | git-scm.com. The Windows installer tells you if it's missing. |
 | An agent you are logged in to | The agent window | Claude Code (`claude`), Codex, Gemini CLI, or any ACP command |
 | Node.js | Agents that run on Node (Codex's and Claude's ACP adapters) | nodejs.org; the agent menu says "Needs Node.js" when it is missing |
 
-luau-lsp comes bundled. The Roblox type definitions (what makes `game:` and `workspace.` complete) are not: when you open your first `.luau` or `.lua` file, the status bar shows **Roblox types missing · Download**. One click downloads them (about 8 MB, with `curl`, which Windows 10 1803+, macOS and most Linux have) and restarts luau-lsp. If the download fails, the chip turns red and reads **Roblox types download failed · Retry**; hover it for curl's message, and click it to try again. If only part of it arrived, the chip comes back the next time you open the folder. For a folder that isn't a Roblox project (a Lune script, say), right-click the chip and choose **Not a Roblox project**; that choice is kept for the folder. The palette command **Download Roblox type definitions** does the same download, and brings the chip back in a folder where you chose **Not a Roblox project**.
+Windows is where Atoma Code is developed and tested. The build scripts also make a `.dmg` for macOS 11 or later and a `.deb` for Ubuntu 22.04 or later, but neither has been tested by hand, and the agent window's browser, computer use, App Snap, notifications and **Keep the computer awake** work on Windows only.
+
+luau-lsp comes bundled with the installers; a build from source uses `luau-lsp` from `PATH`. The Roblox type definitions (what makes `game:` and `workspace.` complete) are not: when you open your first `.luau` or `.lua` file, the status bar shows **Roblox types missing · Download**. One click downloads them (about 8 MB, with `curl`, which Windows 10 1803+, macOS and most Linux have) and restarts luau-lsp. If the download fails, the chip turns red and reads **Roblox types download failed · Retry**; hover it for curl's message, and click it to try again. If only part of it arrived, the chip comes back the next time you open the folder. For a folder that isn't a Roblox project (a Lune script, say), right-click the chip and choose **Not a Roblox project**; that choice is kept for the folder. The palette command **Download Roblox type definitions** does the same download, and brings the chip back in a folder where you chose **Not a Roblox project**.
 
 ### Logging in to an agent
 

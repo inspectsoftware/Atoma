@@ -15,7 +15,7 @@
 - ADR 0004, syntax foundations (**accepted**): ownership sigils (`~` mutable, `^` move, plain read) and braces.
 - Syntax sketch (`docs/research/0004-syntax-sketch.md`): the test programs written in draft Atom syntax. The owner accepted all 8 surface proposals.
 - `docs/LANGUAGE_SPEC.md` 0.1 draft: lexical and syntactic grammar, semantics summary, and subset S0 for the Week 4 prototype. The owner accepted the 10 formalization decisions.
-- AtomaCode skeleton (ADR 0005, `ide/atomacode`): the design spec, the app shell and theme, and module interfaces. Most module bodies are still `todo!()`: the editor, Luau highlighting, the trees, Output and the link.
+- AtomaCode skeleton (ADR 0005, `ide/atomacode`): the design spec, the app shell and theme, and module interfaces. At that point most module bodies were still `todo!()`: the editor, Luau highlighting, the trees, Output and the link. All of them have been built since (see below).
 - ADR 0006 (**accepted** 2026-11-12): the code view is a custom egui widget on a `ropey` rope, not `TextEdit`. Design spec §4.12 and §7 are updated to match.
 - Research 0005 (`docs/research/0005-ide-and-harness-needs.md`): what AtomaCode needs as a full IDE and as an agent harness like T3 Code. It includes a gap analysis, a proposed build order and the decisions that need the owner.
 
@@ -139,7 +139,7 @@ Record each decision as an ADR in `docs/decisions/`.
   - **Smoke test:** `scripts/smoke-installed.ps1`. The installed binary loads and runs `--help`; the window is not opened, because CI has no reliable GPU.
   - **CI:** `.github/workflows/installers.yml` runs the tests, builds, installs, smoke-tests and uninstalls on Windows, macOS and Ubuntu 22.04 for every push to main, every pull request and every `v*` tag, and attaches the installers to the release on tags.
   - **Checked locally:** the Windows path end to end (build, silent install, smoke test, shortcut, uninstall).
-  - **CI:** the repo is on GitHub (`inspectsoftware/Atoma`, private) since 2026-11-12. The first workflow run passed on all three OSes, including the macOS and Linux packaging.
+  - **CI:** the repo is on GitHub (`inspectsoftware/Atoma`) since 2026-11-12. The first workflow run passed on all three OSes, including the macOS and Linux packaging.
   - **Logo (2026-11-14, redrawn 2026-11-16):** the owner's mark (two rings crossing as an A, white fading to black) is the app icon. The masters live in `ide/atomacode/assets/` (PNGs from 16 to 1024 px, `mark.ico`, the one-colour `mark-flat.svg`).
     - The PNGs and `mark.ico` are white with alpha, unblended from the owner's black-background image: over black they are the original exactly, and the rings' dark ends fade out. The app tints the mark with `TEXT_PRIMARY` (`paint_mark`), so it reads on Paper as well as on Negative. Shortcuts and the taskbar draw it untinted: white, faint on a light taskbar.
     - The window and taskbar use the 256 px PNG (`main.rs`; test `bundled_icon_decodes`).

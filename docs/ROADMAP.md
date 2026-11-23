@@ -8,7 +8,7 @@ AtomaCode (Rust, egui, `ide/atomacode`) is now a working editor:
 - M1 editor core: a rope buffer, a custom code view, a per-line Luau lexer;
 - all the skeleton modules;
 - find/replace, and a command registry with a palette;
-- installers for 3 OSes, with CI that passes.
+- installers for 3 OSes, built, installed and smoke-tested by a CI workflow.
 
 The owner asked for a plan that runs until nothing is left (2026-11-12) and chose:
 - **Scope:** IDE plus harness up to v1.0. The Atom language gets its own plan afterwards.

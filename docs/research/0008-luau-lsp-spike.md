@@ -73,7 +73,7 @@
     - `ServerScriptService.Server` → `src/server`;
     - `StarterPlayer.StarterPlayerScripts.Client` → `src/client`.
   - The scripts are `Util.luau`, `Main.server.luau` and `Hello.client.luau`, plus a `rustudio.toml` with `[sourcemap] enabled = true`.
-  - The sourcemap came from `rustudio.exe --sourcemap FOLDER OUT`, using Phosphor's `target/release/rustudio.exe` built 2026-11-09 [V, `src/main.rs` lines 389–423]. Its output is one line of Rojo-format JSON. Every script node has `filePaths`, and the DataModel root has `filePaths: ["default.project.json"]`.
+  - The sourcemap came from `rustudio.exe --sourcemap FOLDER OUT`, using a `target/release/rustudio.exe` built from rustudio's source on 2026-11-09 [V, `src/main.rs` lines 389–423]. Its output is one line of Rojo-format JSON. Every script node has `filePaths`, and the DataModel root has `filePaths: ["default.project.json"]`.
   - `--include-non-scripts` gave identical output, because the project has no non-script instances.
 - **Client:**
   - a throwaway Python 3.15.2 stdio JSON-RPC client, started with `CREATE_NO_WINDOW`;
@@ -324,7 +324,7 @@ These are proposals [H unless marked]. Bundling versus detection is the owner's 
 ### What rustudio would need to change
 
 1. **The sourcemap format: nothing** [V, section 2.5].
-2. **Write the sourcemap by default.** Today `ProjectConfig::default()` has `sourcemap: false` [V, Phosphor `src/project_config.rs` line 119]. A project folder without `rustudio.toml` therefore gets no `sourcemap.json`, and luau-lsp reports every cross-script require as unknown [V]. `--export-project` already writes `enabled = true` [V, `src/project_export.rs` lines 428–434].
+2. **Write the sourcemap by default.** Today `ProjectConfig::default()` has `sourcemap: false` [V, rustudio's `src/project_config.rs` line 119]. A project folder without `rustudio.toml` therefore gets no `sourcemap.json`, and luau-lsp reports every cross-script require as unknown [V]. `--export-project` already writes `enabled = true` [V, `src/project_export.rs` lines 428–434].
    - Proposal: rustudio turns the sourcemap on by default.
    - Interim fallback: AtomaCode runs `rustudio --sourcemap FOLDER OUT` when the file is missing and rustudio is installed [H]; that CLI exists [V].
 3. **Optional, later: instances that are not in files.** rustudio's sourcemap never lists place-file instances, even with `include_non_scripts` [V, comment in `src/project_sourcemap.rs`]. luau-lsp therefore cannot complete, say, `workspace.Baseplate`. Diagnostics stay quiet, because instance types are `any` by default [V].
@@ -361,7 +361,7 @@ These are proposals [H unless marked]. Bundling versus detection is the owner's 
   - `src/platform/roblox/RobloxLanguageServer.cpp`: lines 9–62;
   - `src/platform/roblox/RobloxSourcemap.cpp`: lines 442–477.
 - **GitHub REST API:** `repos/JohnnyMorganz/luau-lsp/releases/latest` and `repos/JohnnyMorganz/luau-lsp` (licence).
-- **rustudio (Phosphor, read-only):**
+- **rustudio's source (read-only):**
   - `src/project_sourcemap.rs`;
   - `src/project_config.rs`;
   - `src/project_export.rs` lines 428–434;

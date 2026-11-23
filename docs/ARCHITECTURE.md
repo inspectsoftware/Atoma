@@ -8,6 +8,9 @@ The current architecture of what exists in this repository. Plans live in `docs/
 |---|---|
 | `Cargo.toml` | Rust workspace |
 | `ide/atomacode/` | AtomaCode, the IDE (ADR 0005) |
+| `installer/` | The Windows installer script (`AtomaCode.iss`), the pinned luau-lsp and ConPTY versions with their SHA-256, and the third-party notices the installers ship |
+| `scripts/` | Installer builds (`build-installer.ps1` for Windows, `build-installer.sh` for macOS and Linux), the installed-app smoke test, and the third-party notices generator |
+| `.github/workflows/` | CI (`installers.yml`): format, lint, tests, and building, installing, smoke-testing and uninstalling the installer on Windows, macOS and Ubuntu |
 | `docs/` | Plan, vision, specs, research, ADRs, status |
 
 ## The Atom compiler, VM and runtime
@@ -16,9 +19,11 @@ The current architecture of what exists in this repository. Plans live in `docs/
 
 ## AtomaCode
 
-A native egui 0.37 app (eframe, wgpu). It edits Luau today, for rustudio projects. Atom support comes later through a language server. The visual design is `docs/ATOMACODE_DESIGN.md`.
+A native egui 0.37 app (eframe, wgpu): a general code editor with AI agents built in. It works with many languages through language servers, grammars, tasks, a test runner and a debugger; support for Luau and rustudio projects is one of its features. Atom support comes later through a language server. The visual design is `docs/ATOMACODE_DESIGN.md`.
 
 ### Modules (`ide/atomacode/src/`)
+
+This table covers the editor core from the first milestone. The rest (language servers, the terminal, git, tasks, tests and debugging, extensions, settings, the agent window and the MCP server) is described component by component in `docs/ATOMACODE_DESIGN.md` §4 and in the ADRs; each module's own doc comment says what it does.
 
 | Module | Responsibility |
 |---|---|
