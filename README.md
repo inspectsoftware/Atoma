@@ -1,70 +1,57 @@
 <p align="center"><img src="ide/atomacode/assets/mark-128.png" width="96" alt="Atoma Code logo"></p>
 
-# Atoma
+# Atoma Code
 
-Atoma is a Rust project with two parts:
+A native code editor with AI agents built in, written in Rust. Pre-1.0.
 
-- **Atom**, a systems programming language. It is at the design stage: the [language specification](docs/LANGUAGE_SPEC.md) is a 0.1 draft, and there is no compiler, VM or runtime yet.
-- **Atoma Code**, a native code editor with AI agents built in. It is usable today and in pre-1.0 development. It lives in [`ide/atomacode`](ide/atomacode).
+## Features
 
-Atoma Code came first so that the language has an editor when it arrives. It does not support Atom yet.
+- **Editing** on a rope: multiple carets, column selection, folding, minimap, find and replace with regex, project-wide search. Unsaved text and open tabs survive a restart.
+- **Languages**: built-in grammars for 17 languages and a language server client that starts 13 known servers when they are installed. luau-lsp ships with the installers.
+- **Run, build, test, debug**: tasks detected from Cargo, npm, Go, CMake, .NET, Make, Maven, Gradle and more; a test runner for Cargo, Go, pytest and Node; a debugger over debugpy, lldb-dap or gdb.
+- **Terminal and git**: terminal tabs run your own shell; git goes through your own `git` (hunks, blame, diff, branches, merge conflicts).
+- **Agents**: a separate agent window runs Claude Code, Codex, Gemini CLI or any Agent Client Protocol command. Each turn's changes can be reviewed and undone, and a thread can work in its own git worktree. Atoma Code also serves its tools to agents as an MCP server. It has no AI of its own.
+- **Extensions**: grammars, themes, snippets and problem matchers from VS Code-format extensions (Open VSX or `.vsix`). Extension code never runs.
+- **Workspace trust**: in an untrusted folder, none of the folder's programs run.
+- **Settings** in plain TOML, per user and per folder, with a Settings window and a command palette.
 
-## What Atoma Code does
+No telemetry and no update check. See the [user guide](docs/USER_GUIDE.md) for details.
 
-- **Editing.** A code view on a rope: multiple carets, column selection, folding, a minimap, soft wrap, bracket matching and auto-close, comment toggling, find and replace with regex, project-wide search and replace, Go to file, Go to line, and Go back and forward.
-- **Safe saves.** A save never overwrites a change made on disk by another program; Atoma Code asks first. Unsaved text and open tabs survive a restart (hot exit).
-- **Languages.** Built-in colours for Luau, JSON, Markdown, YAML, TOML, Python, JavaScript, TypeScript, Rust, Go, C, C++, C#, Java, HTML, CSS and shell. A language server client (completion, hover, signature help, go to definition, references, rename, code actions, symbols, diagnostics) starts 13 known servers when they are installed, and offers the install command, or where to get it, when one is missing. luau-lsp ships with the installers.
-- **Run, build, test, debug.** F5 runs the current file in many languages. Tasks are detected from Cargo, npm, Go, CMake, .NET, Make, Maven, Gradle and more, or written in `.atomacode/tasks.toml`. A test runner for Cargo, Go, pytest and Node marks results in the gutter. A debugger uses debugpy, lldb-dap or gdb from your `PATH`.
-- **Terminal and git.** Terminal tabs run your own shell. Git goes through your own `git`: stage and commit, stage or discard a hunk, blame, diff, branches, pull, push and merge conflicts.
-- **Extensions.** Grammars, colour themes, snippets and problem matchers from VS Code-format extensions, found on Open VSX or installed from a `.vsix`. Extension code never runs.
-- **Agents.** A separate agent window runs AI coding agents over the Agent Client Protocol: Claude Code, Codex, Gemini CLI, or any ACP command. Several threads run at once. Each turn's changes can be reviewed and undone (checkpoints are kept as hidden git refs), and a thread can work in its own git worktree. Atoma Code also serves its own tools to agents as an MCP server. You need the agent's own program and account; Atoma Code has no AI of its own.
-- **Workspace trust.** In a folder you haven't trusted, Atoma Code runs none of the folder's programs: no tasks, tests, debugger, git, or language servers that can run its code.
-- **Settings.** Plain TOML files, per user and per folder, with a Settings window over them. Light and dark themes, rebindable keys, and a command palette (Ctrl+Shift+P) with every command.
-- **rustudio projects.** rustudio is a Rust rewrite of Roblox Studio by the same author; it is not public yet. For its projects, Atoma Code shows the instance tree from `sourcemap.json` and listens on a loopback socket for rustudio's Output ([protocol](docs/RUSTUDIO_LINK.md)). Everything else works without it.
+## The Atom language
 
-## Platforms
+The repository also holds the design of Atom, a systems programming language: a [0.1 draft specification](docs/LANGUAGE_SPEC.md), the [plan](docs/MASTERPLAN.md) and the [decision records](docs/decisions/). There is no compiler yet, and Atoma Code does not support Atom yet.
 
-| OS | Status |
-|---|---|
-| Windows 10 (19044 or later), x64 | Developed and tested here. |
-| macOS 11 or later | The build script makes a `.dmg`. Not tested by hand. |
-| Ubuntu 22.04 or later | The build script makes a `.deb`. Not tested by hand. |
+## Download
 
-The agent window's browser (WebView2), computer use, App Snap, notifications and keep-awake work on Windows only.
+No release has been published yet. Build from source (below).
 
-## Install
+## System requirements
 
-No release has been published yet, so for now build Atoma Code from source (below).
-
-The CI workflow (`.github/workflows/installers.yml`) builds an installer for Windows, macOS and Linux on each push to `main`, installs it, smoke-tests it and uninstalls it, and keeps the installers as the run's artifacts. A version tag attaches them to a GitHub release.
+- Windows 10 (19044 or later), x64. This is where Atoma Code is developed and tested.
+- macOS 11 or later and Ubuntu 22.04 or later build and package, but are not tested by hand. The agent window's browser, computer use, notifications and keep-awake are Windows only.
+- Git 2.25 or later on `PATH`; for agents, the agent's own program and login (and Node.js for the Claude and Codex ACP adapters).
 
 ## Build from source
 
-You need Rust 1.95 or later (stable). On Windows, Rust's MSVC toolchain needs the Visual Studio Build Tools with the C++ workload. On Linux, install the packages CI uses:
+You need Rust 1.95 or later. On Windows, the Visual Studio Build Tools with the C++ workload. On Linux:
 
 ```sh
 sudo apt-get install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libegl1-mesa-dev
 ```
 
-Then build and run:
+Build and run:
 
 ```sh
 cargo run -p atomacode
 cargo run -p atomacode -- path/to/folder
 ```
 
-A build from source uses `luau-lsp` from your `PATH` for Luau, and on Windows the terminal uses the console host built into Windows. The installers bundle both luau-lsp and a newer console host.
+A source build uses `luau-lsp` from your `PATH`. To build an installer into `dist/`:
 
-To build an installer yourself:
+- Windows (needs Inno Setup 6): `powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1`
+- macOS or Linux (needs `curl` and `unzip`): `bash scripts/build-installer.sh`
 
-- **Windows:** `powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1`. It needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`) and `curl`, and writes `dist\AtomaCode-Setup-<version>.exe`.
-- **macOS and Linux:** `bash scripts/build-installer.sh`. It needs `curl` and `unzip`, and writes a `.dmg` or a `.deb` to `dist/`.
-
-Both scripts download the pinned luau-lsp release (and, on Windows, Microsoft's ConPTY package) and check them against the SHA-256 in `installer/`.
-
-## Tests
-
-These are the checks CI runs:
+Checks CI runs:
 
 ```sh
 cargo fmt --all --check
@@ -72,49 +59,10 @@ cargo clippy -p atomacode --all-targets -- -D warnings
 cargo test -p atomacode
 ```
 
-The tests against a real luau-lsp are ignored by default. CI runs them with the luau-lsp its installer build downloaded. To run them yourself:
-
-```sh
-ATOMACODE_LUAU_LSP=/path/to/luau-lsp cargo test -p atomacode real_luau -- --ignored
-```
-
-## Privacy
-
-Atoma Code has no telemetry and no update check. It reaches the network only when you ask: Open VSX for extensions (and the pictures in an extension's README), luau-lsp.pages.dev for the Roblox type definitions, and the pages you open in the agent window's browser. Git, the GitHub CLI and the agents talk to their own services as you run them. Remote access, Discord Rich Presence and computer use are off until you turn them on.
-
-## Repository
-
-| Path | What |
-|---|---|
-| `ide/atomacode/` | The Atoma Code crate (binary `atomacode`) |
-| `ide/atomacode/src/` | Its modules: one file per part of the editor, the agent window in `agent_ui/` |
-| `ide/atomacode/builtin/` | Grammars and language configurations compiled into the app, and the list of known language servers |
-| `ide/atomacode/assets/` | The logo and the bundled fonts |
-| `ide/atomacode/tests/` | The MCP bridge integration test, and the Luau project the luau-lsp tests use |
-| `installer/` | The Windows installer script, the pinned luau-lsp and ConPTY versions, and the third-party notices the installers ship |
-| `scripts/` | Installer builds, the installed-app smoke test, and the third-party notices generator |
-| `.github/workflows/` | CI |
-| `docs/` | User docs, design, plans, decisions and research ([index](docs/README.md)) |
-
-## Documentation
-
-- [Getting started](docs/GETTING_STARTED.md) and the [user guide](docs/USER_GUIDE.md). Both are built into the app too: **Help › Getting started** and **Help › User guide**.
-- [docs/README.md](docs/README.md): what every document is for.
-- [Masterplan](docs/MASTERPLAN.md): the plan for Atom and Atoma Code.
-- [Atom language specification](docs/LANGUAGE_SPEC.md), 0.1 draft.
-
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md), and [AGENTS.md](AGENTS.md) for the full rules. Report security problems privately, as [SECURITY.md](SECURITY.md) says.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md). Report security problems as [SECURITY.md](SECURITY.md) says. All docs are indexed in [docs/README.md](docs/README.md).
 
-## Licence
+## License
 
-The code and the docs are under the [MIT licence](LICENSE).
-
-The names Atoma and Atoma Code, and the logo (the `mark-*.png`, `mark.ico` and `mark-flat.svg` files in `ide/atomacode/assets/`), are not part of that licence. A fork is welcome; give it a name and a logo of its own, and say what you changed.
-
-Third-party parts keep their own licences:
-
-- The fonts in `ide/atomacode/assets/fonts/` (Geist, Geist Mono, Martian Mono, Grenze Gotisch) are under the SIL Open Font License 1.1. Their notices are in `installer/third-party/`.
-- The grammars in `ide/atomacode/builtin/` come from VS Code and other projects; [their README](ide/atomacode/builtin/README.md) lists each source and licence.
-- The installers ship luau-lsp and, on Windows, Microsoft's ConPTY; their notices and the licences of every Rust crate are in `installer/third-party/`.
+MIT, see [LICENSE](LICENSE). The names Atoma and Atoma Code and the logo are not covered by it; a fork should use its own. Bundled fonts, grammars, luau-lsp and ConPTY keep their own licences, listed in `installer/third-party/` and [ide/atomacode/builtin/README.md](ide/atomacode/builtin/README.md).
